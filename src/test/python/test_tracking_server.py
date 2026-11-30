@@ -285,7 +285,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
                         "downsample_factor": 1, "incremental_allocation": False})
                     self.assertEqual("ok", flow["status"], flow)
                     self.assertEqual([4, 64, 64, 2], flow["shape"])
-                    for correction in ("full_blend", "blob_assisted", "corridor_dp"):
+                    for correction in ("full_blend", "blob_assisted", "corridor_dp", "anchortrack"):
                         result = self.exchange({"command": "optimize_tracks", "video_path": self.video,
                             "frame_start": start, "frame_end": end, "correction_method": correction,
                             "tracks": [{"track_id": "neuron α", "anchors": [

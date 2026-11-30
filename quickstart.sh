@@ -258,6 +258,9 @@ elif [[ "$FORCE_GPU" == "1" ]]; then
         GPU_MODE="cpu"
         echo -e "  ${YELLOW}!${NC} --gpu requested but no NVIDIA GPU found; using CPU mode"
     fi
+elif [[ "$GPU_AVAILABLE" == "true" && "$ASSUME_YES" == "1" ]]; then
+    GPU_MODE="gpu"
+    echo -e "  ${GREEN}✓${NC} GPU mode selected (--yes with an NVIDIA GPU)"
 elif [[ "$GPU_AVAILABLE" == "true" ]]; then
     echo ""
     echo -e "  ${BOLD}Please select installation mode:${NC}"
@@ -271,7 +274,11 @@ elif [[ "$GPU_AVAILABLE" == "true" ]]; then
     echo "        - Works on any system"
     echo ""
     while true; do
-        read -r -p "  Enter your choice [1/2]: " choice
+        if ! read -r -p "  Enter your choice [1/2]: " choice; then
+            GPU_MODE="cpu"
+            echo -e "\n  ${YELLOW}!${NC} No input available; using CPU mode (re-run with --gpu for GPU)"
+            break
+        fi
         case $choice in
             1)
                 GPU_MODE="gpu"

@@ -1,8 +1,12 @@
 package com.ripple;
 
+import org.json.JSONObject;
+
 import java.awt.Point;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Shared validation and local-correction helpers for tracking parameters.
@@ -18,7 +22,91 @@ public final class TrackingParameters {
     public static final int MAX_LOCAL_WINDOW = 10_001;
     public static final int DEFAULT_LOCAL_WINDOW = 11;
 
+    /** AnchorTrack object radius in pixels (config key {@link #KEY_ANCHORTRACK_OBJECT_RADIUS}). */
+    public static final String KEY_ANCHORTRACK_OBJECT_RADIUS = "anchortrack.object.radius";
+    /** AnchorTrack "search window only" blob detection (faster on large videos). */
+    public static final String KEY_ANCHORTRACK_CROP_DETECTION = "anchortrack.crop.detection";
+    public static final double MIN_OBJECT_RADIUS = 1.0;
+    public static final double MAX_OBJECT_RADIUS = 50.0;
+    public static final double DEFAULT_OBJECT_RADIUS = 3.0;
+
+    /** Correction style labels shown in the UI, in the same order as their IDs. */
+    public static final String[] CORRECTION_METHOD_LABELS = {
+        "Full-Blend", "Corridor-DP", "Blob-Assisted", "AnchorTrack"};
+    private static final String[] CORRECTION_METHOD_IDS = {
+        Constants.CORRECTION_METHOD_FULL_BLEND, Constants.CORRECTION_METHOD_CORRIDOR_DP,
+        Constants.CORRECTION_METHOD_BLOB_ASSISTED, Constants.CORRECTION_METHOD_ANCHORTRACK};
+
     private TrackingParameters() {
+    }
+
+    /** UI label for a stored correction method ID; unknown IDs fall back to Full-Blend. */
+    public static String correctionMethodLabel(String methodId) {
+        for (int i = 0; i < CORRECTION_METHOD_IDS.length; i++) {
+            if (CORRECTION_METHOD_IDS[i].equals(methodId)) {
+                return CORRECTION_METHOD_LABELS[i];
+            }
+        }
+        return CORRECTION_METHOD_LABELS[0];
+    }
+
+    /** Correction method ID for a UI label; unknown labels fall back to full_blend. */
+    public static String correctionMethodId(String label) {
+        for (int i = 0; i < CORRECTION_METHOD_LABELS.length; i++) {
+            if (CORRECTION_METHOD_LABELS[i].equals(label)) {
+                return CORRECTION_METHOD_IDS[i];
+            }
+        }
+        return Constants.CORRECTION_METHOD_FULL_BLEND;
+    }
+
+    private static final Pattern SUGGESTED_FRAME = Pattern.compile("\"suggested_frame\"\\s*:\\s*(\\d+)");
+
+    /**
+     * AnchorTrack's "check this frame next" suggestion (0-indexed global frame)
+     * from a tracking-server response, or null when the response has none.
+     */
+    public static Integer suggestedFrame(JSONObject response) {
+        if (response == null || !response.has("suggested_frame")) {
+            return null;
+        }
+        int frame = response.optInt("suggested_frame", -1);
+        return frame >= 0 ? frame : null;
+    }
+
+    /**
+     * Same as {@link #suggestedFrame(JSONObject)} for the text the tracking
+     * wrapper script prints (the server's JSON reply, possibly after log lines).
+     * The last occurrence wins because the reply is printed last.
+     */
+    public static Integer parseSuggestedFrame(String wrapperOutput) {
+        if (wrapperOutput == null) {
+            return null;
+        }
+        Matcher m = SUGGESTED_FRAME.matcher(wrapperOutput);
+        Integer found = null;
+        while (m.find()) {
+            try {
+                found = Integer.parseInt(m.group(1));
+            } catch (NumberFormatException e) {
+                found = null;
+            }
+        }
+        return found;
+    }
+
+    /** AnchorTrack object radius from a config value, clamped to a sane range. */
+    public static double normalizeObjectRadius(String rawValue) {
+        double value;
+        try {
+            value = Double.parseDouble(rawValue == null ? "" : rawValue.trim());
+        } catch (NumberFormatException e) {
+            return DEFAULT_OBJECT_RADIUS;
+        }
+        if (!Double.isFinite(value)) {
+            return DEFAULT_OBJECT_RADIUS;
+        }
+        return Math.max(MIN_OBJECT_RADIUS, Math.min(MAX_OBJECT_RADIUS, value));
     }
 
     /**

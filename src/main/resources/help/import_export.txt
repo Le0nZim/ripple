@@ -1,35 +1,50 @@
-IMPORT AND EXPORT
+SAVING & EXPORT
 
-EXPORT
+SAVE YOUR TRACKS
 
-Save writes the usual annotation file. In clip mode you can export:
+Save (bottom bar, File > Save annotations, or Ctrl+S) writes your
+tracks to a file. You choose:
 
-- Current clip — this clip’s JSON (global frame numbers).
-- Merged entire video — one file for the whole movie. On the shared
-  overlap frame, the last-saved clip wins.
+- Format: JSON (structured, keeps all data) or CSV (opens in Excel, R,
+  or Python).
+- Content: Rich (all data: tracks, anchors, colors, timing, and more),
+  Trajectories Only (frame, x, y), or Both (two files).
 
-Video export can use the merge without loading every clip’s flow.
+TIP: Use JSON with Rich content to keep everything RIPPLE needs to
+continue editing later; use CSV for analysis.
 
-Clip files sit next to the video:
-  {video}_ripple_batches.json
-  {video}_batch01_annotations.json
-  {video}_batch02_annotations.json
-  …
+AUTOSAVE
+
+Every 2 minutes RIPPLE writes {video}_ripple_autosave.json next to the
+video. If RIPPLE closes unexpectedly, opening the same video offers to
+restore it.
 
 IMPORT
 
-- A full-video JSON is split by clip range (overlap frames are copied
-  into both neighbors).
-- A clip JSON is applied to the matching / current clip.
+Import (bottom bar, File > Import annotations, or Ctrl+I) loads a JSON
+or CSV file saved by RIPPLE. If you already have tracks, RIPPLE asks
+whether to keep or discard them.
+
+In a split video:
+- A whole-video JSON is divided among the clips (the shared overlap
+  frames go to both neighbors).
+- A clip JSON is applied to the matching clip.
 - Opening a {video}_ripple_batches.json file resumes the clip session.
 
-RESUME
+EXPORT A VIDEO
 
-If a manifest already sits next to the video, Open offers Resume
-(restore the clip plan, do not reload all flows), Re-split, or Ignore.
+Export (bottom bar, or File > Export video) writes a movie of the video
+with the tracks drawn on it. Options: Show point markers, Show trailing
+lines, and Persistent trails (the full path instead of the last few
+frames). In a split video it uses the joined tracks of all clips
+without loading every clip's optical flow.
 
-Re-splitting remaps existing global points into the new ranges. You
-must Switch each clip to propagate again.
+SPLIT VIDEOS
 
-Fine-tuning needs a merged entire-video JSON. Export the merge first;
-Train is disabled while clip batching is active.
+In clip mode you can save:
+- Current clip: this clip's tracks (frame numbers stay global).
+- Merged entire video: one file for the whole movie. On a shared
+  overlap frame, the most recently saved clip wins.
+
+Fine-tuning (GPU) needs a merged entire-video JSON. Export the merge
+first; Train is disabled while clip batching is active.

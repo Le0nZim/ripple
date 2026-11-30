@@ -1,25 +1,46 @@
 OPTICAL FLOW
 
-Optical flow is the motion field between consecutive frames. RIPPLE uses
-it to propagate and correct tracks (RAFT, DIS, DIS-fast, LocoTrack, or
-TrackPy). The dense array is the main RAM cost: one 2-D vector per pixel
-for every frame pair.
+Optical flow is the motion of every pixel from one frame to the next.
+RIPPLE computes it once per video (or per clip) and then uses it every
+time it fills in a track between your clicks. Computing it is the slow
+step; tracking and corrections afterwards are fast.
 
-CLIP MODE
+CHOOSING A METHOD
 
-When a video is split into clips, only the working clip’s flow is loaded.
-Preview and Entire video do not load or unload flow.
+Settings > Tracking Method > Method:
 
-On disk, clip flow files look like:
+DIS (Fast)  CPU. Fast and a good default for most videos.
+DIS (Ultrafast)  CPU. Faster and less accurate; for quick looks.
+Trackpy (Particles)  CPU. For bright spot-like particles.
+RAFT (Original)  NVIDIA GPU only. Most accurate; uses more memory.
+LocoTrack (Points)  NVIDIA GPU only. Learned point tracking.
+
+GPU methods appear only when RIPPLE runs in GPU mode. For a video that
+is already open, Change Tracking Method (Quick Actions) switches it to
+another method. Recalculate Motion Field recomputes the flow for the
+current video or clip.
+
+DOWNSAMPLE (DIS)
+
+Advanced Settings > Downsample computes DIS flow on a smaller copy of
+each frame (2 = half size). It is faster and uses a quarter of the
+memory; tracks are still placed at full resolution.
+
+MEMORY
+
+The flow needs about H x W x 8 bytes per frame (less with Downsample).
+A 1024 x 1024 video with 1,000 frames needs about 8 GB without
+downsampling. Low-memory mode (Tracking Method) avoids out-of-memory
+errors on computers with less than 32 GB of RAM. For long videos,
+RIPPLE splits the video into clips (see Long Videos).
+
+FLOW FILES
+
+RIPPLE saves the flow in the output folder (next to the video by
+default) as {video}_{method}_..._optical_flow.npz and offers to reuse
+it the next time you open the video (Load Existing). In clip mode each
+clip has its own file, for example
   video_raft_512x384_f0-839_optical_flow.npz
 
-Full-video NPZs are never loaded whole in clip mode. If one exists, the
-server memory-maps it and copies only the current frame range, or the
-clip is recomputed.
-
-Flow visualization is available only while you are working on a clip
-(after Switch). Recalculate Optical Flow and Switch Flow Method also
-apply to the current clip range only.
-
-Smoothing, trim, and occlusion edits stay in global frame numbers but
-run only on frames present in the working clip.
+Flow (bottom bar) shows the flow as a color map, which helps to see
+where the motion estimate is poor.

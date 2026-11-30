@@ -34,6 +34,26 @@ class BatchTrackingTest {
     }
 
     @Test
+    void anchorTrackSettingsReachTheServer() {
+        Properties config = new Properties();
+        config.setProperty("correction.method", Constants.CORRECTION_METHOD_ANCHORTRACK);
+        config.setProperty(TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS, "4.5");
+        JSONObject request = BatchTracking.request("video.tif", "video", clip,
+            List.of("cell"), List.of(List.of(new Anchor(10, 8, 9))), config);
+        assertEquals("anchortrack", request.getString("correction_method"));
+        assertEquals(4.5, request.getDouble("object_radius"), 1e-9);
+        assertFalse(request.getBoolean("crop_detection"));
+        config.setProperty(TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "true");
+        assertTrue(BatchTracking.request("video.tif", "video", clip, List.of("cell"),
+            List.of(List.of(new Anchor(10, 8, 9))), config).getBoolean("crop_detection"));
+
+        JSONObject defaults = BatchTracking.request("video.tif", "video", clip,
+            List.of("cell"), List.of(List.of(new Anchor(10, 8, 9))), new Properties());
+        assertEquals("full_blend", defaults.getString("correction_method"));
+        assertEquals(TrackingParameters.DEFAULT_OBJECT_RADIUS, defaults.getDouble("object_radius"), 1e-9);
+    }
+
+    @Test
     void anchorFromAnotherClipIsRejectedBeforeTracking() {
         assertThrows(IllegalArgumentException.class, () -> BatchTracking.request("video.tif", "video", clip,
             List.of("neuron"), List.of(List.of(new Anchor(0, 8, 9))), new Properties()));

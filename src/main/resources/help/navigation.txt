@@ -1,36 +1,41 @@
-NAVIGATION
+NAVIGATION & REVIEW
 
-The frame slider, playback, mouse wheel, jump buttons, and Go To all
-move through the video. Frame numbers in the UI are 1-based.
+MOVING THROUGH THE VIDEO
 
-CLIP LIMITS
+Frame numbers in RIPPLE start at 1.
 
-After you split a video, preview and work modes clamp navigation to that
-clip. Playback stays inside the clip. Slider zoom is nested inside the
-clip range (or the full video in Entire video mode).
+- Drag the frame slider, or type a frame number in the bottom bar and
+  click Go.
+- Left / Right step one frame; Alt+Left / Alt+Right jump 10 frames.
+- The mouse wheel steps frames; Alt+wheel jumps 10.
+- Space plays and pauses. FPS sets the playback speed.
+- Home / End go to the first / last frame (of the clip, in clip mode).
 
-If you type a Go To frame that is outside the current clip, RIPPLE
-offers to preview the clip that contains it.
+Ctrl+wheel over the video zooms the image; right-drag pans. The -, +,
+Fit, and 1:1 buttons under the video set the zoom. Ctrl+wheel over the
+slider zooms the timeline, which helps on long videos.
 
-ENTIRE VIDEO
+THE TIMELINE
 
-The Entire video chip unlocks the slider so you can watch the whole
-movie. Annotations are read-only (stitched from every clip JSON plus
-the unsaved working clip). Optical flow, SAT, and new tracks stay off.
+For the selected track, colored ticks on the slider mark its anchors.
+An amber triangle marks the frame AnchorTrack suggests you check next
+(press G to go there).
 
-PREVIEW VS WORK
+REVIEWING TRACKS
 
-Selecting a clip chip is preview only: cheap, no flow load. The banner
-has Switch to this clip (commit: save previous, load this clip’s flow)
-and Back / Entire video.
+N / P jump to the next / previous problem: a gap inside a track, the
+start of an occlusion, or a track that only has its first click. The
+status line says which problem you are on, for example
+"Review: Track3 gap at frame 142 (2 of 8)". With a track selected, N
+and P stay on that track; with none selected, they cover all tracks.
 
-REVIEW, FOLLOW, ONION-SKIN
+[ / ] jump to the previous / next anchor of the selected track.
 
-N / P jump to the next or previous review issue (interior gap,
-occlusion start, or an unoptimized seed-only track). [ / ] jump
-anchors on the selected track.
+VIEW OPTIONS
 
-View → Follow selected track during playback keeps the active particle
-centered while you play. View → Onion-skin previous frame blends the
-previous frame under the current one so jitter and drift are easier
-to see.
+- View > Follow selected track during playback keeps the selected
+  object in the center while the video plays.
+- View > Onion-skin previous frame shows the previous frame faintly
+  under the current one, so jitter and drift are easy to see.
+- Brightness (bottom bar) adjusts brightness and contrast.
+- Flow (bottom bar) shows the optical flow as a motion map.

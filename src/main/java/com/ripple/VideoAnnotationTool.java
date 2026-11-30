@@ -545,7 +545,22 @@ public class VideoAnnotationTool {
     private JSpinner cfgBlobSearchRadiusSpinner = null;
     private JSpinner cfgBlobRadiusSpinner = null;
     private JPanel cfgBlobParamsPanel = null;
-    private JComboBox<String> cfgCorrectionMethodCombo = null;  // Correction method: full_blend, blob_assisted, or corridor_dp
+    private JComboBox<String> cfgCorrectionMethodCombo = null;  // Correction method: full_blend, corridor_dp, blob_assisted or anchortrack
+    private JSpinner cfgObjectRadiusSpinner = null;              // AnchorTrack object radius (px)
+    private JCheckBox cfgCropDetectionCheckbox = null;           // AnchorTrack: blob search in window only
+    private String lastStatusMessage = "";                      // Plain text of the last setStatus call
+    /** AnchorTrack's "check this frame next" per track (see anchorTrackSuggestion). */
+    private final Map<String, FrameSuggestion> anchorTrackSuggestions = new HashMap<>();
+
+    private static final class FrameSuggestion {
+        final String videoPath;
+        final int frame;  // 0-indexed global frame
+
+        FrameSuggestion(String videoPath, int frame) {
+            this.videoPath = videoPath;
+            this.frame = frame;
+        }
+    }
     private JSpinner cfgLinearInterpThresholdSpinner = null;  // Min frames threshold for using linear interpolation
     private boolean isUpdatingConfigPanel = false;  // Flag to prevent recursive config updates
     
@@ -1417,6 +1432,73 @@ public class VideoAnnotationTool {
         for (ActionListener listener : playButton.getActionListeners()) {
             listener.actionPerformed(new ActionEvent(playButton, ActionEvent.ACTION_PERFORMED, "shortcut"));
         }
+    }
+
+    /** Store (or clear, when null) AnchorTrack's suggested frame for a track. Call on the EDT. */
+    private void recordAnchorTrackSuggestion(String trackId, Integer frame) {
+        if (trackId == null) {
+            return;
+        }
+        if (frame == null) {
+            anchorTrackSuggestions.remove(trackId);
+        } else {
+            anchorTrackSuggestions.put(trackId, new FrameSuggestion(currentVideoPath, frame));
+        }
+        if (frameSlider != null) {
+            frameSlider.repaint();
+        }
+    }
+
+    /** Same as recordAnchorTrackSuggestion, from a background thread. */
+    private void recordAnchorTrackSuggestionLater(String trackId, Integer frame) {
+        SwingUtilities.invokeLater(() -> recordAnchorTrackSuggestion(trackId, frame));
+    }
+
+    /**
+     * 0-indexed frame AnchorTrack is least sure about on this track, or null.
+     * A suggestion is dropped once it no longer applies: another video is open,
+     * the track is gone, or the user already placed an anchor on that frame.
+     */
+    private Integer anchorTrackSuggestion(String trackId) {
+        FrameSuggestion suggestion = trackId == null ? null : anchorTrackSuggestions.get(trackId);
+        if (suggestion == null || !Objects.equals(suggestion.videoPath, currentVideoPath)
+                || !trackAnnotations.containsKey(trackId)) {
+            return null;
+        }
+        List<Anchor> anchors = trackAnchors.get(trackId);
+        if (anchors != null) {
+            for (Anchor anchor : anchors) {
+                if (anchor.frame == suggestion.frame) {
+                    return null;
+                }
+            }
+        }
+        return suggestion.frame;
+    }
+
+    /** Append AnchorTrack's suggestion (if any) to a status message. */
+    private String withAnchorTrackSuggestion(String trackId, String status) {
+        Integer frame = anchorTrackSuggestion(trackId);
+        if (frame == null) {
+            return status;
+        }
+        return status + " \u00b7 AnchorTrack: check frame " + (frame + 1) + " next (G)";
+    }
+
+    private void jumpToAnchorTrackSuggestion() {
+        if (selectedTrackId == null) {
+            setStatus("Select a track to jump to AnchorTrack's suggested frame");
+            return;
+        }
+        Integer frame = anchorTrackSuggestion(selectedTrackId);
+        if (frame == null) {
+            setStatus("No AnchorTrack suggestion for " + selectedTrackId
+                + " (it appears after tracking with Correction Style: AnchorTrack)");
+            return;
+        }
+        goToFrame(frame + 1);
+        setStatus("AnchorTrack: check " + selectedTrackId + " at frame " + (frame + 1)
+            + ". Click the object to correct the track, or move on if it is right.");
     }
 
     private void jumpToAnchor(boolean next) {
@@ -4207,6 +4289,7 @@ public class VideoAnnotationTool {
     }
 
     private void setStatus(String message) {
+        lastStatusMessage = message;
         if (statusLabel != null) {
             // Add status icon based on message type
             String icon = "● ";
@@ -5169,6 +5252,20 @@ public class VideoAnnotationTool {
         fillClipsMenuItem.addActionListener(e -> fillRemainingClips());
         fillClipsMenuItem.setEnabled(false);
         toolsMenu.add(fillClipsMenuItem);
+
+        toolsMenu.addSeparator();
+        JMenuItem restartEngineItem = new JMenuItem("  Restart tracking engine  ");
+        restartEngineItem.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        restartEngineItem.setBackground(PANEL_DARK);
+        restartEngineItem.setForeground(TEXT_PRIMARY);
+        restartEngineItem.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+        restartEngineItem.setToolTipText("Stop and start the background tracking engine (use if tracking stops responding)");
+        restartEngineItem.addActionListener(e -> {
+            if (!blockIfServerBusy("Restart tracking engine")) {
+                restartServer();
+            }
+        });
+        toolsMenu.add(restartEngineItem);
         
         menuBar.add(toolsMenu);
         
@@ -6066,6 +6163,23 @@ public class VideoAnnotationTool {
                             g2.fillOval(x - 3, trackY - 11, 6, 6);
                         }
                     }
+
+                    // AnchorTrack's suggested frame: amber triangle under the track
+                    Integer suggested = anchorTrackSuggestion(selectedTrackId);
+                    if (suggested != null) {
+                        int sliderFrame = suggested + 1;
+                        if (sliderFrame >= getMinimum() && sliderFrame <= getMaximum()) {
+                            double ratio = (double) (sliderFrame - getMinimum()) / (getMaximum() - getMinimum());
+                            int x = trackLeft + (int) (ratio * trackWidth);
+                            int[] xs = {x, x - 5, x + 5};
+                            int[] ys = {trackY + 6, trackY + 14, trackY + 14};
+                            g2.setColor(new Color(255, 184, 0, 230));
+                            g2.fillPolygon(xs, ys, 3);
+                            g2.setColor(new Color(0, 0, 0, 140));
+                            g2.setStroke(new BasicStroke(1f));
+                            g2.drawPolygon(xs, ys, 3);
+                        }
+                    }
                 }
                 
                 g2.dispose();
@@ -6725,6 +6839,10 @@ public class VideoAnnotationTool {
                 jumpToReviewIssue(false);
                 return true;
             }
+            if (e.getKeyCode() == KeyEvent.VK_G && !e.isControlDown() && !e.isAltDown() && !e.isMetaDown()) {
+                jumpToAnchorTrackSuggestion();
+                return true;
+            }
             
             return false;
         });
@@ -7143,103 +7261,121 @@ public class VideoAnnotationTool {
         });
     }
 
+    private static final String GITHUB_PAGE_URL = "https://github.com/Le0nZim/ripple";
+    private static final String GITHUB_ISSUES_URL = "https://github.com/Le0nZim/ripple/issues";
+
     private void showInstructions() {
-        // Load help content from external resource files
+        showInstructions(null);
+    }
+
+    /**
+     * Help window: side tabs with formatted pages, a search box that counts
+     * matches per tab and highlights them, and links to GitHub.
+     *
+     * @param initialTab tab to open, or null for the first one
+     */
+    private void showInstructions(String initialTab) {
         Map<String, String> helpContent = HelpContentLoader.loadAllHelpContent();
-        
-        // Create main dialog with modern styling
+
         JDialog helpDialog = new JDialog(frame, "RIPPLE Help", true);
         helpDialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
         helpDialog.getContentPane().setBackground(PRIMARY_DARK);
-        
-        // Create main panel with border layout
+
         JPanel mainPanel = new JPanel(new BorderLayout());
         mainPanel.setBackground(PRIMARY_DARK);
-        mainPanel.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 0));
-        
-        // Create header panel with title and version
-        JPanel headerPanel = new JPanel(new BorderLayout());
-        headerPanel.setBackground(new Color(30, 35, 45));
+
+        // Header: title, search, mode badge
+        JPanel headerPanel = new JPanel(new BorderLayout(16, 0));
+        headerPanel.setBackground(SECONDARY_DARK);
         headerPanel.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createMatteBorder(0, 0, 1, 0, BORDER_DARK),
-            BorderFactory.createEmptyBorder(16, 20, 16, 20)
-        ));
-        
-        JLabel titleLabel = new JLabel("RIPPLE Documentation");
+            BorderFactory.createEmptyBorder(12, 20, 12, 20)));
+
+        JLabel titleLabel = new JLabel("RIPPLE Help");
         titleLabel.setFont(new Font("Segoe UI", Font.BOLD, 18));
         titleLabel.setForeground(TEXT_PRIMARY);
-        
+
+        JTextField searchField = new JTextField();
+        searchField.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        searchField.setBackground(PANEL_DARK);
+        searchField.setForeground(TEXT_PRIMARY);
+        searchField.setCaretColor(TEXT_PRIMARY);
+        searchField.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(BORDER_DARK, 1),
+            BorderFactory.createEmptyBorder(5, 8, 5, 8)));
+        searchField.setToolTipText("Search all help pages (Enter: next match)");
+        JLabel searchHint = new JLabel("Search:");
+        searchHint.setForeground(TEXT_SECONDARY);
+        searchHint.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        JLabel searchStatus = new JLabel(" ");
+        searchStatus.setForeground(TEXT_SECONDARY);
+        searchStatus.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        JPanel searchPanel = new JPanel(new BorderLayout(8, 0));
+        searchPanel.setOpaque(false);
+        searchPanel.add(searchHint, BorderLayout.WEST);
+        searchPanel.add(searchField, BorderLayout.CENTER);
+        searchPanel.add(searchStatus, BorderLayout.EAST);
+
         String modeText = isGpuAvailable ? "GPU Mode" : "CPU Mode";
         JLabel modeLabel = new JLabel(modeText);
         modeLabel.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         modeLabel.setForeground(isGpuAvailable ? ACCENT_GREEN : new Color(255, 180, 100));
         modeLabel.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createLineBorder(modeLabel.getForeground().darker(), 1),
-            BorderFactory.createEmptyBorder(4, 10, 4, 10)
-        ));
-        
+            BorderFactory.createEmptyBorder(4, 10, 4, 10)));
+        modeLabel.setToolTipText("See the GPU vs CPU page");
+
         headerPanel.add(titleLabel, BorderLayout.WEST);
+        headerPanel.add(searchPanel, BorderLayout.CENTER);
         headerPanel.add(modeLabel, BorderLayout.EAST);
         mainPanel.add(headerPanel, BorderLayout.NORTH);
-        
-        // Create custom tabbed pane with side tabs
-        JSplitPane contentPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT);
-        contentPane.setBackground(PRIMARY_DARK);
-        contentPane.setBorder(null);
-        styleSplitPane(contentPane);
-        contentPane.setDividerSize(4); // Thinner for dialog
-        
-        // Left side: Tab list (vertical navigation)
+
+        // Side tabs + pages
         JPanel tabListPanel = new JPanel();
         tabListPanel.setLayout(new BoxLayout(tabListPanel, BoxLayout.Y_AXIS));
-        tabListPanel.setBackground(new Color(25, 30, 38));
+        tabListPanel.setBackground(SECONDARY_DARK);
         tabListPanel.setBorder(BorderFactory.createEmptyBorder(8, 0, 8, 0));
-        
-        // Content panel (right side)
-        JPanel contentPanel = new JPanel(new BorderLayout());
-        contentPanel.setBackground(PANEL_DARK);
-        
-        // Card layout for switching content
+
         CardLayout cardLayout = new CardLayout();
         JPanel cardPanel = new JPanel(cardLayout);
         cardPanel.setBackground(PANEL_DARK);
-        
-        // Create tab buttons and content panels
+
+        Map<String, JToggleButton> tabButtons = new LinkedHashMap<>();
+        Map<String, JEditorPane> pages = new LinkedHashMap<>();
+        String[] currentTab = {null};
         ButtonGroup tabGroup = new ButtonGroup();
-        boolean first = true;
-        
-        // Tab icons/emojis for visual appeal
-        String[] tabIcons = {"🚀", "🧭", "📍", "🔍", "🌊", "🎯", "⚡", "📁", "⌨️"};
-        int iconIndex = 0;
-        
+        String css = helpStyleSheet();
+
+        Runnable restyleTabs = () -> {
+            for (JToggleButton btn : tabButtons.values()) {
+                btn.setForeground(btn.isSelected() ? Color.WHITE : TEXT_SECONDARY);
+                btn.setBackground(btn.isSelected() ? ACCENT_BLUE : SECONDARY_DARK);
+                btn.setContentAreaFilled(btn.isSelected());
+            }
+        };
+
         for (Map.Entry<String, String> entry : helpContent.entrySet()) {
             String tabName = entry.getKey();
-            String content = entry.getValue();
-            String icon = iconIndex < tabIcons.length ? tabIcons[iconIndex++] : "•";
-            
-            // Create styled toggle button for tab
-            JToggleButton tabButton = new JToggleButton(icon + "  " + tabName);
+            JToggleButton tabButton = new JToggleButton(tabName);
             tabButton.setFont(new Font("Segoe UI", Font.PLAIN, 13));
             tabButton.setForeground(TEXT_SECONDARY);
-            tabButton.setBackground(new Color(25, 30, 38));
-            tabButton.setBorder(BorderFactory.createEmptyBorder(12, 16, 12, 16));
+            tabButton.setBackground(SECONDARY_DARK);
+            tabButton.setBorder(BorderFactory.createEmptyBorder(10, 16, 10, 16));
             tabButton.setFocusPainted(false);
             tabButton.setBorderPainted(false);
             tabButton.setContentAreaFilled(false);
             tabButton.setHorizontalAlignment(SwingConstants.LEFT);
-            tabButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
+            tabButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
             tabButton.setCursor(new Cursor(Cursor.HAND_CURSOR));
-            
-            // Hover and selection effects
-            final String cardName = tabName;
             tabButton.addMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseEntered(MouseEvent e) {
                     if (!tabButton.isSelected()) {
-                        tabButton.setBackground(new Color(35, 42, 52));
+                        tabButton.setBackground(PANEL_DARK);
                         tabButton.setContentAreaFilled(true);
                     }
                 }
+
                 @Override
                 public void mouseExited(MouseEvent e) {
                     if (!tabButton.isSelected()) {
@@ -7247,128 +7383,304 @@ public class VideoAnnotationTool {
                     }
                 }
             });
-            
             tabButton.addActionListener(e -> {
-                // Update all button styles
-                for (Component c : tabListPanel.getComponents()) {
-                    if (c instanceof JToggleButton) {
-                        JToggleButton btn = (JToggleButton) c;
-                        btn.setForeground(btn.isSelected() ? TEXT_PRIMARY : TEXT_SECONDARY);
-                        btn.setBackground(btn.isSelected() ? ACCENT_BLUE : new Color(25, 30, 38));
-                        btn.setContentAreaFilled(btn.isSelected());
-                    }
-                }
-                cardLayout.show(cardPanel, cardName);
+                currentTab[0] = tabName;
+                restyleTabs.run();
+                cardLayout.show(cardPanel, tabName);
+                highlightHelpMatches(pages.get(tabName), searchField.getText(), true);
             });
-            
             tabGroup.add(tabButton);
             tabListPanel.add(tabButton);
-            
-            // Create content panel for this tab
-            JScrollPane scrollPane = createModernHelpPanel(
-                HelpContentLoader.formatForDisplay(content), tabName);
-            cardPanel.add(scrollPane, tabName);
-            
-            // Select first tab
-            if (first) {
-                tabButton.setSelected(true);
-                tabButton.setForeground(TEXT_PRIMARY);
-                tabButton.setBackground(ACCENT_BLUE);
-                tabButton.setContentAreaFilled(true);
-                first = false;
-            }
+            tabButtons.put(tabName, tabButton);
+
+            JEditorPane page = createHelpPage(entry.getValue(), css);
+            pages.put(tabName, page);
+            JScrollPane scroll = new JScrollPane(page);
+            scroll.setBorder(null);
+            scroll.getViewport().setBackground(PANEL_DARK);
+            scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+            scroll.getVerticalScrollBar().setUnitIncrement(16);
+            styleScrollPane(scroll);
+            cardPanel.add(scroll, tabName);
         }
-        
-        // Wrap tab list in scroll pane for many tabs
+
+        // Search: count matches per tab, jump to the first tab with matches, highlight them
+        Runnable runSearch = () -> {
+            String query = searchField.getText();
+            int total = 0;
+            String firstHit = null;
+            for (Map.Entry<String, String> entry : helpContent.entrySet()) {
+                int n = HelpContentLoader.countMatches(entry.getValue(), query);
+                total += n;
+                JToggleButton btn = tabButtons.get(entry.getKey());
+                btn.setText(n > 0 ? entry.getKey() + "  (" + n + ")" : entry.getKey());
+                btn.setEnabled(query.isBlank() || n > 0);
+                if (n > 0 && firstHit == null) {
+                    firstHit = entry.getKey();
+                }
+            }
+            if (query.isBlank()) {
+                searchStatus.setText(" ");
+            } else {
+                searchStatus.setText(total == 0 ? "No matches" : total + (total == 1 ? " match" : " matches"));
+            }
+            String show = currentTab[0];
+            if (!query.isBlank() && firstHit != null
+                    && HelpContentLoader.countMatches(helpContent.get(show), query) == 0) {
+                show = firstHit;
+            }
+            if (show != null && !show.equals(currentTab[0])) {
+                tabButtons.get(show).setSelected(true);
+                currentTab[0] = show;
+                restyleTabs.run();
+                cardLayout.show(cardPanel, show);
+            }
+            if (currentTab[0] != null) {
+                highlightHelpMatches(pages.get(currentTab[0]), query, true);
+            }
+        };
+        searchField.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { runSearch.run(); }
+            @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { runSearch.run(); }
+            @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { runSearch.run(); }
+        });
+        // Enter: next match on this page, then the next tab with matches
+        searchField.addActionListener(e -> {
+            String query = searchField.getText();
+            if (query.isBlank() || currentTab[0] == null) {
+                return;
+            }
+            if (!scrollToNextHelpMatch(pages.get(currentTab[0]), query)) {
+                List<String> names = new ArrayList<>(tabButtons.keySet());
+                int start = names.indexOf(currentTab[0]);
+                for (int i = 1; i <= names.size(); i++) {
+                    String next = names.get((start + i) % names.size());
+                    if (HelpContentLoader.countMatches(helpContent.get(next), query) > 0) {
+                        tabButtons.get(next).setSelected(true);
+                        currentTab[0] = next;
+                        restyleTabs.run();
+                        cardLayout.show(cardPanel, next);
+                        highlightHelpMatches(pages.get(next), query, true);
+                        break;
+                    }
+                }
+            }
+        });
+
         JScrollPane tabListScroll = new JScrollPane(tabListPanel);
         tabListScroll.setBorder(null);
         tabListScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        tabListScroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-        tabListScroll.getViewport().setBackground(new Color(25, 30, 38));
-        tabListScroll.setPreferredSize(new Dimension(180, 0));
+        tabListScroll.getViewport().setBackground(SECONDARY_DARK);
+        tabListScroll.setPreferredSize(new Dimension(210, 0));
         styleScrollPane(tabListScroll);
-        
-        contentPanel.add(cardPanel, BorderLayout.CENTER);
-        
-        contentPane.setLeftComponent(tabListScroll);
-        contentPane.setRightComponent(contentPanel);
-        contentPane.setDividerLocation(180);
-        
+
+        JSplitPane contentPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tabListScroll, cardPanel);
+        contentPane.setBorder(null);
+        styleSplitPane(contentPane);
+        contentPane.setDividerSize(4);
+        contentPane.setDividerLocation(210);
         mainPanel.add(contentPane, BorderLayout.CENTER);
-        
-        // Footer with keyboard shortcut hint
-        JPanel footerPanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
-        footerPanel.setBackground(new Color(30, 35, 45));
-        footerPanel.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, BORDER_DARK));
-        JLabel footerLabel = new JLabel("Press ESC to close  •  RIPPLE v1.0");
-        footerLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-        footerLabel.setForeground(TEXT_SECONDARY);
-        footerPanel.add(footerLabel);
+
+        // Footer: version, links, close hint
+        JPanel footerPanel = new JPanel(new BorderLayout());
+        footerPanel.setBackground(SECONDARY_DARK);
+        footerPanel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(1, 0, 0, 0, BORDER_DARK),
+            BorderFactory.createEmptyBorder(6, 16, 6, 16)));
+        JLabel versionLabel = new JLabel(helpVersionText() + "   •   Esc closes this window");
+        versionLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+        versionLabel.setForeground(TEXT_SECONDARY);
+        JPanel links = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        links.setOpaque(false);
+        links.add(createHelpLinkButton("RIPPLE on GitHub", GITHUB_PAGE_URL));
+        links.add(createHelpLinkButton("Report a problem", GITHUB_ISSUES_URL));
+        footerPanel.add(versionLabel, BorderLayout.WEST);
+        footerPanel.add(links, BorderLayout.EAST);
         mainPanel.add(footerPanel, BorderLayout.SOUTH);
-        
-        // ESC key to close
+
         helpDialog.getRootPane().registerKeyboardAction(
             e -> helpDialog.dispose(),
             KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
-            JComponent.WHEN_IN_FOCUSED_WINDOW
-        );
-        
+            JComponent.WHEN_IN_FOCUSED_WINDOW);
+        helpDialog.getRootPane().registerKeyboardAction(
+            e -> searchField.requestFocusInWindow(),
+            KeyStroke.getKeyStroke(KeyEvent.VK_F, Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()),
+            JComponent.WHEN_IN_FOCUSED_WINDOW);
+
+        String first = (initialTab != null && tabButtons.containsKey(initialTab))
+            ? initialTab : tabButtons.keySet().iterator().next();
+        tabButtons.get(first).setSelected(true);
+        currentTab[0] = first;
+        restyleTabs.run();
+        cardLayout.show(cardPanel, first);
+
         helpDialog.add(mainPanel);
-        helpDialog.setSize(900, 650);
+        helpDialog.setSize(980, 700);
         helpDialog.setLocationRelativeTo(frame);
         helpDialog.setVisible(true);
     }
-    
-    /**
-     * Creates a modern styled help panel with proper formatting.
-     */
-    private JScrollPane createModernHelpPanel(String content, String title) {
-        JPanel panel = new JPanel(new BorderLayout());
-        panel.setBackground(PANEL_DARK);
-        panel.setBorder(BorderFactory.createEmptyBorder(20, 24, 20, 24));
-        
-        JTextArea textArea = new JTextArea(content);
-        textArea.setEditable(false);
-        textArea.setFont(new Font("JetBrains Mono", Font.PLAIN, 13));
-        textArea.setLineWrap(true);
-        textArea.setWrapStyleWord(true);
-        textArea.setBackground(PANEL_DARK);
-        textArea.setForeground(TEXT_PRIMARY);
-        textArea.setCaretColor(TEXT_PRIMARY);
-        textArea.setSelectionColor(ACCENT_BLUE);
-        textArea.setSelectedTextColor(Color.WHITE);
-        textArea.setBorder(null);
-        
-        // Try JetBrains Mono, fall back to Consolas, then monospaced
-        String[] monoFonts = {"JetBrains Mono", "Consolas", "Monaco", "Menlo", Font.MONOSPACED};
-        for (String fontName : monoFonts) {
-            Font testFont = new Font(fontName, Font.PLAIN, 13);
-            if (!testFont.getFamily().equals(Font.DIALOG)) {
-                textArea.setFont(testFont);
-                break;
-            }
-        }
-        
-        panel.add(textArea, BorderLayout.CENTER);
-        
-        JScrollPane scrollPane = new JScrollPane(panel);
-        scrollPane.setBorder(null);
-        scrollPane.getViewport().setBackground(PANEL_DARK);
-        scrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-        scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        styleScrollPane(scrollPane);
-        
-        // Scroll to top when shown
-        SwingUtilities.invokeLater(() -> scrollPane.getVerticalScrollBar().setValue(0));
-        
-        return scrollPane;
+
+    private static String toCssColor(Color c) {
+        return String.format("#%02x%02x%02x", c.getRed(), c.getGreen(), c.getBlue());
     }
-    
-    // Keep legacy method for potential backward compatibility
-    @SuppressWarnings("unused")
-    private JScrollPane createHelpPanel_legacy(String content) {
-        // Legacy method retained for reference
-        return createModernHelpPanel(content, "Help");
+
+    /** CSS for help pages, from the current (light or dark) theme colors. */
+    private String helpStyleSheet() {
+        boolean dark = (PANEL_DARK.getRed() + PANEL_DARK.getGreen() + PANEL_DARK.getBlue()) < 384;
+        String text = toCssColor(TEXT_PRIMARY);
+        String muted = toCssColor(TEXT_SECONDARY);
+        String accent = toCssColor(ACCENT_BLUE);
+        String codeBg = toCssColor(dark ? PRIMARY_DARK : new Color(238, 240, 244));
+        String keyColor = dark ? "#f2c46d" : "#8a5a00";
+        String tipBg = dark ? "#1e3a2b" : "#e3f4e8";
+        String noteBg = dark ? "#3a321e" : "#fbf1d9";
+        return "body { font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 13pt; "
+            + "color: " + text + "; margin: 18px 26px 26px 26px; }"
+            + "h1 { font-size: 19pt; color: " + text + "; margin-top: 0; margin-bottom: 8px; }"
+            + "h2 { font-size: 11pt; color: " + accent + "; margin-top: 18px; margin-bottom: 4px; }"
+            + "p { margin-top: 4px; margin-bottom: 8px; }"
+            + "ul, ol { margin-top: 2px; margin-bottom: 8px; margin-left: 22px; }"
+            + "li { margin-bottom: 4px; }"
+            + "table { margin-top: 2px; margin-bottom: 8px; }"
+            + "td { padding: 3px 14px 3px 0px; vertical-align: top; }"
+            + "td.key { color: " + keyColor + "; font-family: Monospaced; white-space: nowrap; }"
+            + "pre { font-family: Monospaced; font-size: 11pt; color: " + muted + "; background-color: " + codeBg + "; "
+            + "padding: 6px 10px 6px 10px; margin-top: 4px; margin-bottom: 8px; }"
+            + "div.tip { background-color: " + tipBg + "; padding: 8px 12px 8px 12px; margin-top: 6px; margin-bottom: 10px; }"
+            + "div.note { background-color: " + noteBg + "; padding: 8px 12px 8px 12px; margin-top: 6px; margin-bottom: 10px; }";
+    }
+
+    private JEditorPane createHelpPage(String pageText, String css) {
+        JEditorPane page = new JEditorPane();
+        page.setEditable(false);
+        javax.swing.text.html.HTMLEditorKit kit = new javax.swing.text.html.HTMLEditorKit();
+        javax.swing.text.html.StyleSheet styles = new javax.swing.text.html.StyleSheet();
+        styles.addRule(css);
+        kit.setStyleSheet(styles);
+        page.setEditorKit(kit);
+        page.setText("<html><body>" + HelpContentLoader.toHtmlBody(pageText) + "</body></html>");
+        page.setBackground(PANEL_DARK);
+        page.setSelectionColor(ACCENT_BLUE);
+        page.setSelectedTextColor(Color.WHITE);
+        page.setBorder(null);
+        page.setCaretPosition(0);
+        return page;
+    }
+
+    /** Highlight every match of {@code query} in a help page; optionally scroll to the first. */
+    private void highlightHelpMatches(JEditorPane page, String query, boolean scrollToFirst) {
+        if (page == null) {
+            return;
+        }
+        javax.swing.text.Highlighter highlighter = page.getHighlighter();
+        highlighter.removeAllHighlights();
+        page.putClientProperty("help.lastMatch", -1);
+        if (query == null || query.isBlank()) {
+            page.setCaretPosition(0);
+            return;
+        }
+        javax.swing.text.Highlighter.HighlightPainter painter =
+            new javax.swing.text.DefaultHighlighter.DefaultHighlightPainter(new Color(251, 188, 4, 150));
+        try {
+            String content = page.getDocument().getText(0, page.getDocument().getLength()).toLowerCase(Locale.ROOT);
+            String needle = query.trim().toLowerCase(Locale.ROOT);
+            int first = -1;
+            for (int i = content.indexOf(needle); i >= 0; i = content.indexOf(needle, i + needle.length())) {
+                highlighter.addHighlight(i, i + needle.length(), painter);
+                if (first < 0) {
+                    first = i;
+                }
+            }
+            if (scrollToFirst && first >= 0) {
+                page.putClientProperty("help.lastMatch", first);
+                scrollHelpPageTo(page, first);
+            }
+        } catch (javax.swing.text.BadLocationException ignored) {
+            // nothing to highlight
+        }
+    }
+
+    /** Scroll to the next match after the last one shown; false if there is none. */
+    private boolean scrollToNextHelpMatch(JEditorPane page, String query) {
+        try {
+            String content = page.getDocument().getText(0, page.getDocument().getLength()).toLowerCase(Locale.ROOT);
+            String needle = query.trim().toLowerCase(Locale.ROOT);
+            Object last = page.getClientProperty("help.lastMatch");
+            int from = (last instanceof Integer && (Integer) last >= 0) ? (Integer) last + needle.length() : 0;
+            int next = content.indexOf(needle, from);
+            if (next < 0) {
+                return false;
+            }
+            page.putClientProperty("help.lastMatch", next);
+            scrollHelpPageTo(page, next);
+            return true;
+        } catch (javax.swing.text.BadLocationException e) {
+            return false;
+        }
+    }
+
+    private void scrollHelpPageTo(JEditorPane page, int offset) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                java.awt.geom.Rectangle2D r = page.modelToView2D(offset);
+                if (r != null) {
+                    Rectangle box = r.getBounds();
+                    box.y = Math.max(0, box.y - 60);
+                    box.height += 120;
+                    page.scrollRectToVisible(box);
+                }
+            } catch (javax.swing.text.BadLocationException ignored) {
+                // offset no longer valid
+            }
+        });
+    }
+
+    private JButton createHelpLinkButton(String label, String url) {
+        JButton button = new JButton(label);
+        button.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        button.setForeground(ACCENT_BLUE);
+        button.setContentAreaFilled(false);
+        button.setBorderPainted(false);
+        button.setFocusPainted(false);
+        button.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        button.setToolTipText(url);
+        button.addActionListener(e -> openInBrowser(url));
+        return button;
+    }
+
+    /** Open a web page; if no browser is available, copy the address and say so. */
+    private void openInBrowser(String url) {
+        try {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(new java.net.URI(url));
+                return;
+            }
+        } catch (Exception ignored) {
+            // fall through to the clipboard
+        }
+        try {
+            Toolkit.getDefaultToolkit().getSystemClipboard()
+                .setContents(new java.awt.datatransfer.StringSelection(url), null);
+            JOptionPane.showMessageDialog(frame, "Could not open a browser. The address was copied:\n" + url,
+                "Open link", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(frame, "Open this address in your browser:\n" + url,
+                "Open link", JOptionPane.INFORMATION_MESSAGE);
+        }
+    }
+
+    /** "RIPPLE version abc1234 (2026-11-30)" when known, else "RIPPLE". */
+    private String helpVersionText() {
+        try {
+            java.nio.file.Path root = SoftwareUpdater.resolveRepoRoot().toPath();
+            String sha = SourceArchiveUpdater.readInstalledVersion(root);
+            if (!sha.isEmpty()) {
+                return "RIPPLE version " + SoftwareUpdater.abbrev(sha);
+            }
+        } catch (Exception ignored) {
+            // version unknown
+        }
+        return "RIPPLE";
     }
 
     /**
@@ -8480,14 +8792,16 @@ public class VideoAnnotationTool {
             // Enable correction mode immediately
             correctionMode = true;
             
+            // Set the progress message first: propagateTrackRemote waits in a modal
+            // progress dialog and sets the final status itself when it finishes.
+            setStatus("Creating track from Frame " + frameNumber + " (bidirectional)...");
+            
             // Now propagate the track (async operation) - pass frame index for bidirectional
             propagateTrackRemote(selectedTrackId, imgX, imgY, frameIndex);
             
             // Update UI
             imageLabel.repaint();
             refreshAnnotationList();
-            
-            setStatus("Creating track from Frame " + frameNumber + " (bidirectional)...");
         }
     }
 
@@ -8590,7 +8904,7 @@ public class VideoAnnotationTool {
         if (!serverAvailable && !isServerRunning()) {
             JOptionPane.showMessageDialog(frame,
                 "The tracking engine is not running.\n\n" +
-                "Please start it via: Server > Restart Server",
+                "Please start it via: Tools > Restart tracking engine",
                 "Tracking Unavailable",
                 JOptionPane.WARNING_MESSAGE);
             return;
@@ -8777,6 +9091,8 @@ public class VideoAnnotationTool {
             setStatus("Track optimization cancelled");
         });
         
+        // AnchorTrack's "check this frame next", read from the server's reply
+        final AtomicReference<Integer> anchorTrackSuggestionRef = new AtomicReference<>();
         SwingWorker<Map<Integer, Point>, Void> worker = new SwingWorker<Map<Integer, Point>, Void>() {
             @Override
             protected Map<Integer, Point> doInBackground() throws Exception {
@@ -8845,6 +9161,10 @@ public class VideoAnnotationTool {
                 args.add(anchorsFile.getAbsolutePath());
                 args.add("--correction-method");
                 args.add(correctionMethod);
+                args.add("--object-radius");
+                args.add(String.valueOf(anchorTrackObjectRadius()));
+                args.add("--crop-detection");
+                args.add(String.valueOf(anchorTrackCropDetection()));
                 args.add("--blob-search-radius");
                 args.add(blobSearchRadius);
                 args.add("--blob-radius");
@@ -8861,15 +9181,18 @@ public class VideoAnnotationTool {
                 Process process = pb.start();
                 
                 BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
+                StringBuilder serverOutput = new StringBuilder();
                 String line;
                 while ((line = reader.readLine()) != null) {
                     System.out.println("[Optimize] " + line);
+                    serverOutput.append(line).append('\n');
                 }
                 
                 int exitCode = process.waitFor();
                 if (exitCode != 0) {
                     throw new IOException("Local track optimization failed with exit code " + exitCode);
                 }
+                anchorTrackSuggestionRef.set(TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
                 
                 // Parse result JSON
                 String videoName = new File(currentVideoPath).getName();
@@ -8962,6 +9285,10 @@ public class VideoAnnotationTool {
                     }
                     
                     trackAnnotations.put(trackId, finalPoints);
+                    recordAnchorTrackSuggestion(trackId, anchorTrackSuggestionRef.get());
+                    if (anchorTrackSuggestion(trackId) != null) {
+                        setStatus(withAnchorTrackSuggestion(trackId, lastStatusMessage));
+                    }
                     
                     // Global smoothing would rewrite the entire trajectory; skip after local correction.
                     if (!finalLocalMode) {
@@ -9768,6 +10095,7 @@ public class VideoAnnotationTool {
         
         List<String> args = new ArrayList<>();
         args.add("track_seed");
+        appendCorrectionStyleArgs(args);
                 args.add("--tiff");
                 args.add(workingVideoPath);
                 appendBatchFrameArgs(args);
@@ -9807,6 +10135,7 @@ public class VideoAnnotationTool {
         if (exitCode != 0) {
             throw new Exception("Track propagation failed: " + output.toString());
         }
+        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.parseSuggestedFrame(output.toString()));
         
         // Load the result (use videoBaseName already defined above)
         File outputFile = new File(outputDir, videoBaseName + "_annotations.json");
@@ -9851,6 +10180,36 @@ public class VideoAnnotationTool {
         return null;
     }
     
+    /** AnchorTrack object radius from the settings, clamped to the valid range. */
+    private double anchorTrackObjectRadius() {
+        return TrackingParameters.normalizeObjectRadius(config.getProperty(
+            TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS, String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS)));
+    }
+
+    /**
+     * Correction style for seed (first-click) requests. The server only acts on
+     * it for AnchorTrack, which then solves the whole clip from the click.
+     */
+    private void putCorrectionStyleParams(JSONObject req) {
+        req.put("correction_method", config.getProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND));
+        req.put("object_radius", anchorTrackObjectRadius());
+        req.put("crop_detection", anchorTrackCropDetection());
+    }
+
+    private void appendCorrectionStyleArgs(List<String> args) {
+        args.add("--correction-method");
+        args.add(config.getProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND));
+        args.add("--object-radius");
+        args.add(String.valueOf(anchorTrackObjectRadius()));
+        args.add("--crop-detection");
+        args.add(String.valueOf(anchorTrackCropDetection()));
+    }
+
+    /** AnchorTrack "search window only" blob detection setting. */
+    private boolean anchorTrackCropDetection() {
+        return Boolean.parseBoolean(config.getProperty(TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false"));
+    }
+
     // Helper method for remote track optimization with anchors
     private Map<Integer, Point> optimizeTrackRemote(String trackId, List<Anchor> anchors) throws Exception {
         String outputDir = getOutputDirectory();
@@ -9882,6 +10241,8 @@ public class VideoAnnotationTool {
             req.put("video_name", videoBaseName);
             req.put("anchors", anchorsArray);
             req.put("correction_method", correctionMethod);
+            req.put("object_radius", anchorTrackObjectRadius());
+            req.put("crop_detection", anchorTrackCropDetection());
             req.put("blob_search_radius", Integer.parseInt(blobSearchRadius));
             req.put("blob_radius", Double.parseDouble(blobRadius));
             req.put("corridor_width", corridorWidth);
@@ -9924,6 +10285,10 @@ public class VideoAnnotationTool {
             args.add(tempAnchorsFile.getAbsolutePath());
             args.add("--correction-method");
             args.add(correctionMethod);
+            args.add("--object-radius");
+            args.add(String.valueOf(anchorTrackObjectRadius()));
+            args.add("--crop-detection");
+            args.add(String.valueOf(anchorTrackCropDetection()));
             args.add("--blob-search-radius");
             args.add(blobSearchRadius);
             args.add("--blob-radius");
@@ -10001,7 +10366,7 @@ public class VideoAnnotationTool {
             args.add("--anchors-bundle");
             args.add(bundleFile.getAbsolutePath());
             for (String key : List.of("correction_method", "blob_search_radius", "blob_radius",
-                                      "corridor_width", "linear_interp_threshold")) {
+                                      "object_radius", "crop_detection", "corridor_width", "linear_interp_threshold")) {
                 args.add("--" + key.replace('_', '-'));
                 args.add(String.valueOf(request.get(key)));
             }
@@ -11254,6 +11619,7 @@ public class VideoAnnotationTool {
         });
         
         final int finalSeedFrame = seedFrame;
+        final AtomicReference<Integer> anchorTrackSuggestionRef = new AtomicReference<>();
         SwingWorker<Map<Integer, Point>, Void> worker = new SwingWorker<Map<Integer, Point>, Void>() {
             @Override
             protected Map<Integer, Point> doInBackground() throws Exception {
@@ -11264,6 +11630,7 @@ public class VideoAnnotationTool {
                 if (canUseDirectTrackingIpc()) {
                     JSONObject req = new JSONObject();
                     req.put("command", "propagate_track");
+                    putCorrectionStyleParams(req);
                     req.put("video_path", workingVideoPath);
                 putBatchFrameRange(req);
                     req.put("output_path", outputDir);
@@ -11279,6 +11646,7 @@ public class VideoAnnotationTool {
 
                     JSONObject resp = sendTrackingServerRequest(req);
                     ensureOkResponse(resp);
+                    anchorTrackSuggestionRef.set(TrackingParameters.suggestedFrame(resp));
 
                     File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
                     return parseAnnotationsJson(jsonFile);
@@ -11302,6 +11670,7 @@ public class VideoAnnotationTool {
 
                 List<String> args = new ArrayList<>();
                 args.add("track_seed");
+                appendCorrectionStyleArgs(args);
                 args.add("--tiff");
                 args.add(workingVideoPath);
                 appendBatchFrameArgs(args);
@@ -11339,15 +11708,18 @@ public class VideoAnnotationTool {
                 Process process = pb.start();
 
                 BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
+                StringBuilder serverOutput = new StringBuilder();
                 String line;
                 while ((line = reader.readLine()) != null) {
                     System.out.println("[Track] " + line);
+                    serverOutput.append(line).append('\n');
                 }
 
                 int exitCode = process.waitFor();
                 if (exitCode != 0) {
                     throw new IOException("Local track propagation failed with exit code " + exitCode);
                 }
+                anchorTrackSuggestionRef.set(TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
 
                 File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
                 return parseAnnotationsJson(jsonFile);
@@ -11380,6 +11752,10 @@ public class VideoAnnotationTool {
                     }
                     
                     trackAnnotations.put(trackId, points);
+                    recordAnchorTrackSuggestion(trackId, anchorTrackSuggestionRef.get());
+                    if (anchorTrackSuggestion(trackId) != null) {
+                        setStatus(withAnchorTrackSuggestion(trackId, lastStatusMessage));
+                    }
                     
                     // Re-apply smoothing if it was enabled (keeps user's preference)
                     reapplyTrackSmoothingIfEnabled(trackId);
@@ -14367,20 +14743,57 @@ public class VideoAnnotationTool {
         rgbc.gridx = 0; rgbc.gridy = rrow; rgbc.weightx = 0.35;
         refinementContent.add(createConfigLabel("Correction Style:"), rgbc);
         rgbc.gridx = 1; rgbc.weightx = 0.65;
-        cfgCorrectionMethodCombo = createModernComboBox(new String[]{"Full-Blend", "Corridor-DP", "Blob-Assisted"});
-        String savedCorrectionMethod = config.getProperty("correction.method", "full_blend");
-        if (savedCorrectionMethod.equals("blob_assisted")) {
-            cfgCorrectionMethodCombo.setSelectedItem("Blob-Assisted");
-        } else if (savedCorrectionMethod.equals("corridor_dp")) {
-            cfgCorrectionMethodCombo.setSelectedItem("Corridor-DP");
-        } else {
-            cfgCorrectionMethodCombo.setSelectedItem("Full-Blend");
-        }
+        cfgCorrectionMethodCombo = createModernComboBox(TrackingParameters.CORRECTION_METHOD_LABELS);
+        cfgCorrectionMethodCombo.setSelectedItem(TrackingParameters.correctionMethodLabel(
+            config.getProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND)));
         cfgCorrectionMethodCombo.setToolTipText("<html><b>Full-Blend:</b> Smooth motion-based correction<br>" +
             "<b>Corridor-DP:</b> Optimal path search for drifting tracks<br>" +
-            "<b>Blob-Assisted:</b> Snaps to detected particles</html>");
+            "<b>Blob-Assisted:</b> Snaps to detected particles<br>" +
+            "<b>AnchorTrack:</b> Also matches what the object looks like at your clicks, so the<br>" +
+            "track stays on fast, small or blinking objects with fewer corrections.<br>" +
+            "Used for the first click of a track too. Set the Object Radius below.</html>");
         refinementContent.add(cfgCorrectionMethodCombo, rgbc);
         rrow++;
+
+        // AnchorTrack object radius (shown only when AnchorTrack is selected)
+        rgbc.gridx = 0; rgbc.gridy = rrow; rgbc.weightx = 0.35;
+        JLabel objectRadiusLabel = createConfigLabel("Object Radius:");
+        refinementContent.add(objectRadiusLabel, rgbc);
+        rgbc.gridx = 1; rgbc.weightx = 0.65;
+        cfgObjectRadiusSpinner = new JSpinner(new SpinnerNumberModel(
+            TrackingParameters.normalizeObjectRadius(config.getProperty(
+                TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS,
+                String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS))),
+            TrackingParameters.MIN_OBJECT_RADIUS, TrackingParameters.MAX_OBJECT_RADIUS, 0.5));
+        styleSpinner(cfgObjectRadiusSpinner);
+        cfgObjectRadiusSpinner.setToolTipText("<html>Rough radius of the tracked object in pixels (AnchorTrack).<br>" +
+            "It sets the size of the appearance template and of the blob detector.</html>");
+        refinementContent.add(cfgObjectRadiusSpinner, rgbc);
+        rrow++;
+
+        rgbc.gridx = 0; rgbc.gridy = rrow; rgbc.gridwidth = 2;
+        cfgCropDetectionCheckbox = createStyledCheckbox("Search window only (faster on large videos)");
+        cfgCropDetectionCheckbox.setSelected(Boolean.parseBoolean(config.getProperty(
+            TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")));
+        cfgCropDetectionCheckbox.setToolTipText("<html>When the optical flow misses the object, AnchorTrack looks for it<br>" +
+            "among detected blobs. Off: it detects blobs in the whole frame.<br>" +
+            "On: only near where the object should be. Same results on videos up<br>" +
+            "to 512&times;512; on larger videos it is several times faster and can<br>" +
+            "differ slightly.</html>");
+        refinementContent.add(cfgCropDetectionCheckbox, rgbc);
+        rgbc.gridwidth = 1;
+        rrow++;
+        Runnable updateObjectRadiusVisibility = () -> {
+            boolean anchorTrack = Constants.CORRECTION_METHOD_ANCHORTRACK.equals(
+                TrackingParameters.correctionMethodId((String) cfgCorrectionMethodCombo.getSelectedItem()));
+            objectRadiusLabel.setVisible(anchorTrack);
+            cfgObjectRadiusSpinner.setVisible(anchorTrack);
+            cfgCropDetectionCheckbox.setVisible(anchorTrack);
+            refinementContent.revalidate();
+            refinementContent.repaint();
+        };
+        updateObjectRadiusVisibility.run();
+        cfgCorrectionMethodCombo.addActionListener(e -> updateObjectRadiusVisibility.run());
         
         // Local correction mode
         rgbc.gridx = 0; rgbc.gridy = rrow; rgbc.gridwidth = 2;
@@ -14957,14 +15370,12 @@ public class VideoAnnotationTool {
         config.setProperty("dis.blob.radius", cfgBlobRadiusSpinner.getValue().toString());
         
         // Correction method setting
-        String selectedCorrectionMethod = (String) cfgCorrectionMethodCombo.getSelectedItem();
-        if (selectedCorrectionMethod.equals("Blob-Assisted")) {
-            config.setProperty("correction.method", "blob_assisted");
-        } else if (selectedCorrectionMethod.equals("Corridor-DP")) {
-            config.setProperty("correction.method", "corridor_dp");
-        } else {
-            config.setProperty("correction.method", "full_blend");
-        }
+        config.setProperty("correction.method",
+            TrackingParameters.correctionMethodId((String) cfgCorrectionMethodCombo.getSelectedItem()));
+        config.setProperty(TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS,
+            String.valueOf(TrackingParameters.normalizeObjectRadius(cfgObjectRadiusSpinner.getValue().toString())));
+        config.setProperty(TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION,
+            String.valueOf(cfgCropDetectionCheckbox.isSelected()));
         
         // Linear interpolation threshold (for short anchor segments)
         config.setProperty("correction.linear.interp.threshold", cfgLinearInterpThresholdSpinner.getValue().toString());
@@ -15033,14 +15444,12 @@ public class VideoAnnotationTool {
         cfgBlobParamsPanel.setVisible(cfgBlobDetectionCheckbox.isSelected());
         
         // Correction method - all methods are CPU-based
-        String savedCorrMethod = config.getProperty("correction.method", "full_blend");
-        if (savedCorrMethod.equals("blob_assisted")) {
-            cfgCorrectionMethodCombo.setSelectedItem("Blob-Assisted");
-        } else if (savedCorrMethod.equals("corridor_dp")) {
-            cfgCorrectionMethodCombo.setSelectedItem("Corridor-DP");
-        } else {
-            cfgCorrectionMethodCombo.setSelectedItem("Full-Blend");
-        }
+        cfgCorrectionMethodCombo.setSelectedItem(TrackingParameters.correctionMethodLabel(
+            config.getProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND)));
+        cfgObjectRadiusSpinner.setValue(TrackingParameters.normalizeObjectRadius(config.getProperty(
+            TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS, String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS))));
+        cfgCropDetectionCheckbox.setSelected(Boolean.parseBoolean(config.getProperty(
+            TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")));
         
         // Linear interpolation threshold
         cfgLinearInterpThresholdSpinner.setValue(Integer.parseInt(
@@ -15105,6 +15514,8 @@ public class VideoAnnotationTool {
         cfgLocalWindowSpinner.addChangeListener(autoSaveChange);
         cfgBlobSearchRadiusSpinner.addChangeListener(autoSaveChange);
         cfgBlobRadiusSpinner.addChangeListener(autoSaveChange);
+        cfgObjectRadiusSpinner.addChangeListener(autoSaveChange);
+        cfgCropDetectionCheckbox.addActionListener(autoSaveAction);
         cfgLinearInterpThresholdSpinner.addChangeListener(autoSaveChange);
         
         // Checkboxes
@@ -18346,7 +18757,7 @@ public class VideoAnnotationTool {
             JOptionPane.showMessageDialog(frame,
                 "Initialization was cancelled.\n\n" +
                 "Tracking features will be unavailable until the application is initialized.\n" +
-                "You can initialize via: Server > Restart Server\n\n" +
+                "You can initialize via: Tools > Restart tracking engine\n\n" +
                 "You can still:\n" +
                 "• View and navigate the video\n" +
                 "• Import/export annotations\n" +
@@ -24509,6 +24920,7 @@ public class VideoAnnotationTool {
         if (canUseDirectTrackingIpc()) {
             JSONObject req = new JSONObject();
             req.put("command", "propagate_track");
+            putCorrectionStyleParams(req);
             req.put("video_path", workingVideoPath);
             putBatchFrameRange(req);
             req.put("output_path", outputDir);
@@ -24521,12 +24933,14 @@ public class VideoAnnotationTool {
             req.put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")));
             JSONObject resp = sendTrackingServerRequest(req);
             ensureOkResponse(resp);
+            recordAnchorTrackSuggestionLater(trackId, TrackingParameters.suggestedFrame(resp));
             File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
             return parseAnnotationsJson(jsonFile);
         }
         File scriptFile = getTrackingScript();
         List<String> args = new ArrayList<>();
         args.add("track_seed");
+        appendCorrectionStyleArgs(args);
         args.add("--tiff");
         args.add(workingVideoPath);
         appendBatchFrameArgs(args);
@@ -24545,15 +24959,18 @@ public class VideoAnnotationTool {
         setServerEnvironmentVariables(pb);
         pb.redirectErrorStream(true);
         Process process = pb.start();
+        StringBuilder serverOutput = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 System.out.println("[ClipSeed] " + line);
+                serverOutput.append(line).append('\n');
             }
         }
         if (process.waitFor() != 0) {
             throw new IOException("Clip seed propagation failed");
         }
+        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
         return parseAnnotationsJson(new File(outputDir, videoBaseName + "_annotations.json"));
     }
 
@@ -24590,6 +25007,10 @@ public class VideoAnnotationTool {
         args.add(anchorsFile.getAbsolutePath());
         args.add("--correction-method");
         args.add(correctionMethod);
+        args.add("--object-radius");
+        args.add(String.valueOf(anchorTrackObjectRadius()));
+        args.add("--crop-detection");
+        args.add(String.valueOf(anchorTrackCropDetection()));
         args.add("--blob-search-radius");
         args.add(config.getProperty("dis.blob.search.radius", "15"));
         args.add("--blob-radius");
@@ -24603,15 +25024,18 @@ public class VideoAnnotationTool {
         setServerEnvironmentVariables(pb);
         pb.redirectErrorStream(true);
         Process process = pb.start();
+        StringBuilder serverOutput = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 System.out.println("[ClipAnchors] " + line);
+                serverOutput.append(line).append('\n');
             }
         }
         if (process.waitFor() != 0) {
             throw new IOException("Clip anchor optimization failed");
         }
+        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
         anchorsFile.delete();
         File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
         Map<Integer, Point> points = parseAnnotationsJson(jsonFile);

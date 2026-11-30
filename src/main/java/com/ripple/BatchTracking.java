@@ -40,6 +40,11 @@ final class BatchTracking {
             .put("blob_search_radius", TrackingParameters.validateBlobSearchRadiusPixels(
                 config.getProperty("dis.blob.search.radius", "15"), 15))
             .put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")))
+            .put("object_radius", TrackingParameters.normalizeObjectRadius(config.getProperty(
+                TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS,
+                String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS))))
+            .put("crop_detection", Boolean.parseBoolean(config.getProperty(
+                TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")))
             .put("corridor_width", config.getProperty("corridor.width", "adaptive"))
             .put("linear_interp_threshold", Integer.parseInt(
                 config.getProperty("correction.linear.interp.threshold", "0")));

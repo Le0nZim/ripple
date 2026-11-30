@@ -1,11 +1,22 @@
-SAT (SEGMENTED ANNOTATION TRACKING)
+SAT (SEGMENTATION-ASSISTED TRACKING)
 
-SAT builds a 3-D connected-component volume so tracks can snap to
-bright regions. That volume is another RAM cost (boolean[T][H][W]).
+SAT keeps a track inside the bright region the object belongs to. It
+thresholds the video into regions (connected bright areas over time)
+and stops a track from wandering out of its region. It helps when
+objects are clearly brighter than the background but optical flow
+alone drifts between neighbors.
 
-In clip mode SAT runs only on the working clip after you Switch.
-It is disabled in preview and Entire video.
+HOW TO USE IT
 
-Enable SAT, set the intensity threshold, then initialize a track
-inside a region. Propagation keeps the point inside that region
-when SAT is on.
+1. Turn on SAT in the Segmentation Overlay settings.
+2. Click Adjust Threshold and set the threshold so each object is its
+  own region. Mask shows the thresholded pixels; Regions outlines the
+  regions with their IDs.
+3. Create a track inside a region. While SAT is on, propagation and
+  corrections keep the track inside that region.
+
+MEMORY AND CLIPS
+
+The regions need one byte per pixel per frame, in addition to the
+optical flow. In a split video, SAT runs only on the working clip
+after Switch; it is off in Preview and Entire video.

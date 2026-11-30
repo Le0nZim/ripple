@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # =============================================================================
-# RIPPLE in-place updater. Spawned by the app after the user confirms Update.
-# Waits for the Java process to exit, fast-forwards from official GitHub main,
-# rebuilds with quickstart, then relaunches.
+# RIPPLE in-place updater, second stage. Started by the app after it has
+# installed the new source files (git fast-forward or GitHub ZIP download).
+# Waits for the Java process to exit, rebuilds with quickstart, then relaunches.
+#
+# Usage: apply_update.sh <RIPPLE PID or ""> <cpu|gpu>
+# Keep these arguments stable: the running (older) RIPPLE starts the newly
+# installed copy of this script.
 # =============================================================================
 set -e
 
@@ -12,8 +16,6 @@ if [[ "$MODE" != "gpu" ]]; then
     MODE="cpu"
 fi
 
-REMOTE="${RIPPLE_UPDATE_REMOTE:-https://github.com/Le0nZim/ripple.git}"
-BRANCH="${RIPPLE_UPDATE_BRANCH:-main}"
 WAIT_SECONDS="${RIPPLE_UPDATE_WAIT_SECONDS:-120}"
 SKIP_QUICKSTART="${RIPPLE_UPDATE_SKIP_QUICKSTART:-0}"
 SKIP_RELAUNCH="${RIPPLE_UPDATE_SKIP_RELAUNCH:-0}"
@@ -23,7 +25,6 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$REPO_ROOT"
 
 mkdir -p "${REPO_ROOT}/tools"
-LOG="${REPO_ROOT}/tools/ripple-update.log"
 
 log() {
     echo "$@"
@@ -32,7 +33,6 @@ log() {
 log "=== RIPPLE update $(date) ==="
 log "Install: ${REPO_ROOT}"
 log "Mode: ${MODE}"
-log "Remote: ${REMOTE} (${BRANCH})"
 
 if [[ -n "$PID" ]]; then
     log "Waiting for RIPPLE (PID ${PID}) to exit..."
@@ -48,33 +48,11 @@ if [[ -n "$PID" ]]; then
     log "RIPPLE exited."
 fi
 
-if ! command -v git >/dev/null 2>&1; then
-    log "git was not found on PATH."
-    exit 1
-fi
-
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    log "This folder is not a git checkout. Re-clone from https://github.com/Le0nZim/ripple.git"
-    exit 1
-fi
-
-DIRTY="$(git status --porcelain --untracked-files=no || true)"
-if [[ -n "$DIRTY" ]]; then
-    log "Working tree has local source changes; aborting update."
-    log "$DIRTY"
-    exit 1
-fi
-
-log "Fetching ${REMOTE} ${BRANCH}..."
-git fetch "${REMOTE}" "${BRANCH}"
-log "Fast-forwarding..."
-git merge --ff-only FETCH_HEAD
-
 if [[ "$SKIP_QUICKSTART" != "1" ]]; then
-    if [[ "$MODE" == "gpu" ]]; then
-        bash "${REPO_ROOT}/quickstart.sh" --yes --gpu --no-launch
-    else
-        bash "${REPO_ROOT}/quickstart.sh" --yes --cpu --no-launch
+    log "Rebuilding RIPPLE..."
+    if ! RIPPLE_FORCE_REBUILD=1 bash "${REPO_ROOT}/quickstart.sh" --yes "--${MODE}" --no-launch; then
+        log "Rebuild failed. Run quickstart.sh in ${REPO_ROOT} to see the error."
+        exit 1
     fi
 else
     log "Skipping quickstart (RIPPLE_UPDATE_SKIP_QUICKSTART=1)."

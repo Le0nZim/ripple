@@ -18,7 +18,40 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# The progress bar makes Invoke-WebRequest many times slower in Windows PowerShell 5.1.
+$ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Avoid PowerShell automatic variables ($HOME, $args, $input, ...) as local names:
+# $HOME is read-only, so "$home = ..." throws.
+
+# Run a native program and return its combined stdout/stderr as text.
+# Windows PowerShell 5.1 turns stderr lines into errors when they are redirected
+# with 2>&1, and with $ErrorActionPreference = "Stop" the first stderr line
+# (java -version writes only to stderr) aborts the script. Relax the
+# preference while the program runs. $LASTEXITCODE keeps the program's exit code.
+function Invoke-RippleNative {
+    param([string]$Exe, [string[]]$Arguments = @())
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $lines = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+        return ($lines -join "`n")
+    } catch {
+        # Program missing or failed to start.
+        $global:LASTEXITCODE = 1
+        return ""
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
+function Expand-RippleZip {
+    param([string]$Archive, [string]$Destination)
+    if (Test-Path $Destination) { Remove-Item -Recurse -Force $Destination }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)
+}
 
 if ([string]::IsNullOrWhiteSpace($ProjectDir)) {
     $ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -115,29 +148,21 @@ function Get-JavaMajor {
 }
 
 function Test-RippleJdkHome {
-    param([string]$Home)
-    if ([string]::IsNullOrWhiteSpace($Home)) { return $false }
-    $javaExe = Join-Path $Home "bin\java.exe"
-    $javacExe = Join-Path $Home "bin\javac.exe"
+    param([string]$JdkHome)
+    if ([string]::IsNullOrWhiteSpace($JdkHome)) { return $false }
+    $javaExe = Join-Path $JdkHome "bin\java.exe"
+    $javacExe = Join-Path $JdkHome "bin\javac.exe"
     if (-not ((Test-Path $javaExe) -and (Test-Path $javacExe))) { return $false }
-    try {
-        $out = & $javaExe -version 2>&1 | Out-String
-        return ((Get-JavaMajor $out) -ge $RequiredJavaMajor)
-    } catch {
-        return $false
-    }
+    $out = Invoke-RippleNative $javaExe @("-version")
+    return ((Get-JavaMajor $out) -ge $RequiredJavaMajor)
 }
 
 function Get-RuntimeJavaHome {
     param([string]$JavaExe)
     if (-not $JavaExe) { return $null }
-    try {
-        $out = & $JavaExe -XshowSettings:properties -version 2>&1 | Out-String
-        $m = [regex]::Match($out, 'java\.home\s*=\s*(.+)')
-        if ($m.Success) { return $m.Groups[1].Value.Trim() }
-    } catch {
-        return $null
-    }
+    $out = Invoke-RippleNative $JavaExe @("-XshowSettings:properties", "-version")
+    $m = [regex]::Match($out, 'java\.home\s*=\s*(.+)')
+    if ($m.Success) { return $m.Groups[1].Value.Trim() }
     return $null
 }
 
@@ -156,8 +181,8 @@ function Resolve-RippleJdk {
     $javac = Get-CommandPath "javac.exe"
     if (-not $javac) { $javac = Get-CommandPath "javac" }
     if ($javac) {
-        $home = Split-Path (Split-Path $javac -Parent) -Parent
-        if (Test-RippleJdkHome $home) { return $home }
+        $javacHome = Split-Path (Split-Path $javac -Parent) -Parent
+        if (Test-RippleJdkHome $javacHome) { return $javacHome }
     }
     foreach ($candidate in @(
             (Join-Path $ToolsDir "jdk"),
@@ -180,12 +205,9 @@ function Test-RippleMavenVersion {
 
 function Get-RippleMavenVersionText {
     param([string]$MvnExe)
-    try {
-        $out = & $MvnExe -version 2>&1 | Out-String
-        $m = [regex]::Match($out, 'Apache Maven\s+([0-9.]+)')
-        if ($m.Success) { return $m.Groups[1].Value }
-    } catch {
-    }
+    $out = Invoke-RippleNative $MvnExe @("-version")
+    $m = [regex]::Match($out, 'Apache Maven\s+([0-9.]+)')
+    if ($m.Success) { return $m.Groups[1].Value }
     return ""
 }
 
@@ -195,12 +217,9 @@ function Resolve-RippleMaven {
     if ($mvn) {
         $ver = Get-RippleMavenVersionText $mvn
         if (Test-RippleMavenVersion $ver) {
-            try {
-                $out = & $mvn -version 2>&1 | Out-String
-                $m = [regex]::Match($out, 'Maven home:\s*(.+)')
-                if ($m.Success) { return $m.Groups[1].Value.Trim() }
-            } catch {
-            }
+            $out = Invoke-RippleNative $mvn @("-version")
+            $m = [regex]::Match($out, 'Maven home:\s*(.+)')
+            if ($m.Success) { return $m.Groups[1].Value.Trim() }
             return (Split-Path (Split-Path $mvn -Parent) -Parent)
         }
     }
@@ -297,18 +316,17 @@ function Install-RippleJdk {
     $archive = Join-Path $ToolsDir "temurin-jdk.zip"
     if (-not (Download-RippleFile (Get-RippleJdkUrl) $archive)) { return $false }
     $extract = Join-Path $ToolsDir "jdk-extract"
-    if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
-    Expand-Archive -Path $archive -DestinationPath $extract -Force
+    Write-Host "  Extracting JDK..."
+    Expand-RippleZip $archive $extract
     $javac = Get-ChildItem -Path $extract -Recurse -Filter javac.exe | Select-Object -First 1
     if (-not $javac) {
         Write-Host "  ERROR: extracted JDK is missing javac"
         return $false
     }
-    $home = $javac.Directory.Parent.FullName
+    $extractedHome = $javac.Directory.Parent.FullName
     $dest = Join-Path $ToolsDir "jdk"
     if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    Copy-Item -Path (Join-Path $home "*") -Destination $dest -Recurse -Force
+    Move-Item -Path $extractedHome -Destination $dest
     Remove-Item -Recurse -Force $extract -ErrorAction SilentlyContinue
     Remove-Item -Force $archive -ErrorAction SilentlyContinue
     if (-not (Test-RippleJdkHome $dest)) {
@@ -324,8 +342,7 @@ function Install-RippleMaven {
     $archive = Join-Path $ToolsDir "apache-maven-$MavenVersion-bin.zip"
     if (-not (Download-RippleFile (Get-RippleMavenUrl) $archive)) { return $false }
     $extract = Join-Path $ToolsDir "maven-extract"
-    if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
-    Expand-Archive -Path $archive -DestinationPath $extract -Force
+    Expand-RippleZip $archive $extract
     $inner = Get-ChildItem -Path $extract -Directory | Where-Object { $_.Name -like "apache-maven-*" } | Select-Object -First 1
     if (-not $inner) {
         Write-Host "  ERROR: unexpected Maven archive layout"
@@ -348,8 +365,9 @@ function Install-RippleMiniconda {
     Write-Host "  Downloading Miniconda (user-local, no admin)..."
     $installer = Join-Path $env:TEMP "Miniconda3-latest-Windows.exe"
     if (-not (Download-RippleFile (Get-RippleMinicondaUrl) $installer)) { return $false }
-    $args = "/InstallationType=JustMe /AddToPath=0 /RegisterPython=0 /S /D=$MinicondaHome"
-    $proc = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+    # /D= must be the last argument and must not be quoted, even with spaces.
+    $installerArgs = "/InstallationType=JustMe /AddToPath=0 /RegisterPython=0 /S /D=$MinicondaHome"
+    $proc = Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait -PassThru
     Remove-Item -Force $installer -ErrorAction SilentlyContinue
     $condaExe = Join-Path $MinicondaHome "Scripts\conda.exe"
     if ($proc.ExitCode -ne 0 -or -not (Test-Path $condaExe)) {
@@ -396,7 +414,7 @@ function Get-RippleMissingModules {
     if ($GpuMode -eq "gpu") { $modules += "torchvision" }
     $missing = @()
     foreach ($module in $modules) {
-        & python -c "import $module" 2>$null | Out-Null
+        Invoke-RippleNative "python" @("-c", "import $module") | Out-Null
         if ($LASTEXITCODE -ne 0) { $missing += $module }
     }
     return $missing
@@ -452,9 +470,9 @@ switch ($Action) {
         $env:JAVA_HOME = $jdk
         $env:PATH = "$(Join-Path $jdk 'bin');$env:PATH"
         Write-Host "  Java runtime:"
-        & (Join-Path $jdk "bin\java.exe") -version 2>&1 | ForEach-Object { Write-Host "    $_" }
+        (Invoke-RippleNative (Join-Path $jdk "bin\java.exe") @("-version")) -split "`n" | ForEach-Object { Write-Host "    $_" }
         Write-Host "  Java compiler:"
-        & (Join-Path $jdk "bin\javac.exe") -version 2>&1 | ForEach-Object { Write-Host "    $_" }
+        (Invoke-RippleNative (Join-Path $jdk "bin\javac.exe") @("-version")) -split "`n" | ForEach-Object { Write-Host "    $_" }
         Write-RippleToolchain $jdk (Resolve-RippleMaven)
         Write-Host "  [OK] JDK $RequiredJavaMajor+ toolchain validated"
         exit 0

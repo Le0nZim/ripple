@@ -93,25 +93,35 @@ if not "%NEED_MAVEN%"=="0" goto need_install
 if not "%NEED_CONDA%"=="0" goto need_install
 goto apply_toolchain
 
+REM NOTE: inside ( ... ) blocks cmd.exe treats any unescaped ")" as the end of
+REM the block, even inside echo text. Escape parentheses in echo as ^( and ^),
+REM and keep :labels outside blocks. Run scripts\lint_batch.py after editing.
 :need_install
 echo.
-if not "%ASSUME_YES%"=="1" (
-    set /p "INSTALL_MISSING=  Install missing tools now? [Y/n]: "
-    if /i "!INSTALL_MISSING!"=="n" (
-        echo.
-        echo   Portable install skipped. You can also install tools yourself:
-        echo     JDK 17+ ^(full JDK with javac^): https://adoptium.net/
-        echo     Maven 3.8+: https://maven.apache.org/download.cgi
-        echo     Miniconda: https://docs.conda.io/en/latest/miniconda.html
-        echo.
-        echo   Then re-run: quickstart.bat
-        pause
-        exit /b 1
-    )
-) else (
-    echo   Installing missing tools (--yes)...
-)
+if "%ASSUME_YES%"=="1" goto install_confirmed
+set "INSTALL_MISSING="
+set /p "INSTALL_MISSING=  Install missing tools now? [Y/n]: "
+if /i "!INSTALL_MISSING!"=="n" goto install_declined
+if /i "!INSTALL_MISSING!"=="no" goto install_declined
+goto install_start
 
+:install_confirmed
+echo   Installing missing tools ^(--yes^)...
+goto install_start
+
+:install_declined
+echo.
+echo   Portable install skipped. You can also install tools yourself:
+echo     JDK 17+ ^(full JDK with javac^): https://adoptium.net/
+echo     Maven 3.8+: https://maven.apache.org/download.cgi
+echo     Miniconda: https://docs.conda.io/en/latest/miniconda.html
+echo.
+echo   Then re-run: quickstart.bat
+pause
+exit /b 1
+
+:install_start
+echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action Install -ProjectDir "%PROJECT_DIR%"
 if errorlevel 1 (
     echo   [ERROR] Portable tool install failed.
@@ -199,54 +209,68 @@ REM ============================================================================
 echo.
 echo [3/6] Installation mode selection...
 
-if "%FORCE_CPU%"=="1" (
-    set GPU_MODE=cpu
-    echo   [OK] CPU mode selected (--cpu)
-    goto conda_setup
-)
-if "%FORCE_GPU%"=="1" (
-    if "%GPU_AVAILABLE%"=="true" (
-        set GPU_MODE=gpu
-        echo   [OK] GPU mode selected (--gpu)
-    ) else (
-        set GPU_MODE=cpu
-        echo   [!] --gpu requested but no NVIDIA GPU found; using CPU mode
-    )
-    goto conda_setup
-)
+if "%FORCE_CPU%"=="1" goto mode_forced_cpu
+if "%FORCE_GPU%"=="1" goto mode_forced_gpu
+if not "%GPU_AVAILABLE%"=="true" goto mode_no_gpu
+if "%ASSUME_YES%"=="1" goto mode_auto_gpu
 
-if "%GPU_AVAILABLE%"=="true" (
-    echo.
-    echo   Please select installation mode:
-    echo.
-    echo     [1] GPU mode ^(recommended^)
-    echo         - Full functionality: RAFT, LocoTrack, TrackPy, DIS
-    echo         - Requires NVIDIA GPU with CUDA support
-    echo.
-    echo     [2] CPU mode
-    echo         - Limited functionality: TrackPy, DIS optical flow
-    echo         - Works on any system
-    echo.
+echo.
+echo   Please select installation mode:
+echo.
+echo     [1] GPU mode ^(recommended^)
+echo         - Full functionality: RAFT, LocoTrack, TrackPy, DIS
+echo         - Requires NVIDIA GPU with CUDA support
+echo.
+echo     [2] CPU mode
+echo         - Limited functionality: TrackPy, DIS optical flow
+echo         - Works on any system
+echo.
 
-    :choice_loop
-    set /p "choice=  Enter your choice [1/2]: "
-    if "!choice!"=="1" (
-        set GPU_MODE=gpu
-        echo.
-        echo   [OK] GPU mode selected
-    ) else if "!choice!"=="2" (
-        set GPU_MODE=cpu
-        echo.
-        echo   [OK] CPU mode selected
-    ) else (
-        echo   [ERROR] Invalid choice. Please enter 1 or 2.
-        goto choice_loop
-    )
-) else (
-    set GPU_MODE=cpu
-    echo   CPU mode will be used ^(no NVIDIA GPU available^)
-    echo   Note: RAFT and LocoTrack require an NVIDIA GPU
-)
+:choice_loop
+set "choice="
+set /p "choice=  Enter your choice [1/2]: "
+if "!choice!"=="1" goto mode_chose_gpu
+if "!choice!"=="2" goto mode_chose_cpu
+echo   [ERROR] Invalid choice. Please enter 1 or 2.
+goto choice_loop
+
+:mode_chose_gpu
+set "GPU_MODE=gpu"
+echo.
+echo   [OK] GPU mode selected
+goto conda_setup
+
+:mode_chose_cpu
+set "GPU_MODE=cpu"
+echo.
+echo   [OK] CPU mode selected
+goto conda_setup
+
+:mode_auto_gpu
+set "GPU_MODE=gpu"
+echo   [OK] GPU mode selected ^(--yes with an NVIDIA GPU^)
+goto conda_setup
+
+:mode_forced_cpu
+set "GPU_MODE=cpu"
+echo   [OK] CPU mode selected ^(--cpu^)
+goto conda_setup
+
+:mode_forced_gpu
+if not "%GPU_AVAILABLE%"=="true" goto mode_forced_gpu_missing
+set "GPU_MODE=gpu"
+echo   [OK] GPU mode selected ^(--gpu^)
+goto conda_setup
+
+:mode_forced_gpu_missing
+set "GPU_MODE=cpu"
+echo   [!] --gpu requested but no NVIDIA GPU found; using CPU mode
+goto conda_setup
+
+:mode_no_gpu
+set "GPU_MODE=cpu"
+echo   CPU mode will be used ^(no NVIDIA GPU available^)
+echo   Note: RAFT and LocoTrack require an NVIDIA GPU
 
 :conda_setup
 REM =============================================================================
@@ -389,12 +413,17 @@ echo ^) else if exist "%%PROGRAMDATA%%\miniconda3\Scripts\activate.bat" ^(
 echo     call "%%PROGRAMDATA%%\miniconda3\Scripts\activate.bat" "%%PROGRAMDATA%%\miniconda3"
 echo ^) else if defined CONDA_EXE ^(
 echo     for %%%%I in ^("%%CONDA_EXE%%"^) do set "CONDA_DIR=%%%%~dpI.."
-echo     if exist "!CONDA_DIR!\Scripts\activate.bat" call "!CONDA_DIR!\Scripts\activate.bat" "!CONDA_DIR!"
+echo     if exist "^^!CONDA_DIR^^!\Scripts\activate.bat" call "^^!CONDA_DIR^^!\Scripts\activate.bat" "^^!CONDA_DIR^^!"
 echo ^)
 echo.
 echo call conda activate %CONDA_ENV_NAME%
 echo set RIPPLE_MODE=%GPU_MODE%
 echo java -jar target\ripple.jar
+echo if errorlevel 1 ^(
+echo     echo.
+echo     echo RIPPLE exited with an error. See the messages above.
+echo     pause
+echo ^)
 echo endlocal
 ) > "%~dp0RIPPLE.bat"
 

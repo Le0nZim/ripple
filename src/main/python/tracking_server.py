@@ -1048,6 +1048,13 @@ def _clamp_xy(x, y, W, H):
     return int(np.clip(round(x), 0, W-1)), int(np.clip(round(y), 0, H-1))
 
 
+def _request_flag(value):
+    """Boolean request field; accepts true/false, 1/0 and their string forms."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _normalize_blob_search_radius(value, default=15):
     """Validate blob search radius in pixels (minimum 1, no hidden 5px floor)."""
     try:
@@ -2643,6 +2650,9 @@ class TrackingServer:
         # Key: (video_path, target_width, target_height) -> MemoryMappedVideoAccessor
         self._video_accessor_cache = {}
         self._video_accessor_cache_path = None  # Track which video is cached
+        # AnchorTrack keeps one clip's frames and solver caches between requests
+        self._anchortrack_context = None
+        self._anchortrack_context_key = None
     
     def is_cancelled(self):
         """Check if the current operation has been cancelled."""
@@ -2787,7 +2797,59 @@ class TrackingServer:
                 print(f"  Warning: Failed to close accessor for {cache_key}: {e}")
         self._video_accessor_cache.clear()
         self._video_accessor_cache_path = None
-    
+        # Same policy as the accessors: only one clip's frames stay in memory.
+        self._release_anchortrack_context()
+
+    def _release_anchortrack_context(self):
+        """Drop AnchorTrack's cached frames (called on clip/video switch and memory clears)."""
+        if getattr(self, "_anchortrack_context", None) is not None:
+            print("  Releasing AnchorTrack frame cache", file=sys.stderr)
+        self._anchortrack_context = None
+        self._anchortrack_context_key = None
+
+    def _anchortrack_builder(self, request, video_path, flows, flow_scale, input_H, input_W,
+                             frame_start, frame_end, cancel_check):
+        """AnchorTrack builder for this clip, reusing the cached context when possible.
+
+        The context holds the clip's frames and the solver's caches, so a new
+        click only recomputes the segments next to it. It is rebuilt when the
+        clip, the flow, or the object radius changes.
+        """
+        import anchortrack_builder
+
+        object_radius = anchortrack_builder.normalize_object_radius(
+            request.get("object_radius", anchortrack_builder.DEFAULT_OBJECT_RADIUS))
+        crop_detection = _request_flag(request.get("crop_detection", False))
+        key = (os.path.abspath(video_path), frame_start, frame_end, int(input_H), int(input_W),
+               id(flows), tuple(flows.shape), float(flow_scale), object_radius, crop_detection)
+        context = self._anchortrack_context
+        if context is None or self._anchortrack_context_key != key:
+            self._release_anchortrack_context()
+            cache_video = request.get("cache_video", False)
+            print(f"  AnchorTrack: loading clip frames ({input_W}x{input_H}, "
+                  f"object radius {object_radius:g} px, "
+                  f"blob search {'window only' if crop_detection else 'whole frame'})", file=sys.stderr)
+            t0 = _pc()
+            accessor = self._get_or_create_video_accessor(
+                video_path, int(input_W), int(input_H), use_cache=cache_video,
+                frame_start=frame_start, frame_end=frame_end)
+            try:
+                frames = anchortrack_builder.load_gray_frames(
+                    accessor, int(input_H), int(input_W), cancel_check=cancel_check)
+            finally:
+                if not cache_video:
+                    accessor.close()
+            context = anchortrack_builder.AnchorTrackContext(
+                frames, flows, flow_scale=flow_scale, object_radius=object_radius,
+                cancel_check=cancel_check, crop_detection=crop_detection)
+            del frames
+            self._anchortrack_context = context
+            self._anchortrack_context_key = key
+            print(f"  AnchorTrack: ready in {_pc() - t0:.2f}s", file=sys.stderr)
+        else:
+            context.set_cancel_check(cancel_check)
+        return anchortrack_builder.AnchorTrackBuilder(context, input_dims=(int(input_H), int(input_W)))
+
     def _get_or_create_video_accessor(self, video_path, target_width, target_height, use_cache=True,
                                       frame_start=None, frame_end=None):
         """Get a cached video accessor or create a new one.
@@ -6127,7 +6189,24 @@ class TrackingServer:
         if input_dims:
             print(f"  Input dims: {input_dims[1]}x{input_dims[0]}")
 
-        if use_blob_detection:
+        suggested_frame = None
+        if request.get("correction_method") == "anchortrack":
+            # AnchorTrack from a single click: solve the whole clip around the seed.
+            if input_dims:
+                input_H, input_W = input_dims
+            else:
+                input_H, input_W = flows.shape[1] * flow_scale, flows.shape[2] * flow_scale
+            print("  Propagation method: AnchorTrack", file=sys.stderr)
+            t_start = time.time()
+            builder = self._anchortrack_builder(
+                request, video_path, flows, flow_scale, input_H, input_W,
+                frame_start, frame_end, lambda: self._check_cancelled("Track propagation"))
+            track = builder.build_track([(seed_frame, float(seed_x), float(seed_y))])
+            if builder.last_suggestion is not None:
+                suggested_frame = video_batch.to_global_frame(builder.last_suggestion, frame_start)
+            print(f"  ✓ AnchorTrack propagation completed in {time.time() - t_start:.2f}s",
+                  file=sys.stderr)
+        elif use_blob_detection:
             # Use cached video accessor for blob detection (if caching enabled)
             # This avoids expensive re-initialization for AVI and mixed-memmappable TIFFs
             target_width = resized_shape[2] if resized_shape and len(resized_shape) >= 3 else None
@@ -6166,11 +6245,14 @@ class TrackingServer:
             track, output_path, "Track1_RAFT_Baseline", video_path, frame_start=frame_start
         )
         
-        return {
+        response = {
             "status": "ok",
             "message": "Track propagated",
             "output_path": output_path,
         }
+        if suggested_frame is not None:
+            response["suggested_frame"] = suggested_frame
+        return response
     
     def _optimize_track(self, request):
         """Optimize track with anchors using flow-based segment blending.
@@ -6258,6 +6340,7 @@ class TrackingServer:
         
         # Build optimized track
         start_time = _pc()
+        suggested_frame = None  # AnchorTrack: the frame worth checking next
         
         cancel_check = lambda: self._check_cancelled("Track optimization")
 
@@ -6318,6 +6401,17 @@ class TrackingServer:
             finally:
                 if not cache_video:
                     video_accessor.close()
+        elif correction_method == "anchortrack":
+            # AnchorTrack: global path solver that also matches the object's appearance
+            print(f"Optimizing track with {len(anchors)} anchor points (AnchorTrack)", file=sys.stderr)
+            print(f"  Anchor range: frame {first_frame} to frame {last_frame}", file=sys.stderr)
+            builder = self._anchortrack_builder(
+                request, video_path, flows, flow_scale, input_H, input_W,
+                frame_start, frame_end, cancel_check)
+            track = builder.build_track(anchors)
+            stats = builder.get_cache_stats()
+            if builder.last_suggestion is not None:
+                suggested_frame = video_batch.to_global_frame(builder.last_suggestion, frame_start)
         elif correction_method == "corridor_dp":
             # Corridor DP interpolation: original RAFT_v4 optimized DP with caching
             if corridor_width is None:
@@ -6374,7 +6468,7 @@ class TrackingServer:
             track, output_path, "Track1_Optimized", video_path, frame_start=frame_start
         )
         
-        return {
+        response = {
             "status": "ok",
             "message": "Track optimized with anchors",
             "output_path": output_path,
@@ -6382,6 +6476,9 @@ class TrackingServer:
             "cache_stats": stats,
             "correction_method": correction_method,
         }
+        if suggested_frame is not None:
+            response["suggested_frame"] = suggested_frame
+        return response
 
     def _optimize_tracks(self, request):
         """Optimize multiple tracks in a single pass using flow-based segment blending."""
@@ -6455,10 +6552,16 @@ class TrackingServer:
         flow_blend_builder = None
         flow_blob_builder = None
         corridor_dp_builder = None
+        anchortrack_builder_ = None
         
         if use_legacy:
             # Legacy mode uses DP-based corridor interpolation (created per track)
             pass
+        elif correction_method == "anchortrack":
+            print("Batch optimization using AnchorTrack", file=sys.stderr)
+            anchortrack_builder_ = self._anchortrack_builder(
+                request, video_path, flows, flow_scale, input_H, input_W,
+                frame_start, frame_end, cancel_check)
         elif correction_method == "corridor_dp":
             # Corridor DP: original RAFT_v4 optimized DP with caching
             if corridor_width is None:
@@ -6524,6 +6627,8 @@ class TrackingServer:
 
                 if use_legacy:
                     method_name = "legacy DP"
+                elif anchortrack_builder_ is not None:
+                    method_name = "AnchorTrack"
                 elif correction_method == "corridor_dp":
                     method_name = "corridor DP"
                 elif correction_method == "blob_assisted":
@@ -6533,6 +6638,7 @@ class TrackingServer:
                 print(f"Batch optimizing track '{track_id}' with {len(anchors)} anchors ({method_name})", file=sys.stderr)
 
                 start_time = _pc()
+                suggested_frame = None
                 if anchors:
                     if use_legacy:
                         # Legacy DP-based corridor interpolation
@@ -6548,6 +6654,12 @@ class TrackingServer:
                         )
                         track_np = builder.build_track(anchors)
                         stats = builder.get_cache_stats()
+                    elif anchortrack_builder_ is not None:
+                        track_np = anchortrack_builder_.build_track(anchors)
+                        stats = anchortrack_builder_.get_cache_stats()
+                        if anchortrack_builder_.last_suggestion is not None:
+                            suggested_frame = video_batch.to_global_frame(
+                                anchortrack_builder_.last_suggestion, frame_start)
                     elif flow_blob_builder is not None:
                         # Blob-assisted flow blend
                         track_np = flow_blob_builder.build_track(anchors)
@@ -6587,12 +6699,15 @@ class TrackingServer:
                 )
 
                 tracks_out.append((track_id, track_np))
-                per_track_info.append({
+                info = {
                     "track_id": track_id,
                     "frames": len(track_np),
                     "duration_sec": elapsed,
                     "cache_stats": stats,
-                })
+                }
+                if suggested_frame is not None:
+                    info["suggested_frame"] = suggested_frame
+                per_track_info.append(info)
         finally:
             # Close the video accessor if caching is disabled
             if video_accessor is not None and not cache_video:

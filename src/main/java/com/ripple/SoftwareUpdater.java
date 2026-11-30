@@ -13,23 +13,46 @@ import javax.swing.SwingWorker;
 import javax.swing.WindowConstants;
 import java.awt.BorderLayout;
 import java.awt.Component;
+import java.awt.Dialog;
 import java.awt.Dimension;
-import java.awt.Frame;
 import java.awt.Window;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
- * Checks the official GitHub repository for software changes and applies
- * an in-place fast-forward update when the user confirms.
+ * Checks the official GitHub repository for software changes and updates the
+ * install in place when the user confirms.
+ *
+ * <p>Two kinds of install are supported:
+ * <ul>
+ *   <li>{@link Source#GIT}: a git clone with git on the PATH. The update is a
+ *       fast-forward merge.</li>
+ *   <li>{@link Source#ARCHIVE}: a source folder from GitHub's "Download ZIP"
+ *       (or a clone on a computer without git). The update downloads the
+ *       newest source ZIP from GitHub and copies it over the install.</li>
+ * </ul>
+ * In both cases the app replaces the source files itself, then starts
+ * {@code scripts/apply_update.(sh|bat)}, which waits for RIPPLE to exit,
+ * rebuilds with quickstart and reopens RIPPLE.
+ *
+ * <p>{@code config.properties} is tracked in git but RIPPLE rewrites it at
+ * runtime, so it never blocks an update; {@link UserConfigMerger} keeps the
+ * user's settings across updates.
  */
 public final class SoftwareUpdater {
 
@@ -39,28 +62,62 @@ public final class SoftwareUpdater {
     private static final String APPLY_SCRIPT_WINDOWS = "scripts/apply_update.bat";
     private static final String UPDATE_LOG_PATH = "tools/ripple-update.log";
 
+    static final String CONFIG_PATH = "config.properties";
+    /** Tracked files that RIPPLE rewrites itself. Changes to them never block an update. */
+    static final Set<String> USER_DATA_PATHS = Set.of(CONFIG_PATH, SourceArchiveUpdater.VERSION_FILE);
+
     public enum Status {
         UP_TO_DATE,
         UPDATE_AVAILABLE,
         DIRTY,
+        /** The install cannot be updated in place (packaged app, unknown folder). */
         NOT_A_CLONE,
         NOT_FAST_FORWARD,
         ERROR
     }
 
+    /** How the update is delivered. */
+    public enum Source {
+        GIT,
+        ARCHIVE
+    }
+
     public static final class CheckResult {
         public final Status status;
         public final String message;
+        /** Commits the install is behind GitHub; -1 when unknown (ZIP without version info). */
         public final int behindCount;
         public final String currentSha;
         public final String recentLog;
+        public final Source source;
+        /** Full SHA of the commit to install (set when an update is available). */
+        public final String targetSha;
+        /** Commit date of {@link #targetSha} (ISO-8601, ZIP installs only). */
+        public final String targetDate;
 
         CheckResult(Status status, String message, int behindCount, String currentSha, String recentLog) {
+            this(status, message, behindCount, currentSha, recentLog, Source.GIT, "", "");
+        }
+
+        CheckResult(Status status, String message, int behindCount, String currentSha, String recentLog,
+                    Source source, String targetSha, String targetDate) {
             this.status = status;
             this.message = message;
             this.behindCount = behindCount;
             this.currentSha = currentSha == null ? "" : currentSha;
             this.recentLog = recentLog == null ? "" : recentLog;
+            this.source = source == null ? Source.GIT : source;
+            this.targetSha = targetSha == null ? "" : targetSha;
+            this.targetDate = targetDate == null ? "" : targetDate;
+        }
+
+        CheckResult withTarget(Source newSource, String sha, String date) {
+            return new CheckResult(status, message, behindCount, currentSha, recentLog, newSource, sha, date);
+        }
+
+        CheckResult withSource(Source newSource) {
+            return new CheckResult(status, message, behindCount, currentSha, recentLog,
+                newSource, targetSha, targetDate);
         }
 
         static CheckResult upToDate(String sha) {
@@ -92,12 +149,30 @@ public final class SoftwareUpdater {
         static CheckResult notAClone() {
             return new CheckResult(
                 Status.NOT_A_CLONE,
-                "This RIPPLE install is not a git clone, so it cannot be updated in place.\n\n"
-                    + "Install from GitHub instead:\n\n"
-                    + "  git clone " + Constants.GITHUB_REPO_URL + "\n"
-                    + "  cd ripple\n"
-                    + "  bash quickstart.sh",
+                "This copy of RIPPLE was installed as a packaged app, so it cannot update "
+                    + "itself.\n\n"
+                    + "Download the latest version from GitHub instead:\n"
+                    + "  " + Constants.GITHUB_REPO_URL.replaceAll("\\.git$", "") + "\n\n"
+                    + "Then run quickstart (quickstart.bat on Windows, quickstart.sh on macOS/Linux).",
                 0, "", "");
+        }
+
+        /** ZIP install whose version is unknown (downloaded before version stamping existed). */
+        static CheckResult archiveUnknownVersion(SourceArchiveUpdater.RemoteCommit latest) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("RIPPLE cannot tell which version this copy is, because it was downloaded ")
+                .append("as a ZIP file without version information.\n\n")
+                .append("Latest version on GitHub: ").append(abbrev(latest.sha));
+            if (!latest.date.isBlank()) {
+                sb.append(" (").append(latest.date, 0, Math.min(10, latest.date.length())).append(')');
+            }
+            if (!latest.subject.isBlank()) {
+                sb.append("\n  ").append(latest.subject);
+            }
+            sb.append("\n\nInstalling it replaces RIPPLE's program files. Your videos, annotations ")
+                .append("and settings are kept.");
+            return new CheckResult(Status.UPDATE_AVAILABLE, sb.toString(), -1, "", "",
+                Source.ARCHIVE, latest.sha, latest.date);
         }
 
         static CheckResult notFastForward() {
@@ -135,7 +210,7 @@ public final class SoftwareUpdater {
         if (owner == null && parent instanceof Window) {
             owner = (Window) parent;
         }
-        JDialog progress = createProgressDialog(owner);
+        JDialog progress = createProgressDialog(owner, "Checking GitHub for updates...");
 
         SwingWorker<CheckResult, Void> worker = new SwingWorker<>() {
             @Override
@@ -165,23 +240,38 @@ public final class SoftwareUpdater {
     }
 
     static CheckResult performCheck(File repoRoot, String repoUrl, String branch) {
+        String remoteUrl = (repoUrl == null || repoUrl.isBlank()) ? Constants.GITHUB_REPO_URL : repoUrl;
+        return performCheck(repoRoot, remoteUrl, branch, SourceArchiveUpdater.forGitHub(remoteUrl));
+    }
+
+    /**
+     * @param archiveRemote source of ZIP archives for installs that are not git
+     *                      clones (or have no git); null disables that path
+     */
+    static CheckResult performCheck(File repoRoot, String repoUrl, String branch,
+                                    SourceArchiveUpdater.Remote archiveRemote) {
         if (repoRoot == null || !repoRoot.isDirectory()) {
             return CheckResult.error("Could not find the RIPPLE install directory.");
         }
-        if (!isGitOnPath()) {
-            return CheckResult.error(
-                "Git was not found on your PATH. Install Git and open RIPPLE from a clone of "
-                    + Constants.GITHUB_REPO_URL + ".");
-        }
-        if (!isGitCheckout(repoRoot)) {
-            return CheckResult.notAClone();
-        }
-
         String remote = (repoUrl == null || repoUrl.isBlank())
             ? Constants.GITHUB_REPO_URL : repoUrl;
         String ref = (branch == null || branch.isBlank())
             ? Constants.GITHUB_DEFAULT_BRANCH : branch;
 
+        if (isGitCheckout(repoRoot) && isGitOnPath()) {
+            return performGitCheck(repoRoot, remote, ref);
+        }
+        if (!SourceArchiveUpdater.looksLikeSourceTree(repoRoot.toPath())) {
+            return CheckResult.notAClone();
+        }
+        if (archiveRemote == null) {
+            return CheckResult.error(
+                "Git was not found on your PATH, and the update source is not on GitHub.");
+        }
+        return performArchiveCheck(repoRoot, ref, archiveRemote);
+    }
+
+    private static CheckResult performGitCheck(File repoRoot, String remote, String ref) {
         try {
             CommandResult status = runGit(repoRoot, 15,
                 "status", "--porcelain", "--untracked-files=no");
@@ -202,6 +292,7 @@ public final class SoftwareUpdater {
             }
 
             String currentSha = shortSha(runGit(repoRoot, 15, "rev-parse", "--short", "HEAD").output);
+            String targetSha = shortSha(runGit(repoRoot, 15, "rev-parse", "FETCH_HEAD").output);
             CommandResult behindResult = runGit(repoRoot, 15,
                 "rev-list", "--count", "HEAD..FETCH_HEAD");
             CommandResult logResult = runGit(repoRoot, 15,
@@ -209,10 +300,50 @@ public final class SoftwareUpdater {
             boolean ancestor = isAncestor(repoRoot);
 
             return fromGitState(status.output, behindResult.output, logResult.output,
-                ancestor, currentSha);
+                ancestor, currentSha).withTarget(Source.GIT, targetSha, "");
         } catch (IOException e) {
             return CheckResult.error(e.getMessage());
         }
+    }
+
+    static CheckResult performArchiveCheck(File repoRoot, String branch,
+                                           SourceArchiveUpdater.Remote archiveRemote) {
+        SourceArchiveUpdater.RemoteCommit latest;
+        try {
+            latest = archiveRemote.latest(branch);
+        } catch (IOException e) {
+            return CheckResult.error("Could not reach GitHub. Check your network connection.\n\n"
+                + firstNonBlank(e.getMessage(), "The request failed."));
+        }
+        if (!SourceArchiveUpdater.isFullSha(latest.sha)) {
+            return CheckResult.error("GitHub did not report the latest RIPPLE version.");
+        }
+
+        String installed = SourceArchiveUpdater.readInstalledVersion(repoRoot.toPath());
+        if (installed.isEmpty()) {
+            return CheckResult.archiveUnknownVersion(latest);
+        }
+        if (installed.equalsIgnoreCase(latest.sha)) {
+            return CheckResult.upToDate(abbrev(installed)).withSource(Source.ARCHIVE);
+        }
+
+        SourceArchiveUpdater.Comparison comparison;
+        try {
+            comparison = archiveRemote.compare(installed, latest.sha);
+        } catch (IOException e) {
+            return CheckResult.error("Could not compare versions with GitHub.\n\n"
+                + firstNonBlank(e.getMessage(), "The request failed."));
+        }
+        if (comparison == null) {
+            return CheckResult.archiveUnknownVersion(latest);
+        }
+        if ("identical".equals(comparison.status) || "behind".equals(comparison.status)
+                || comparison.aheadBy <= 0) {
+            return CheckResult.upToDate(abbrev(installed)).withSource(Source.ARCHIVE);
+        }
+        String log = String.join("\n", comparison.subjects);
+        return CheckResult.available(comparison.aheadBy, abbrev(installed), log)
+            .withTarget(Source.ARCHIVE, latest.sha, latest.date);
     }
 
     /**
@@ -253,9 +384,29 @@ public final class SoftwareUpdater {
             if (line.startsWith("??") || line.startsWith("!!")) {
                 continue;
             }
+            if (isUserDataPath(porcelainPath(line))) {
+                continue;
+            }
             return true;
         }
         return false;
+    }
+
+    /** Path from a {@code git status --porcelain} line ("XY path" or "XY old -> new"). */
+    static String porcelainPath(String line) {
+        String path = line.length() >= 3 ? line.substring(3).trim() : line.trim();
+        int arrow = path.indexOf(" -> ");
+        if (arrow >= 0) {
+            path = path.substring(arrow + 4).trim();
+        }
+        if (path.length() >= 2 && path.startsWith("\"") && path.endsWith("\"")) {
+            path = path.substring(1, path.length() - 1);
+        }
+        return path.replace('\\', '/');
+    }
+
+    static boolean isUserDataPath(String path) {
+        return path != null && USER_DATA_PATHS.contains(path);
     }
 
     static int parseBehindCount(String text) {
@@ -303,6 +454,9 @@ public final class SoftwareUpdater {
             sb.append('s');
         }
         sb.append(":\n");
+        if (logLines != null && behindCount > logLines.size() && !logLines.isEmpty()) {
+            sb.append("  (newest ").append(logLines.size()).append(" shown)\n");
+        }
         if (logLines != null) {
             for (String line : logLines) {
                 sb.append("  ").append(line).append('\n');
@@ -318,6 +472,9 @@ public final class SoftwareUpdater {
         }
         for (String line : porcelain.split("\\R")) {
             if (line.isBlank() || line.startsWith("??") || line.startsWith("!!")) {
+                continue;
+            }
+            if (isUserDataPath(porcelainPath(line))) {
                 continue;
             }
             String path = line.length() >= 3 ? line.substring(3).trim() : line.trim();
@@ -337,7 +494,27 @@ public final class SoftwareUpdater {
         return os.toLowerCase(Locale.ROOT).startsWith("win");
     }
 
+    /**
+     * The RIPPLE folder: found from the running JAR (target/ripple.jar), so the
+     * update works no matter which folder RIPPLE was started from. Falls back to
+     * the working directory.
+     */
     static File resolveRepoRoot() {
+        try {
+            URL location = SoftwareUpdater.class.getProtectionDomain().getCodeSource().getLocation();
+            File candidate = new File(location.toURI()).getAbsoluteFile();
+            if (candidate.isFile()) {
+                candidate = candidate.getParentFile();
+            }
+            for (int i = 0; i < 3 && candidate != null; i++) {
+                if (SourceArchiveUpdater.looksLikeSourceTree(candidate.toPath())) {
+                    return candidate;
+                }
+                candidate = candidate.getParentFile();
+            }
+        } catch (Exception ignored) {
+            // fall back to the working directory
+        }
         return new File(System.getProperty("user.dir")).getAbsoluteFile();
     }
 
@@ -349,6 +526,115 @@ public final class SoftwareUpdater {
         return Constants.MODE_CPU;
     }
 
+    // ------------------------------------------------------------------
+    // Applying an update
+    // ------------------------------------------------------------------
+
+    /** Work done before RIPPLE shuts down (download + extract for ZIP installs). */
+    static final class PreparedUpdate {
+        final Source source;
+        final String targetSha;
+        final String targetDate;
+        final Path sourceRoot;
+
+        PreparedUpdate(Source source, String targetSha, String targetDate, Path sourceRoot) {
+            this.source = source;
+            this.targetSha = targetSha;
+            this.targetDate = targetDate;
+            this.sourceRoot = sourceRoot;
+        }
+    }
+
+    static PreparedUpdate prepareUpdate(File repoRoot, CheckResult result,
+                                        SourceArchiveUpdater.Remote archiveRemote) throws IOException {
+        if (!SourceArchiveUpdater.isFullSha(result.targetSha)) {
+            throw new IOException("The update check did not report which version to install.");
+        }
+        if (result.source == Source.GIT) {
+            return new PreparedUpdate(Source.GIT, result.targetSha, "", null);
+        }
+        if (archiveRemote == null) {
+            throw new IOException("No download source is configured for this install.");
+        }
+        Path root = repoRoot.toPath();
+        Path updateDir = root.resolve(SourceArchiveUpdater.UPDATE_DIR);
+        Path zip = updateDir.resolve("ripple-" + result.targetSha + ".zip");
+        archiveRemote.download(result.targetSha, zip);
+        Path sourceRoot = SourceArchiveUpdater.extract(zip, updateDir.resolve("staging"));
+        SourceArchiveUpdater.validateSourceTree(sourceRoot);
+        return new PreparedUpdate(Source.ARCHIVE, result.targetSha, result.targetDate, sourceRoot);
+    }
+
+    /** Replace the source files. Runs after RIPPLE has saved its state and stopped its server. */
+    static void applyPreparedUpdate(File repoRoot, PreparedUpdate prepared) throws IOException {
+        if (prepared.source == Source.GIT) {
+            applyGitUpdate(repoRoot, prepared.targetSha);
+            return;
+        }
+        Path root = repoRoot.toPath();
+        SourceArchiveUpdater.install(prepared.sourceRoot, root, prepared.targetSha, prepared.targetDate);
+        try {
+            SourceArchiveUpdater.deleteRecursively(root.resolve(SourceArchiveUpdater.UPDATE_DIR)
+                .resolve("staging"));
+            Files.deleteIfExists(root.resolve(SourceArchiveUpdater.UPDATE_DIR)
+                .resolve("ripple-" + prepared.targetSha + ".zip"));
+        } catch (IOException ignored) {
+            // leftover scratch files are harmless
+        }
+    }
+
+    /**
+     * Fast-forward a git clone to {@code targetSha}. Files that RIPPLE rewrites
+     * itself (config.properties) are set aside so they cannot block the merge,
+     * then merged back so the user keeps their settings.
+     */
+    static void applyGitUpdate(File repoRoot, String targetSha) throws IOException {
+        Map<String, String> savedUserText = new LinkedHashMap<>();
+        Map<String, String> baseText = new LinkedHashMap<>();
+        for (String path : USER_DATA_PATHS) {
+            CommandResult status = runGit(repoRoot, 15, "status", "--porcelain", "--", path);
+            if (status.exitCode != 0 || status.output.isBlank()) {
+                continue;  // untracked-and-absent or unchanged
+            }
+            File file = new File(repoRoot, path);
+            String current = file.isFile()
+                ? Files.readString(file.toPath(), StandardCharsets.ISO_8859_1) : null;
+            CommandResult base = runGit(repoRoot, 15, "show", "HEAD:" + path);
+            CommandResult restore = runGit(repoRoot, 15, "checkout", "HEAD", "--", path);
+            if (restore.exitCode != 0) {
+                throw new IOException("Could not set aside " + path + ": " + restore.output);
+            }
+            if (current != null) {
+                savedUserText.put(path, current);
+                baseText.put(path, base.exitCode == 0 ? base.output : null);
+            }
+        }
+
+        CommandResult merge = runGit(repoRoot, GIT_TIMEOUT_SECONDS, "merge", "--ff-only", targetSha);
+        if (merge.exitCode != 0) {
+            for (Map.Entry<String, String> saved : savedUserText.entrySet()) {
+                Files.writeString(new File(repoRoot, saved.getKey()).toPath(), saved.getValue(),
+                    StandardCharsets.ISO_8859_1);
+            }
+            throw new IOException("Git could not fast-forward to the new version:\n"
+                + firstNonBlank(merge.output, "git merge --ff-only failed."));
+        }
+
+        String userConfig = savedUserText.get(CONFIG_PATH);
+        if (userConfig != null) {
+            Path configPath = new File(repoRoot, CONFIG_PATH).toPath();
+            String upstream = Files.isRegularFile(configPath)
+                ? Files.readString(configPath, StandardCharsets.ISO_8859_1) : "";
+            String merged = UserConfigMerger.merge(baseText.get(CONFIG_PATH), userConfig, upstream);
+            Files.writeString(configPath, merged, StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    /**
+     * Start the second stage: wait for this JVM to exit, rebuild, reopen.
+     * Arguments: PID and install mode. Keep this interface stable, because the
+     * running (older) RIPPLE starts the newly installed copy of the script.
+     */
     static void spawnApplyScript(File repoRoot) throws IOException {
         boolean windows = isWindows();
         File script = new File(repoRoot, windows ? APPLY_SCRIPT_WINDOWS : APPLY_SCRIPT_UNIX);
@@ -371,9 +657,8 @@ public final class SoftwareUpdater {
         } else {
             pb = new ProcessBuilder(
                 "bash", "-c",
-                "nohup bash \"" + script.getAbsolutePath() + "\" "
-                    + pid + " " + mode
-                    + " >> \"" + logFile.getAbsolutePath() + "\" 2>&1 < /dev/null &");
+                "nohup bash \"$0\" \"$1\" \"$2\" >> \"$3\" 2>&1 < /dev/null &",
+                script.getAbsolutePath(), Long.toString(pid), mode, logFile.getAbsolutePath());
         }
         pb.directory(repoRoot);
         pb.start();
@@ -398,12 +683,12 @@ public final class SoftwareUpdater {
             }
             case UPDATE_AVAILABLE -> promptApply(parent, result, prepareShutdown, onFinished);
             case DIRTY, NOT_A_CLONE, NOT_FAST_FORWARD -> {
-                JOptionPane.showMessageDialog(parent, result.message,
+                JOptionPane.showMessageDialog(parent, wrapMessage(result.message),
                     "RIPPLE Update", JOptionPane.WARNING_MESSAGE);
                 finish(onFinished);
             }
             case ERROR -> {
-                JOptionPane.showMessageDialog(parent, result.message,
+                JOptionPane.showMessageDialog(parent, wrapMessage(result.message),
                     "RIPPLE Update", JOptionPane.ERROR_MESSAGE);
                 finish(onFinished);
             }
@@ -413,7 +698,7 @@ public final class SoftwareUpdater {
     private static void promptApply(Component parent, CheckResult result,
                                     Runnable prepareShutdown, Runnable onFinished) {
         String confirmText = result.message
-            + "\n\nUpdate now? RIPPLE will close, apply the update, and reopen.";
+            + "\n\nUpdate now? RIPPLE will close, install the update, rebuild, and reopen.";
         int choice = JOptionPane.showConfirmDialog(
             parent, wrapMessage(confirmText), "Update Available",
             JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
@@ -432,19 +717,66 @@ public final class SoftwareUpdater {
             return;
         }
 
+        Window owner = parent == null ? null : SwingUtilities.getWindowAncestor(parent);
+        if (owner == null && parent instanceof Window) {
+            owner = (Window) parent;
+        }
+        File repoRoot = resolveRepoRoot();
+        SourceArchiveUpdater.Remote remote = SourceArchiveUpdater.forGitHub(Constants.GITHUB_REPO_URL);
+
+        // Step 1: download while RIPPLE is still open, so a failure leaves it usable.
+        PreparedUpdate prepared;
         try {
-            if (prepareShutdown != null) {
-                prepareShutdown.run();
-            }
-            spawnApplyScript(resolveRepoRoot());
+            prepared = runWithProgress(owner,
+                result.source == Source.ARCHIVE ? "Downloading RIPPLE from GitHub..." : "Preparing update...",
+                () -> prepareUpdate(repoRoot, result, remote));
         } catch (Exception e) {
             JOptionPane.showMessageDialog(parent,
-                "Could not start the updater:\n" + rootCauseMessage(e),
+                wrapMessage("Could not download the update. RIPPLE was not changed.\n\n"
+                    + rootCauseMessage(e)),
                 "RIPPLE Update", JOptionPane.ERROR_MESSAGE);
             finish(onFinished);
             return;
         }
+
+        // Step 2: let RIPPLE save its settings and stop the tracking server.
+        if (prepareShutdown != null) {
+            try {
+                prepareShutdown.run();
+            } catch (RuntimeException e) {
+                System.err.println("Update: shutdown step failed: " + e.getMessage());
+            }
+        }
+
+        // Step 3: replace the source files, then hand over to the rebuild script.
+        try {
+            runWithProgress(null, "Installing update...", () -> {
+                applyPreparedUpdate(repoRoot, prepared);
+                return null;
+            });
+            JOptionPane.showMessageDialog(null, wrapMessage(rebuildNotice()),
+                "RIPPLE Update", JOptionPane.INFORMATION_MESSAGE);
+            spawnApplyScript(repoRoot);
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(null,
+                wrapMessage("The update could not be completed:\n\n" + rootCauseMessage(e)
+                    + "\n\nRIPPLE will now close. Run quickstart again "
+                    + "(quickstart.bat on Windows, quickstart.sh on macOS/Linux) to rebuild, "
+                    + "or download RIPPLE again from GitHub."),
+                "RIPPLE Update", JOptionPane.ERROR_MESSAGE);
+            System.exit(1);
+        }
         System.exit(0);
+    }
+
+    private static String rebuildNotice() {
+        String base = "The new version is installed. RIPPLE will now close, rebuild, and reopen "
+            + "by itself. The rebuild usually takes 1 to 5 minutes.";
+        if (isWindows()) {
+            return base + "\n\nA console window shows the progress. Leave it open until RIPPLE reopens.";
+        }
+        return base + "\n\nProgress is written to " + UPDATE_LOG_PATH
+            + " in the RIPPLE folder. If RIPPLE does not reopen, run quickstart.sh there.";
     }
 
     private static void finish(Runnable onFinished) {
@@ -453,20 +785,55 @@ public final class SoftwareUpdater {
         }
     }
 
-    private static JDialog createProgressDialog(Window owner) {
-        Frame frameOwner = owner instanceof Frame ? (Frame) owner : null;
-        JDialog dialog = new JDialog(frameOwner, "RIPPLE Update", true);
+    private interface BackgroundTask<T> {
+        T run() throws Exception;
+    }
+
+    /**
+     * Run {@code task} off the event thread behind a modal progress dialog and
+     * return its result. Must be called on the event dispatch thread.
+     */
+    private static <T> T runWithProgress(Window owner, String label, BackgroundTask<T> task)
+            throws Exception {
+        JDialog dialog = createProgressDialog(owner, label);
+        SwingWorker<T, Void> worker = new SwingWorker<>() {
+            @Override
+            protected T doInBackground() throws Exception {
+                return task.run();
+            }
+
+            @Override
+            protected void done() {
+                dialog.dispose();
+            }
+        };
+        worker.execute();
+        dialog.setLocationRelativeTo(owner);
+        dialog.setVisible(true);  // blocks until done() disposes the dialog
+        try {
+            return worker.get();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw e;
+        }
+    }
+
+    private static JDialog createProgressDialog(Window owner, String label) {
+        JDialog dialog = new JDialog(owner, "RIPPLE Update", Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
 
         JPanel panel = new JPanel(new BorderLayout(10, 10));
         panel.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
-        panel.add(new JLabel("Checking GitHub for updates..."), BorderLayout.NORTH);
+        panel.add(new JLabel(label), BorderLayout.NORTH);
         JProgressBar bar = new JProgressBar();
         bar.setIndeterminate(true);
         panel.add(bar, BorderLayout.CENTER);
 
         dialog.setContentPane(panel);
-        dialog.setSize(360, 120);
+        dialog.setSize(380, 120);
         dialog.setResizable(false);
         return dialog;
     }
@@ -493,17 +860,13 @@ public final class SoftwareUpdater {
         }
     }
 
+    /**
+     * True only when RIPPLE's own folder holds the repository (.git is a folder
+     * in a clone, a file in a worktree). A ZIP copy that happens to sit inside
+     * some other git repository must not be updated with git.
+     */
     private static boolean isGitCheckout(File repoRoot) {
-        File gitDir = new File(repoRoot, ".git");
-        if (gitDir.exists()) {
-            return true;
-        }
-        try {
-            CommandResult result = runGit(repoRoot, 10, "rev-parse", "--is-inside-work-tree");
-            return result.exitCode == 0 && result.output.trim().equalsIgnoreCase("true");
-        } catch (IOException e) {
-            return false;
-        }
+        return new File(repoRoot, ".git").exists();
     }
 
     private static boolean isAncestor(File repoRoot) {
@@ -514,6 +877,14 @@ public final class SoftwareUpdater {
         } catch (IOException e) {
             return false;
         }
+    }
+
+    static String abbrev(String sha) {
+        if (sha == null) {
+            return "";
+        }
+        String trimmed = sha.trim();
+        return trimmed.length() > 7 ? trimmed.substring(0, 7) : trimmed;
     }
 
     private static String shortSha(String output) {

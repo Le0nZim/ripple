@@ -11,6 +11,52 @@ import static org.junit.jupiter.api.Assertions.*;
 class TrackingParametersTest {
 
     @Test
+    void correctionMethodLabelsAndIdsRoundTrip() {
+        for (String label : TrackingParameters.CORRECTION_METHOD_LABELS) {
+            assertEquals(label, TrackingParameters.correctionMethodLabel(
+                TrackingParameters.correctionMethodId(label)));
+        }
+        assertEquals("anchortrack", TrackingParameters.correctionMethodId("AnchorTrack"));
+        assertEquals("AnchorTrack", TrackingParameters.correctionMethodLabel("anchortrack"));
+        assertEquals("Blob-Assisted", TrackingParameters.correctionMethodLabel("blob_assisted"));
+        assertEquals("Full-Blend", TrackingParameters.correctionMethodLabel("no-such-method"));
+        assertEquals("full_blend", TrackingParameters.correctionMethodId(null));
+        assertEquals(Constants.ALL_CORRECTION_METHODS.length, TrackingParameters.CORRECTION_METHOD_LABELS.length);
+    }
+
+    @Test
+    void readsAnchorTrackSuggestionFromServerReply() {
+        assertEquals(42, TrackingParameters.suggestedFrame(
+            new org.json.JSONObject("{\"status\":\"ok\",\"suggested_frame\":42}")));
+        assertNull(TrackingParameters.suggestedFrame(new org.json.JSONObject("{\"status\":\"ok\"}")));
+        assertNull(TrackingParameters.suggestedFrame(new org.json.JSONObject("{\"suggested_frame\":-1}")));
+        assertNull(TrackingParameters.suggestedFrame(null));
+    }
+
+    @Test
+    void readsAnchorTrackSuggestionFromWrapperOutput() {
+        // What run_persistent_tracking prints: log lines, then the server's JSON reply.
+        String output = "[INFO] Sending track_anchors\n"
+            + "{\n  \"status\": \"ok\",\n  \"elapsed_time\": \"0.178s\",\n"
+            + "  \"correction_method\": \"anchortrack\",\n  \"suggested_frame\": 37\n}\n";
+        assertEquals(37, TrackingParameters.parseSuggestedFrame(output));
+        assertEquals(5, TrackingParameters.parseSuggestedFrame(
+            "{\"suggested_frame\": 2}\n{\"suggested_frame\":5}"), "last reply wins");
+        assertNull(TrackingParameters.parseSuggestedFrame("{\n  \"status\": \"ok\"\n}"));
+        assertNull(TrackingParameters.parseSuggestedFrame(null));
+    }
+
+    @Test
+    void objectRadiusIsClampedAndDefaulted() {
+        assertEquals(3.0, TrackingParameters.normalizeObjectRadius(null));
+        assertEquals(3.0, TrackingParameters.normalizeObjectRadius("abc"));
+        assertEquals(3.0, TrackingParameters.normalizeObjectRadius("NaN"));
+        assertEquals(1.0, TrackingParameters.normalizeObjectRadius("0"));
+        assertEquals(50.0, TrackingParameters.normalizeObjectRadius("1e9"));
+        assertEquals(4.5, TrackingParameters.normalizeObjectRadius(" 4.5 "));
+    }
+
+    @Test
     void blobSearchRadiusAcceptsValuesBelowFive() {
         assertEquals(2, TrackingParameters.validateBlobSearchRadiusPixels("2", 15));
         assertEquals(1, TrackingParameters.validateBlobSearchRadiusPixels("1", 15));

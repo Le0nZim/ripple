@@ -51,3 +51,6 @@ RIPPLE.sh text eol=lf
 # Documentation
 *.md text
 *.txt text
+
+# GitHub ZIP downloads: fill in the commit so the in-app updater knows the version
+scripts/lib/ripple-version.properties export-subst

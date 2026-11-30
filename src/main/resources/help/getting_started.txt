@@ -1,43 +1,58 @@
 GETTING STARTED
 
-1. Open a video with the Open button (TIFF or AVI).
-2. Choose whether to compress the video (resolution).
-3. If optical flow for the whole video may not fit in RAM, RIPPLE then
-   offers to split it into clips. Small videos skip this and go on.
-4. Create a track with + New Track, then click on a frame to place a point.
-5. Compute optical flow when prompted, then track and correct as needed.
-   Trackpy preview can Accept as Tracks instead of clicking every seed.
-6. Save annotations with File → Save (Ctrl+S). RIPPLE also autosaves.
+RIPPLE follows objects (cells, neurons, particles, animals) through a
+microscopy video. You click where an object is on a few frames, and
+RIPPLE fills in every other frame using the motion in the video. You
+then check the track and click again wherever it is wrong.
 
-REVIEW WHILE YOU WORK
+YOUR FIRST TRACK IN FIVE STEPS
 
-N / P jump to the next gap, occlusion, or seed-only track. Space plays
-the video. View → Follow selected track keeps the particle centered;
-View → Onion-skin blends the previous frame so jitter is easier to see.
+1. Click Open (bottom-left) and choose a TIFF or AVI video.
+2. When asked about compression, choose Keep Original unless the video
+  is very large. If RIPPLE offers to split a long video into clips,
+  accept the suggestion (see Long Videos).
+3. When asked to compute optical flow, click Yes. This measures the
+  motion between frames once; it can take a minute on long videos.
+4. Click + New Track (top-right), then click the object in the video.
+  RIPPLE follows it through the whole video.
+5. Play the video (Space) or step through it (Left / Right). Where the
+  track drifts off the object, click the object on that frame. Each
+  click is a correction and the whole track is recomputed.
 
-LONG VIDEOS (CLIP BATCHING)
+Save with Save (or Ctrl+S). RIPPLE also autosaves every 2 minutes.
 
-Optical flow for a long video is a large (T-1) × H × W × 2 array in RAM.
-Right after the compression prompt, RIPPLE estimates that size from the
-working resolution and the current flow method, compares it to free RAM,
-and suggests a clip count when the full video would be too large.
-Type the number of clips (for example 2 or 4), or drag the slider.
-The slider is stretched so small counts are easy to land on.
+TIP: Click ? in the bottom bar to open this Help at any time. Use the
+search box at the top of this window to find a topic.
 
-- Preview a clip to watch that range and see first/last-frame dots only.
-- Switch loads that clip’s optical flow and unloads the previous clip.
-- Entire video shows the whole movie with stitched annotations (read-only).
-- Adjacent clips share one frame so tracks line up when you Switch.
+KEY IDEAS
 
-Use Tools → Split video into clips… any time. Tools → Fill remaining clips
-walks 1→2→3… with only one flow array in memory.
+Track  One object followed through the video. Each track has a color.
+Seed  The first click that creates a track.
+Anchor  A frame where you clicked the true position. Tracks pass
+  exactly through their anchors.
+Correction  An anchor you add to fix a track.
+Optical flow  The motion of every pixel between frames. RIPPLE uses it
+  to fill in the frames between your clicks.
+Correction style  How RIPPLE fills in between clicks (Settings >
+  Track Refinement). See Tracks & Corrections.
+Clip  A part of a long video. RIPPLE can split long videos so they fit
+  in memory.
 
-UPDATING RIPPLE
+WHAT TO TRY NEXT
 
-Use the Update button (bottom-right, next to Help) to check GitHub for
-software changes. If an update is available, RIPPLE will close, pull the
-latest code from https://github.com/Le0nZim/ripple, rebuild, and reopen.
+- Many similar objects: try Detection to preview them, or Trackpy to
+  create many tracks at once.
+- Fast, small, or blinking objects: set Correction Style to AnchorTrack.
+- Finished a track: mark it complete with the check mark in the track
+  list, then trim it or mark occlusions.
+- Problems: see Troubleshooting.
 
-This requires a git clone of the repository (not a zip download). Local
-source edits block the update so they are not overwritten. User videos
-and annotation files are left alone.
+THE SCREEN
+
+- Left: Settings (tracking method, track refinement, display).
+- Center: the video, with the frame slider and frame number below it.
+- Right: the track list. Click a track to select it.
+- Bottom bar: Open, Export, Brightness, Import, Save, frame Go To, FPS
+  and play, Flow (motion view), Update, and ? (Help).
+- Bottom-right: the status line. It says what RIPPLE is doing and
+  what to do next.

@@ -1,21 +1,25 @@
-GPU FEATURES
+GPU VS CPU MODE
 
-NVIDIA CUDA unlocks RAFT optical flow, LocoTrack point tracking, and
-the Train button for fine-tuning. macOS and machines without CUDA run
-in CPU mode.
+RIPPLE runs in GPU mode on computers with a working NVIDIA GPU and in
+CPU mode everywhere else (including all Macs). The header of this Help
+window shows which mode is active.
 
-GPU MODE
-- RAFT: dense optical flow (best quality, more RAM)
-- LocoTrack: learned point tracking
-- DIS / DIS-fast: lighter optical flow
-- TrackPy: CPU-friendly particle tracking
-- Train: fine-tune LocoTrack on completed tracks (disabled while clip
-  batching is active)
+CPU MODE (ANY COMPUTER)
 
-CPU MODE
-- TrackPy and DIS / DIS-fast only
-- RAFT, LocoTrack, and Train stay hidden
+- Optical flow: DIS (Fast), DIS (Ultrafast), Trackpy (Particles).
+- All correction styles, including AnchorTrack.
+- Detection, SAT, clips, import and export.
 
-Check the header of Help — it shows GPU Mode or CPU Mode. The launcher
-sets RIPPLE_MODE from nvidia-smi. If a GPU is installed but RIPPLE
-started in CPU mode, confirm drivers and re-run quickstart.
+GPU MODE (NVIDIA CUDA)
+
+Everything in CPU mode, plus:
+- RAFT (Original): the most accurate optical flow.
+- LocoTrack (Points): learned point tracking.
+- Train: fine-tune LocoTrack on your completed tracks (not available
+  while a video is split into clips).
+
+IF RIPPLE STARTS IN CPU MODE ON A GPU COMPUTER
+
+Check that the NVIDIA driver works (run nvidia-smi in a terminal), then
+run the installer again with --gpu (quickstart.bat --gpu or bash
+quickstart.sh --gpu).

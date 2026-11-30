@@ -146,9 +146,12 @@ public class Constants {
     public static final String CORRECTION_METHOD_FULL_BLEND = "full_blend";
     public static final String CORRECTION_METHOD_CORRIDOR_DP = "corridor_dp";
     public static final String CORRECTION_METHOD_BLOB_ASSISTED = "blob_assisted";
+    /** AnchorTrack: global path solver that also matches the object's appearance (CPU). */
+    public static final String CORRECTION_METHOD_ANCHORTRACK = "anchortrack";
     
     // All correction methods are CPU-based (Corridor-DP uses dynamic programming on CPU with any flow data)
-    public static final String[] ALL_CORRECTION_METHODS = {CORRECTION_METHOD_FULL_BLEND, CORRECTION_METHOD_CORRIDOR_DP, CORRECTION_METHOD_BLOB_ASSISTED};
+    public static final String[] ALL_CORRECTION_METHODS = {CORRECTION_METHOD_FULL_BLEND, CORRECTION_METHOD_CORRIDOR_DP,
+        CORRECTION_METHOD_BLOB_ASSISTED, CORRECTION_METHOD_ANCHORTRACK};
     
     // Interpolation kernel identifiers
     public static final String KERNEL_GAUSSIAN_RBF = "gaussian_rbf";

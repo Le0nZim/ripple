@@ -1,0 +1,60 @@
+TROUBLESHOOTING
+
+TRACKING DOES NOT START ("TRACKING UNAVAILABLE")
+
+Tracking runs in a background engine that starts with RIPPLE. If it
+stopped or never started, use Tools > Restart tracking engine. If that
+fails, the engine's log says why:
+
+Windows  %TEMP%\ripple-env.log
+macOS  /tmp/ripple-env.log
+Linux  $XDG_RUNTIME_DIR/ripple-env.log (or /tmp/ripple-env.log)
+
+Common causes are a missing or broken ripple-env environment; run the
+installer again (quickstart.bat --yes or bash quickstart.sh --yes).
+
+THE INSTALLER STOPS OR SAYS SOMETHING IS MISSING
+
+- Run the installer with --check to see what it finds.
+- Run it with --yes to install missing tools without questions.
+- Windows: if it stopped with "... was unexpected at this time",
+  download the latest RIPPLE; that installer bug is fixed.
+- Behind a proxy or firewall, downloads of Java, Maven, or Miniconda
+  can fail. Install them yourself (links are printed) and run again.
+
+OUT OF MEMORY OR VERY SLOW OPTICAL FLOW
+
+- Compress the video when you open it (smaller resolution).
+- Increase Downsample (Advanced Settings) for DIS.
+- Turn on Low-memory mode (Tracking Method).
+- Split the video into clips (Tools > Split video into clips).
+
+THE TRACK JUMPS TO A NEIGHBORING OBJECT
+
+- Click the correct position on the frame where it jumps.
+- Try Correction Style: AnchorTrack, with Object Radius set to the
+  object's size.
+- Use Local correction only to fix one place without moving the rest.
+- Press N / P to find gaps and other problems quickly.
+
+ANCHORTRACK IS SLOW
+
+The first request on a clip loads its frames; that is normal. On large
+videos, turn on Search window only (Track Refinement). Compressing the
+video or splitting it into clips also helps.
+
+RIPPLE STARTED IN CPU MODE ON A GPU COMPUTER
+
+The Help window header shows GPU Mode or CPU Mode. Check that the
+NVIDIA driver works (nvidia-smi), then run the installer with --gpu.
+
+UPDATE DOES NOT WORK
+
+See Install & Update. If RIPPLE did not reopen after an update, run the
+installer once; on macOS and Linux, tools/ripple-update.log in the
+RIPPLE folder says what failed.
+
+REPORT A PROBLEM
+
+Use Report a problem below (GitHub Issues). Include what you did, what
+happened, your operating system, and the engine log from above.

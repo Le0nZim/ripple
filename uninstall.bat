@@ -83,7 +83,7 @@ if not errorlevel 1 (
         echo   [WARN] Could not remove conda environment
     )
 ) else (
-    echo   [OK] Conda environment not found (already removed)
+    echo   [OK] Conda environment not found ^(already removed^)
 )
 
 REM =============================================================================
@@ -137,7 +137,7 @@ REM ============================================================================
 echo [5/6] Removing portable tools and install stamp...
 if exist "%~dp0tools" (
     rmdir /s /q "%~dp0tools" 2>nul
-    echo   [OK] tools/ directory removed (portable JDK/Maven)
+    echo   [OK] tools/ directory removed ^(portable JDK/Maven^)
 ) else (
     echo   [OK] tools/ directory not found
 )

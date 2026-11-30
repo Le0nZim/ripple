@@ -28,6 +28,24 @@ class SoftwareUpdaterTest {
     }
 
     @Test
+    void dirtyTreeIgnoresFilesRippleRewritesItself() {
+        assertFalse(SoftwareUpdater.isDirtyWorkingTree(" M config.properties"));
+        assertFalse(SoftwareUpdater.isDirtyWorkingTree("M  config.properties"));
+        assertFalse(SoftwareUpdater.isDirtyWorkingTree(" M scripts/lib/ripple-version.properties"));
+        assertFalse(SoftwareUpdater.isDirtyWorkingTree(" M config.properties\n?? video.tif"));
+        assertTrue(SoftwareUpdater.isDirtyWorkingTree(" M config.properties\n M pom.xml"));
+        assertTrue(SoftwareUpdater.isDirtyWorkingTree(" M src/config.properties"));
+        assertEquals("pom.xml", SoftwareUpdater.summarizeDirtyFiles(" M config.properties\n M pom.xml"));
+    }
+
+    @Test
+    void porcelainPathHandlesRenamesAndQuotes() {
+        assertEquals("config.properties", SoftwareUpdater.porcelainPath(" M config.properties"));
+        assertEquals("new.java", SoftwareUpdater.porcelainPath("R  old.java -> new.java"));
+        assertEquals("dir with space/a.txt", SoftwareUpdater.porcelainPath(" M \"dir with space/a.txt\""));
+    }
+
+    @Test
     void dirtyTreeTreatsAllTrackedStatusCodesAsBlocking() {
         assertTrue(SoftwareUpdater.isDirtyWorkingTree("A  newfile.java"));
         assertTrue(SoftwareUpdater.isDirtyWorkingTree(" D deleted.java"));
@@ -192,10 +210,11 @@ class SoftwareUpdaterTest {
         SoftwareUpdater.CheckResult asFile = SoftwareUpdater.performCheck(file.toFile());
         assertEquals(SoftwareUpdater.Status.ERROR, asFile.status);
 
+        // Not a RIPPLE source folder (e.g. a packaged install): never overwritten.
         Path empty = Files.createDirectory(temp.resolve("empty-install"));
-        SoftwareUpdater.CheckResult zipLike = SoftwareUpdater.performCheck(empty.toFile());
-        assertEquals(SoftwareUpdater.Status.NOT_A_CLONE, zipLike.status);
-        assertTrue(zipLike.message.contains("git clone"));
+        SoftwareUpdater.CheckResult packaged = SoftwareUpdater.performCheck(empty.toFile());
+        assertEquals(SoftwareUpdater.Status.NOT_A_CLONE, packaged.status);
+        assertTrue(packaged.message.contains("github.com/Le0nZim/ripple"), packaged.message);
     }
 
     @Test
@@ -223,7 +242,8 @@ class SoftwareUpdaterTest {
             SoftwareUpdater.CheckResult.error(null).message);
         assertEquals("Could not check for updates.",
             SoftwareUpdater.CheckResult.error("  ").message);
-        assertTrue(SoftwareUpdater.CheckResult.notAClone().message.contains(Constants.GITHUB_REPO_URL));
+        assertTrue(SoftwareUpdater.CheckResult.notAClone().message.contains(
+            Constants.GITHUB_REPO_URL.replaceAll("\\.git$", "")));
         assertTrue(SoftwareUpdater.CheckResult.notFastForward().message.contains("fast-forward"));
     }
 

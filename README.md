@@ -107,9 +107,14 @@ That's it! The script will:
 
 ## 🔄 Updating RIPPLE
 
-If you installed from a `git clone`, use the **Update** button (bottom-right, next to Help) to check [github.com/Le0nZim/ripple](https://github.com/Le0nZim/ripple) for new commits. If an update is available, RIPPLE closes, fast-forwards the repo, rebuilds, and reopens.
+Use the **Update** button (bottom-right, next to Help) to check [github.com/Le0nZim/ripple](https://github.com/Le0nZim/ripple) for a newer version. If one is available, RIPPLE installs it, closes, rebuilds, and reopens. On Windows a console window shows the rebuild; on macOS/Linux progress goes to `tools/ripple-update.log`.
 
-Local source edits cancel the update so they are not overwritten. Zip downloads and packaged AppImage/`.deb` installs cannot update in place — clone the repository and run `quickstart` instead.
+- **`git clone` installs** update with a fast-forward. Local edits to source files cancel the update so they are not overwritten.
+- **ZIP downloads** ("Code → Download ZIP") update by downloading the newest ZIP from GitHub and copying it over the RIPPLE folder. Git is not needed.
+- In both cases your videos, annotations, and settings in `config.properties` are kept.
+- Packaged AppImage/`.deb` installs cannot update themselves. Download the new version and run `quickstart` instead.
+
+Older copies need one manual update before the button works. That applies if the Update button says the folder "is not a git clone", or reports "local source changes" in `config.properties`. For a ZIP copy, download the ZIP again. For a clone, run `git checkout -- config.properties && git pull` (this resets saved settings such as recent videos). Then run `quickstart`.
 
 ## 🔨 Build & Run (Maven)
 
@@ -229,6 +234,7 @@ RIPPLE/
   - Full-Blend: Pure optical flow with bidirectional blending
   - Corridor-DP: Dynamic programming with adaptive corridor search
   - Blob-Assisted: Flow + blob detection for particle-like objects
+  - AnchorTrack: Global path solver that also matches the object's appearance at your clicks ([AnchorTrack](https://github.com/Le0nZim/AnchorTrack)); best for fast, small, or blinking objects. Set **Object Radius** in Track Refinement; on large videos, **Search window only** makes it several times faster.
 - **Trajectory Editing**: Multi-anchor trajectory optimization
 - **Export**: JSON and CSV export formats
 

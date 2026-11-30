@@ -1,0 +1,51 @@
+INSTALL & UPDATE
+
+INSTALL
+
+Download RIPPLE from https://github.com/Le0nZim/ripple (Code > Download
+ZIP, or git clone), unpack it, and run the installer once:
+
+Windows  Double-click quickstart.bat. If SmartScreen appears, choose
+  More info > Run anyway.
+macOS / Linux  Run: bash quickstart.sh
+
+The installer downloads what is missing (Java 17, Maven, Miniconda)
+into the RIPPLE folder without admin rights, creates the ripple-env
+Python environment, builds RIPPLE, and adds a desktop shortcut. It asks
+whether to use GPU or CPU mode if it finds an NVIDIA GPU.
+
+Useful options: --yes (no questions), --cpu, --gpu, --check (report
+what is installed, change nothing), --no-launch.
+
+START RIPPLE
+
+Use the desktop shortcut, or RIPPLE.bat (Windows) / ./RIPPLE.sh (macOS,
+Linux) in the RIPPLE folder.
+
+UPDATE
+
+Click Update (bottom bar). RIPPLE checks GitHub and lists what is new.
+If you accept, RIPPLE installs the new version, closes, rebuilds, and
+reopens by itself (usually 1 to 5 minutes). On Windows a console
+window shows the progress; on macOS and Linux it is written to
+tools/ripple-update.log in the RIPPLE folder.
+
+- ZIP downloads and git clones both update this way. Git is not
+  needed for ZIP downloads.
+- Your videos, annotations, and settings are kept.
+- In a git clone, your own edits to RIPPLE's source files stop the
+  update so they are not overwritten.
+
+NOTE: Copies installed before the Update button supported ZIP
+downloads need one manual update. If Update says the folder "is not a
+git clone", or reports local changes in config.properties, download
+RIPPLE again (or in a clone run: git checkout -- config.properties &&
+git pull) and run the installer.
+
+UNINSTALL
+
+Run uninstall.bat (Windows) or bash uninstall.sh. It removes the
+ripple-env environment, the desktop shortcut, the build, and the tools
+downloaded by the installer. Your videos and annotations are not
+touched. Miniconda and the RIPPLE folder itself stay; delete the folder
+to remove RIPPLE completely.

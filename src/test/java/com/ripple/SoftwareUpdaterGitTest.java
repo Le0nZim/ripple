@@ -14,13 +14,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * End-to-end git fixtures for the Update check and apply_update.sh.
+ * End-to-end git fixtures for the Update check, the git apply step and apply_update.sh.
  * Uses local bare remotes only — never the live GitHub repository.
  */
 class SoftwareUpdaterGitTest {
@@ -118,103 +119,101 @@ class SoftwareUpdaterGitTest {
     }
 
     @Test
-    @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateFastForwardsAndLeavesUntrackedAlone() throws Exception {
-        RepoPair pair = createInstall("apply-ff");
+    void performCheckIgnoresConfigRewrittenByRipple() throws Exception {
+        RepoPair pair = createPair("config-dirty");
+        commitOnRemote(pair, "feature.txt", "ship it\n", "Ship feature");
+        Files.writeString(pair.clone.resolve("config.properties"),
+            "flow.method=dis\nrecent.videos=/data/a.tif\n");
+
+        SoftwareUpdater.CheckResult result = SoftwareUpdater.performCheck(
+            pair.clone.toFile(), pair.remote.toString(), "main");
+
+        assertEquals(SoftwareUpdater.Status.UPDATE_AVAILABLE, result.status, result.message);
+        assertEquals(SoftwareUpdater.Source.GIT, result.source);
+        assertEquals(40, result.targetSha.length(), result.targetSha);
+    }
+
+    @Test
+    void applyGitUpdateFastForwardsAndLeavesUntrackedAlone() throws Exception {
+        RepoPair pair = createPair("apply-ff");
         commitOnRemote(pair, "feature.txt", "ship it\n", "Ship feature");
         Files.writeString(pair.clone.resolve("user-video.tif"), "keep-me");
 
-        CommandResult ran = runApply(pair, "", "cpu");
-        assertEquals(0, ran.exitCode, ran.output);
-        assertTrue(Files.exists(pair.clone.resolve("feature.txt")), ran.output);
-        assertEquals("keep-me", Files.readString(pair.clone.resolve("user-video.tif")));
+        SoftwareUpdater.CheckResult check = SoftwareUpdater.performCheck(
+            pair.clone.toFile(), pair.remote.toString(), "main");
+        assertEquals(SoftwareUpdater.Status.UPDATE_AVAILABLE, check.status, check.message);
+        SoftwareUpdater.applyGitUpdate(pair.clone.toFile(), check.targetSha);
+
         assertEquals("ship it\n", Files.readString(pair.clone.resolve("feature.txt")));
+        assertEquals("keep-me", Files.readString(pair.clone.resolve("user-video.tif")));
+        assertEquals(check.targetSha, git(pair.clone, "rev-parse", "HEAD").output.trim());
     }
 
     @Test
-    @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateAbortsWhenTrackedFileIsDirty() throws Exception {
-        RepoPair pair = createInstall("apply-dirty");
-        commitOnRemote(pair, "feature.txt", "ship it\n", "Ship feature");
-        Files.writeString(pair.clone.resolve("README.md"), "do not overwrite\n");
+    void applyGitUpdateKeepsUserSettingsAndTakesNewDefaults() throws Exception {
+        RepoPair pair = createPair("apply-config");
+        // Remote changes the default of "a", adds "c", and removes "old".
+        commitOnRemote(pair, "config.properties", "a=10\nb=2\nc=3\n", "New defaults");
+        // User changed "b" and RIPPLE added a session key.
+        Files.writeString(pair.clone.resolve("config.properties"),
+            "a=1\nb=5\nold=x\nrecent.videos=/data/v.tif\n");
 
-        CommandResult ran = runApply(pair, "", "cpu");
-        assertNotEquals(0, ran.exitCode, ran.output);
-        assertTrue(ran.output.contains("local source changes"), ran.output);
-        assertFalse(Files.exists(pair.clone.resolve("feature.txt")));
-        assertEquals("do not overwrite\n", Files.readString(pair.clone.resolve("README.md")));
+        SoftwareUpdater.CheckResult check = SoftwareUpdater.performCheck(
+            pair.clone.toFile(), pair.remote.toString(), "main");
+        assertEquals(SoftwareUpdater.Status.UPDATE_AVAILABLE, check.status, check.message);
+        SoftwareUpdater.applyGitUpdate(pair.clone.toFile(), check.targetSha);
+
+        Properties merged = UserConfigMerger.parse(
+            Files.readString(pair.clone.resolve("config.properties")));
+        assertEquals("10", merged.getProperty("a"), "unchanged default follows upstream");
+        assertEquals("5", merged.getProperty("b"), "user change is kept");
+        assertEquals("3", merged.getProperty("c"), "new default is added");
+        assertNull(merged.getProperty("old"), "removed default the user never changed is dropped");
+        assertEquals("/data/v.tif", merged.getProperty("recent.videos"), "session key is kept");
+        assertEquals(check.targetSha, git(pair.clone, "rev-parse", "HEAD").output.trim());
     }
 
     @Test
-    @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateAbortsWhenHistoriesDiverge() throws Exception {
-        RepoPair pair = createInstall("apply-diverge");
+    void applyGitUpdateFailsOnDivergedHistoryAndRestoresConfig() throws Exception {
+        RepoPair pair = createPair("apply-diverge");
         commitOnRemote(pair, "upstream-only.txt", "from remote\n", "Remote commit");
+        String remoteSha = git(pair.clone, "ls-remote", pair.remote.toString(), "main")
+            .output.split("\\s+")[0];
+        git(pair.clone, "fetch", pair.remote.toString(), "main");
         Files.writeString(pair.clone.resolve("local-only.txt"), "from clone\n");
         git(pair.clone, "add", "local-only.txt");
         git(pair.clone, "-c", "user.email=test@ripple.local", "-c", "user.name=Test",
             "commit", "-m", "Local commit");
+        Files.writeString(pair.clone.resolve("config.properties"), "a=99\n");
 
-        CommandResult ran = runApply(pair, "", "cpu");
-        assertNotEquals(0, ran.exitCode, ran.output);
-        assertTrue(ran.output.toLowerCase().contains("fast-forward")
-            || ran.output.toLowerCase().contains("not possible")
-            || ran.output.toLowerCase().contains("refusing"), ran.output);
+        assertThrows(IOException.class,
+            () -> SoftwareUpdater.applyGitUpdate(pair.clone.toFile(), remoteSha));
+        assertEquals("a=99\n", Files.readString(pair.clone.resolve("config.properties")));
         assertTrue(Files.exists(pair.clone.resolve("local-only.txt")));
         assertFalse(Files.exists(pair.clone.resolve("upstream-only.txt")));
     }
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateIsNoOpWhenAlreadyCurrent() throws Exception {
-        RepoPair pair = createInstall("apply-current");
-        String before = git(pair.clone, "rev-parse", "HEAD").output.trim();
-
-        CommandResult ran = runApply(pair, "", "gpu");
-        assertEquals(0, ran.exitCode, ran.output);
-        String after = git(pair.clone, "rev-parse", "HEAD").output.trim();
-        assertEquals(before, after);
-        assertTrue(ran.output.contains("Mode: gpu") || ran.output.contains("gpu"), ran.output);
-    }
-
-    @Test
-    @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateRejectsNonGitInstall() throws Exception {
-        Path install = temp.resolve("zip-install");
-        Files.createDirectories(install.resolve("scripts"));
-        Path script = Path.of("scripts/apply_update.sh").toAbsolutePath();
-        if (!Files.exists(script)) {
-            script = Path.of("ripple_fixes/scripts/apply_update.sh").toAbsolutePath();
-        }
-        Files.copy(script, install.resolve("scripts/apply_update.sh"), StandardCopyOption.REPLACE_EXISTING);
-
-        CommandResult ran = runCommand(install, 20,
-            "bash", install.resolve("scripts/apply_update.sh").toString(), "", "cpu");
-        assertNotEquals(0, ran.exitCode, ran.output);
-        assertTrue(ran.output.toLowerCase().contains("not a git"), ran.output);
-    }
-
-    @Test
-    @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateWaitsForDeadPidThenProceeds() throws Exception {
-        RepoPair pair = createInstall("apply-pid");
+    void applyScriptWaitsForDeadPidThenProceeds() throws Exception {
+        Path install = createScriptInstall("apply-pid");
         Process sleeper = new ProcessBuilder("sleep", "30").start();
         long pid = sleeper.pid();
         sleeper.destroyForcibly();
         sleeper.waitFor(5, TimeUnit.SECONDS);
 
-        CommandResult ran = runApply(pair, Long.toString(pid), "cpu");
+        CommandResult ran = runApply(install, Long.toString(pid), "cpu");
         assertEquals(0, ran.exitCode, ran.output);
-        assertTrue(ran.output.contains("RIPPLE exited") || ran.output.contains("update"), ran.output);
+        assertTrue(ran.output.contains("RIPPLE exited"), ran.output);
     }
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateTimesOutIfProcessNeverExits() throws Exception {
-        RepoPair pair = createInstall("apply-timeout");
+    void applyScriptTimesOutIfProcessNeverExits() throws Exception {
+        Path install = createScriptInstall("apply-timeout");
         Process sleeper = new ProcessBuilder("sleep", "30").start();
         try {
-            CommandResult ran = runApply(pair, Long.toString(sleeper.pid()), "cpu",
+            CommandResult ran = runApply(install, Long.toString(sleeper.pid()), "cpu",
                 "RIPPLE_UPDATE_WAIT_SECONDS=1");
             assertNotEquals(0, ran.exitCode, ran.output);
             assertTrue(ran.output.toLowerCase().contains("timed out"), ran.output);
@@ -225,11 +224,21 @@ class SoftwareUpdaterGitTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyUpdateTreatsUnknownModeAsCpu() throws Exception {
-        RepoPair pair = createInstall("apply-mode");
-        CommandResult ran = runApply(pair, "", "not-a-mode");
+    void applyScriptTreatsUnknownModeAsCpu() throws Exception {
+        Path install = createScriptInstall("apply-mode");
+        CommandResult ran = runApply(install, "", "not-a-mode");
         assertEquals(0, ran.exitCode, ran.output);
         assertTrue(ran.output.contains("Mode: cpu"), ran.output);
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void applyScriptKeepsGpuModeAndNeedsNoGit() throws Exception {
+        // A ZIP install: no .git folder. The script must not require git.
+        Path install = createScriptInstall("apply-zip");
+        CommandResult ran = runApply(install, "", "gpu");
+        assertEquals(0, ran.exitCode, ran.output);
+        assertTrue(ran.output.contains("Mode: gpu"), ran.output);
     }
 
     private RepoPair createPair(String name) throws Exception {
@@ -240,7 +249,8 @@ class SoftwareUpdaterGitTest {
         Path seed = temp.resolve(name + "-seed");
         git(temp, "init", "--initial-branch=main", seed.toString());
         Files.writeString(seed.resolve("README.md"), "seed\n");
-        git(seed, "add", "README.md");
+        Files.writeString(seed.resolve("config.properties"), "a=1\nb=2\nold=x\n");
+        git(seed, "add", "README.md", "config.properties");
         git(seed, "-c", "user.email=test@ripple.local", "-c", "user.name=Test",
             "commit", "-m", "Initial commit");
         git(seed, "remote", "add", "origin", remote.toString());
@@ -250,13 +260,13 @@ class SoftwareUpdaterGitTest {
         return new RepoPair(remote, clone);
     }
 
-    private RepoPair createInstall(String name) throws Exception {
-        RepoPair pair = createPair(name);
-        Path scripts = pair.clone.resolve("scripts");
+    private Path createScriptInstall(String name) throws Exception {
+        Path install = temp.resolve(name);
+        Path scripts = install.resolve("scripts");
         Files.createDirectories(scripts);
-        Path source = locateApplyScript();
-        Files.copy(source, scripts.resolve("apply_update.sh"), StandardCopyOption.REPLACE_EXISTING);
-        return pair;
+        Files.copy(locateApplyScript(), scripts.resolve("apply_update.sh"),
+            StandardCopyOption.REPLACE_EXISTING);
+        return install;
     }
 
     private Path locateApplyScript() {
@@ -285,15 +295,13 @@ class SoftwareUpdaterGitTest {
         git(work, "push", "origin", "HEAD:main");
     }
 
-    private CommandResult runApply(RepoPair pair, String pid, String mode, String... extraEnv)
+    private CommandResult runApply(Path install, String pid, String mode, String... extraEnv)
             throws Exception {
         List<String> command = List.of(
-            "bash", pair.clone.resolve("scripts/apply_update.sh").toString(), pid, mode);
+            "bash", install.resolve("scripts/apply_update.sh").toString(), pid, mode);
         ProcessBuilder pb = new ProcessBuilder(command);
-        pb.directory(pair.clone.toFile());
+        pb.directory(install.toFile());
         pb.redirectErrorStream(true);
-        pb.environment().put("RIPPLE_UPDATE_REMOTE", pair.remote.toString());
-        pb.environment().put("RIPPLE_UPDATE_BRANCH", "main");
         pb.environment().put("RIPPLE_UPDATE_SKIP_QUICKSTART", "1");
         pb.environment().put("RIPPLE_UPDATE_SKIP_RELAUNCH", "1");
         pb.environment().put("RIPPLE_UPDATE_WAIT_SECONDS", "8");
@@ -321,14 +329,6 @@ class SoftwareUpdaterGitTest {
                 + " failed (" + result.exitCode + "): " + result.output);
         }
         return result;
-    }
-
-    private static CommandResult runCommand(Path workDir, int timeoutSec, String... command)
-            throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(command);
-        pb.directory(workDir.toFile());
-        pb.redirectErrorStream(true);
-        return waitFor(pb, timeoutSec);
     }
 
     private static CommandResult waitFor(ProcessBuilder pb, int timeoutSec) throws Exception {

@@ -1,0 +1,46 @@
+LONG VIDEOS (CLIPS)
+
+Optical flow for a whole video can need more memory than your computer
+has: one motion vector per pixel for every pair of frames. For long or
+large videos, RIPPLE splits the video into clips and keeps only one
+clip's optical flow in memory at a time.
+
+WHEN RIPPLE SPLITS A VIDEO
+
+Right after the compression question, RIPPLE estimates how much memory
+the optical flow needs and compares it with free RAM. If it does not
+fit, RIPPLE suggests a number of clips. Type a number (for example 2 or
+4) or drag the slider; small counts are easy to land on.
+
+You can split at any time with Tools > Split video into clips.
+
+WORKING WITH CLIPS
+
+- Preview a clip to watch that part of the video. Preview is cheap and
+  does not load optical flow; it shows only first and last-frame dots.
+- Switch to this clip to work on it. RIPPLE saves the previous clip,
+  loads this clip's optical flow, and lets you edit tracks.
+- Entire video shows the whole movie with all clips' tracks joined
+  (read-only).
+- Neighboring clips share one frame, so tracks line up across clips.
+
+Tools > Fill remaining clips walks through the remaining clips one by
+one and continues your tracks into them, keeping only one clip's
+optical flow in memory.
+
+NAVIGATION IN CLIPS
+
+While you preview or work on a clip, the slider, playback, and Go To
+stay inside it. If you type a frame outside the clip in Go To, RIPPLE
+offers to preview the clip that contains it.
+
+FILES
+
+Clip files sit next to the video:
+  {video}_ripple_batches.json        the clip plan
+  {video}_batch01_annotations.json   tracks of clip 1
+  {video}_batch02_annotations.json   tracks of clip 2
+
+Opening a video that already has a clip plan offers Resume, Re-split,
+or Ignore. Re-splitting maps existing points into the new clips; you
+then Switch into each clip to continue the tracks.

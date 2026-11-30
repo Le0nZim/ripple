@@ -1,25 +1,96 @@
-TRACKS
+TRACKS & CORRECTIONS
 
-Create a track with + New Track, then click a frame to seed it. In
-single-seed mode RIPPLE propagates through the loaded optical flow.
-Click again to add corrections; the current correction method
-(full blend, corridor DP, or blob-assisted) re-optimizes the path.
+CREATE A TRACK
+
+Click + New Track, then click the object. What happens next depends on
+Seed Mode (Settings > Track Refinement):
+
+- single-seed (default): one click creates the whole track right away.
+- multi-seed: each click adds an anchor. Click Run Track Optimization
+  when you have placed them all.
+
+Shift+click switches the active track. Ctrl+click adds a track to the
+selection (for batch actions such as Optimize or Mark complete).
+
+CORRECT A TRACK
+
+Go to a frame where the track is off the object and click the object.
+That frame becomes an anchor and the track is recomputed through all
+anchors. [ and ] jump between the anchors of the selected track.
+Delete removes the selected track's point on the current frame.
+
+Local correction only (Track Refinement) limits a correction to the
+frames around it (Local Window), so the rest of the track stays as it
+is. Use it when the track is good except in one place.
+
+CORRECTION STYLES
+
+Correction Style (Track Refinement) sets how RIPPLE fills the frames
+between your clicks:
+
+Full-Blend  Follows the optical flow forward from one click and back
+  from the next, and blends the two. Fastest; the default.
+Corridor-DP  Searches for the best path inside a corridor around the
+  flow. Can help when the track drifts slowly.
+Blob-Assisted  Like Full-Blend, but snaps to detected bright spots
+  near the predicted position. For particle-like objects.
+AnchorTrack  Also compares every frame with what the object looks
+  like at your clicks, and picks the best path over the whole
+  segment. Best for fast, small, or blinking objects; slower.
+
+Short Gap Interp joins anchors that are only a few frames apart with a
+straight line instead of the optical flow (0 turns it off).
+
+ANCHORTRACK
+
+AnchorTrack is also used for the first click of a track. Its settings
+appear when you select it:
+
+Object Radius  Rough radius of the object in pixels. Sets the size of
+  the appearance template.
+Search window only  When the optical flow misses the object,
+  AnchorTrack looks for it among detected blobs. On: it looks only
+  near where the object should be. Results are the same on videos up
+  to 512 x 512 and much faster on larger videos.
+
+After each update, the status line names the frame AnchorTrack is
+least sure about, and an amber triangle marks it on the timeline.
+Press G to go there. If the track is off, click the object; otherwise
+move on. Checking that frame first usually fixes the most with the
+fewest clicks.
+
+The first AnchorTrack request on a clip loads the clip's frames into
+memory (a few seconds, and about as much RAM as the optical flow).
+Later clicks reuse them.
+
+FINISH A TRACK
+
+Mark a track complete with its check mark. RIPPLE then offers to trim
+the start and end and to mark occlusions:
+
+- Out of Plane: the object left the focal plane (no position is
+  guessed).
+- Object Occlusion: the object is hidden behind another one.
+- Low-Quality Tracking: frames you do not trust, excluded from analysis.
+
+The smoothing button on a track smooths its trajectory. Right-click it
+to compare the original and smoothed track side by side (Esc exits).
 
 CLIP MODE
 
-Creating and editing tracks is only allowed after Switch (work mode).
-Preview shows first and last-frame dots only. Entire video is read-only.
+In a split video, you can create and edit tracks only after Switch
+(work mode). Preview shows first and last-frame dots only; Entire video
+is read-only.
 
 When you Switch into a clip:
-- A track that only exists at the shared overlap is seed-propagated.
-- A track that already has interior points keeps those corrections.
-  If the neighbor overlap moved, that frame becomes an extra anchor
-  and the selected correction method re-optimizes.
-- Unchanged overlap is left alone so bouncing 1→2→1 does not wipe
-  interior fixes.
+- A track that only exists at the shared overlap frame is propagated
+  from there.
+- A track that already has points inside the clip keeps them. If the
+  overlap point moved, that frame becomes an extra anchor and the
+  track is recomputed.
+- An unchanged overlap is left alone, so switching back and forth
+  does not undo your corrections.
 
 Track IDs and colors are global. Deleting a track can remove it from
-this clip only or from every clip JSON.
-
-Smoothing, trim, and occlusion use global frame numbers but only edit
-frames present in the working clip. Smoothing is per-clip.
+this clip only or from every clip. Smoothing, trim, and occlusions
+only edit frames in the working clip.
