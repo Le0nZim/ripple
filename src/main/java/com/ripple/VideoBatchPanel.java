@@ -131,7 +131,11 @@ public final class VideoBatchPanel {
             int clamped = VideoBatchPlan.clampClipCount(count, totalFrames);
             chosen[0] = clamped;
             refreshRangeTable(model, totalFrames, clamped);
-            overBudget.setVisible(clamped == 1 && suggested > 1);
+            String warning = VideoBatchPlan.clipCountWarning(clamped, suggested);
+            if (warning != null) {
+                overBudget.setText(warning);
+            }
+            overBudget.setVisible(warning != null);
         };
         clipSpinner.addChangeListener(e -> {
             if (syncing[0]) {

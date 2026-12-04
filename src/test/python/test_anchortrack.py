@@ -153,7 +153,7 @@ class AnchorTrackServerTest(unittest.TestCase):
 
     def compute_flow(self, path, downsample, **extra):
         flow = self.exchange({"command": "compute_dis_flow", "video_path": path, "save_to_disk": False,
-                              "downsample_factor": downsample, "incremental_allocation": False, **extra})
+                              "downsample_factor": downsample, **extra})
         self.assertEqual("ok", flow["status"], flow)
 
     def optimize(self, path, video, method, every, **extra):

@@ -28,11 +28,11 @@ memory; tracks are still placed at full resolution.
 
 MEMORY
 
-The flow needs about H x W x 8 bytes per frame (less with Downsample).
-A 1024 x 1024 video with 1,000 frames needs about 8 GB without
-downsampling. Low-memory mode (Tracking Method) avoids out-of-memory
-errors on computers with less than 32 GB of RAM. For long videos,
-RIPPLE splits the video into clips (see Long Videos).
+The flow needs about H x W x 4 bytes per frame (a quarter of that with
+Downsample 2). A 1024 x 1024 video with 1,000 frames needs about 4 GB
+without downsampling. For long videos, RIPPLE splits the video into
+clips (see Long Videos). If a clip still does not fit in free RAM,
+RIPPLE says how much it needs instead of computing.
 
 FLOW FILES
 

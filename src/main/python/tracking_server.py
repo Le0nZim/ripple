@@ -120,11 +120,6 @@ logging.getLogger("torch._inductor").setLevel(logging.ERROR)
 logging.getLogger("torch.fx").setLevel(logging.ERROR)
 
 try:
-    import zarr  # For memory-mapped TIFF access (optional)
-    HAS_ZARR = True
-except ImportError:
-    HAS_ZARR = False
-try:
     import psutil  # For memory checking (optional)
     HAS_PSUTIL = True
 except ImportError:
@@ -146,123 +141,6 @@ except ImportError:
 LOW_MEMORY_THRESHOLD_MB = 4000  # 4 GB
 # If flow array exceeds this size, store as float16
 FLOAT16_THRESHOLD_MB = 500  # 500 MB
-# Systems with less than this total RAM will use incremental allocation by default
-INCREMENTAL_ALLOC_THRESHOLD_GB = 32  # 32 GB
-
-def get_total_system_memory_gb():
-    """Get total system memory in GB.
-    
-    Cross-platform implementation:
-    - Uses psutil if available (works on Windows, macOS, Linux)
-    - Falls back to /proc/meminfo on Linux
-    - Falls back to sysctl on macOS
-    - Falls back to wmic on Windows
-    - Returns 32GB as conservative default if all methods fail
-    """
-    # Method 1: psutil (cross-platform, preferred)
-    if HAS_PSUTIL:
-        try:
-            return psutil.virtual_memory().total / (1024 ** 3)
-        except Exception:
-            pass
-    
-    # Method 2: /proc/meminfo (Linux)
-    try:
-        with open('/proc/meminfo', 'r') as f:
-            for line in f:
-                if line.startswith('MemTotal:'):
-                    return int(line.split()[1]) / (1024 * 1024)  # KB to GB
-    except Exception:
-        pass
-    
-    # Method 3: sysctl (macOS)
-    try:
-        import subprocess
-        result = subprocess.run(['sysctl', '-n', 'hw.memsize'], 
-                                capture_output=True, text=True, timeout=5)
-        if result.returncode == 0:
-            return int(result.stdout.strip()) / (1024 ** 3)
-    except Exception:
-        pass
-    
-    # Method 4: wmic (Windows)
-    try:
-        import subprocess
-        result = subprocess.run(['wmic', 'ComputerSystem', 'get', 'TotalPhysicalMemory'],
-                                capture_output=True, text=True, timeout=5, shell=True)
-        if result.returncode == 0:
-            lines = result.stdout.strip().split('\n')
-            for line in lines:
-                line = line.strip()
-                if line.isdigit():
-                    return int(line) / (1024 ** 3)
-    except Exception:
-        pass
-    
-    # Default: assume 32GB (conservative - won't trigger incremental mode)
-    print("  WARNING: Could not detect system memory, assuming 32GB")
-    return 32
-
-def parse_incremental_allocation_param(value):
-    """Parse the incremental_allocation parameter from various input formats.
-    
-    Handles:
-    - None -> None (auto-detect)
-    - "auto" -> None (auto-detect)
-    - True/False -> bool
-    - "true"/"false" (case-insensitive) -> bool
-    - "1"/"0" -> bool
-    - 1/0 -> bool
-    
-    Returns:
-        None for auto-detect, or bool for explicit setting
-    """
-    if value is None:
-        return None
-    
-    # Handle string values
-    if isinstance(value, str):
-        value_lower = value.lower().strip()
-        if value_lower in ('auto', 'none', ''):
-            return None
-        if value_lower in ('true', 'yes', '1', 'on', 'enabled'):
-            return True
-        if value_lower in ('false', 'no', '0', 'off', 'disabled'):
-            return False
-        # Unknown string - treat as auto
-        print(f"  WARNING: Unknown incremental_allocation value '{value}', using auto-detect")
-        return None
-    
-    # Handle boolean
-    if isinstance(value, bool):
-        return value
-    
-    # Handle numeric
-    if isinstance(value, (int, float)):
-        return bool(value)
-    
-    # Unknown type - auto-detect
-    return None
-
-def should_use_incremental_allocation(force_incremental=None):
-    """Determine if incremental allocation should be used.
-    
-    Args:
-        force_incremental: If not None, use this value. Otherwise auto-detect.
-                          Can be bool, string ("true"/"false"/"auto"), or None.
-        
-    Returns:
-        bool: True if incremental allocation should be used
-    """
-    # Parse the parameter to handle various input formats
-    parsed = parse_incremental_allocation_param(force_incremental)
-    
-    if parsed is not None:
-        return parsed
-    
-    # Auto-detect: use incremental for systems with < 32GB RAM
-    total_ram = get_total_system_memory_gb()
-    return total_ram < INCREMENTAL_ALLOC_THRESHOLD_GB
 
 # RAFT model minimum resolution requirement
 # RAFT downsamples input by 8x, and the correlation pyramid requires feature maps of at least 16x16
@@ -293,19 +171,20 @@ class MemoryEfficientFlowArray:
     The precision loss is negligible for optical flow (typically < 0.001 pixels).
     """
     
-    def __init__(self, flows, use_float16=True):
+    def __init__(self, flows, use_float16=True, copy=True):
         """
         Args:
             flows: numpy array of optical flow (T, H, W, 2)
             use_float16: Whether to convert to float16 for storage
+            copy: If False, adopt ``flows`` when it already has the storage dtype.
+                  Large flows must not be copied: a 12,000-frame clip is tens of GB.
         """
-        if use_float16:
-            # Store as float16 for 50% memory reduction
-            self._data = np.array(flows, dtype=np.float16, copy=True)
-            self._is_float16 = True
+        dtype = np.float16 if use_float16 else np.float32
+        if copy:
+            self._data = np.array(flows, dtype=dtype, copy=True)
         else:
-            self._data = np.array(flows, dtype=np.float32, copy=True)
-            self._is_float16 = False
+            self._data = np.ascontiguousarray(flows, dtype=dtype)
+        self._is_float16 = bool(use_float16)
         
         self._shape = self._data.shape
         self._dtype = np.float32  # Report as float32 for compatibility
@@ -378,8 +257,9 @@ def load_flows_memory_efficient(flows_array):
                    available_mb < LOW_MEMORY_THRESHOLD_MB)
     
     if use_float16:
-        # Wrap in memory-efficient container (converts to float16 if not already)
-        wrapper = MemoryEfficientFlowArray(flows_array, use_float16=True)
+        # Wrap in memory-efficient container (converts to float16 if not already).
+        # Arrays read from .npz files are private copies, so adopt them as-is.
+        wrapper = MemoryEfficientFlowArray(flows_array, use_float16=True, copy=False)
         saved_mb = flow_size_mb - (wrapper.nbytes / (1024 * 1024))
         print(f"  💾 Memory-efficient loading: {wrapper.nbytes/(1024*1024):.0f} MB "
               f"(saved {saved_mb:.0f} MB, avail RAM: {available_mb:.0f} MB)")
@@ -415,7 +295,7 @@ def wrap_flows_memory_efficient(flows_array, label="computed"):
                    available_mb < LOW_MEMORY_THRESHOLD_MB)
     
     if use_float16:
-        wrapper = MemoryEfficientFlowArray(flows_array, use_float16=True)
+        wrapper = MemoryEfficientFlowArray(flows_array, use_float16=True, copy=False)
         saved_mb = flow_size_mb - (wrapper.nbytes / (1024 * 1024))
         print(f"  💾 {label} flow compressed to float16: {wrapper.nbytes/(1024*1024):.0f} MB "
               f"(saved {saved_mb:.0f} MB)")
@@ -428,6 +308,93 @@ def wrap_flows_memory_efficient(flows_array, label="computed"):
         return wrapper
     else:
         return flows_array
+
+
+# Share of free RAM (plus free swap) a single flow array may take. The rest
+# covers frame buffers, the tracking models and the operating system.
+FLOW_RAM_HEADROOM = 0.85
+
+
+class FlowMemoryError(Exception):
+    """A clip's optical flow does not fit in the RAM this computer has free."""
+
+
+def _free_memory_bytes():
+    """Free RAM plus free swap in bytes, or None if unknown."""
+    if not HAS_PSUTIL:
+        return None
+    try:
+        return int(psutil.virtual_memory().available + psutil.swap_memory().free)
+    except Exception:
+        return None
+
+
+def allocate_flow_array(num_pairs, flow_h, flow_w, frame_start=None, frame_end=None):
+    """Allocate a (pairs, H, W, 2) flow array in its final storage dtype.
+
+    Writing each pair straight into the final float16 array keeps peak RAM at
+    the stored size. The old path kept a float32 copy (2x) and stacked a list of
+    float32 frames (another 2x), so the server needed about 4x the memory the
+    clip planner budgets and the OS killed it on long clips.
+
+    Raises FlowMemoryError with a message for the user when the array cannot fit.
+    """
+    num_pairs = max(0, int(num_pairs))
+    values = num_pairs * int(flow_h) * int(flow_w) * 2
+    float32_mb = values * 4 / (1024 * 1024)
+    use_float16 = (float32_mb > FLOAT16_THRESHOLD_MB or
+                   get_available_memory_mb() < LOW_MEMORY_THRESHOLD_MB)
+    dtype = np.float16 if use_float16 else np.float32
+    needed = values * np.dtype(dtype).itemsize
+    free = _free_memory_bytes()
+
+    def _too_big_message():
+        if video_batch.has_frame_range(frame_start, frame_end):
+            what = f"Optical flow for frames {int(frame_start) + 1}-{int(frame_end) + 1}"
+        else:
+            what = f"Optical flow for {num_pairs + 1} frames"
+        free_text = "" if free is None else f", but only about {free / 1024 ** 3:.1f} GB is free"
+        return (
+            f"{what} needs about {needed / 1024 ** 3:.1f} GB of RAM{free_text}. "
+            "Use Tools > Split video into clips to make more, shorter clips, "
+            "or raise Downsample in Advanced Settings, then try again."
+        )
+
+    if free is not None and needed > free * FLOW_RAM_HEADROOM:
+        raise FlowMemoryError(_too_big_message())
+    try:
+        # np.empty commits pages only as they are written, so RAM grows with progress.
+        flows = np.empty((num_pairs, int(flow_h), int(flow_w), 2), dtype=dtype)
+    except MemoryError:
+        raise FlowMemoryError(_too_big_message()) from None
+    free_text = "unknown" if free is None else f"{free / 1024 ** 3:.1f} GB"
+    print(f"  Flow storage: {num_pairs} x {flow_h} x {flow_w} x 2 {np.dtype(dtype).name} "
+          f"({needed / 1024 ** 3:.2f} GB; free RAM + swap: {free_text})")
+    return flows
+
+
+def finish_flow_array(flows, label="computed"):
+    """Wrap a filled flow array for the cache without copying it."""
+    if flows.dtype == np.float16:
+        wrapper = MemoryEfficientFlowArray(flows, use_float16=True, copy=False)
+        print(f"  💾 {label} flow stored as float16: {wrapper.nbytes / (1024 * 1024):.0f} MB")
+        return wrapper
+    return flows
+
+
+def _gray_frame_getter(read_frame, src_h, src_w, dst_h, dst_w):
+    """Return get(t): frame t as min-max normalized grayscale uint8 at dst size."""
+    resize = (src_h, src_w) != (dst_h, dst_w)
+
+    def get_frame_gray(t):
+        frame = np.asarray(read_frame(t)).astype(np.float32)
+        if frame.ndim == 3:
+            frame = np.mean(frame, axis=-1).astype(np.float32)
+        if resize:
+            frame = cv2.resize(frame, (dst_w, dst_h))
+        return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+
+    return get_frame_gray
 
 
 # =============================================================================
@@ -4724,6 +4691,63 @@ class TrackingServer:
 
         return flows_np
     
+    def _open_dis_frames(self, video_path, frame_start, frame_end, target_width, target_height):
+        """Open a TIFF or AVI for DIS flow without loading more than needed.
+
+        Returns (get_frame_gray, close, orig_shape, resized_shape, clip_start).
+        get_frame_gray(t) takes a video frame number and returns that frame as
+        min-max normalized grayscale uint8 at the target size. resized_shape[0]
+        is the number of frames in the requested clip.
+        """
+        path = str(video_path)
+        is_avi = path.lower().endswith('.avi')
+        avi_clip = is_avi and video_batch.has_frame_range(frame_start, frame_end)
+        clip_start = 0 if frame_start is None else max(0, int(frame_start))
+        close = lambda: None
+        if is_avi:
+            if avi_clip:
+                print(f"Loading AVI slice {frame_start}-{frame_end} with OpenCV: {path}")
+                video, full_t = video_batch.load_avi_range(path, frame_start, frame_end)
+            else:
+                print(f"Loading AVI with mediapy: {path}")
+                video = media.read_video(path)
+                full_t = video.shape[0]
+            H, W = video.shape[1], video.shape[2]
+        else:
+            # Frame-at-a-time reads, straight from the file for ImageJ stacks
+            # (including >4 GB files with a single IFD).
+            reader = video_batch.TiffFrameReader(path)
+            full_t, H, W = reader.num_frames, reader.height, reader.width
+            print(f"Loading TIFF: {full_t} frames, {H}x{W} (frame access: {reader.mode}): {path}")
+            close = reader.close
+
+        if avi_clip:
+            frames = video.shape[0]  # the loaded array is the clip
+        elif frame_end is not None:
+            frames = max(2, min(int(frame_end), full_t - 1) - clip_start + 1)
+        else:
+            frames = full_t
+        if target_width and target_height and target_width > 0 and target_height > 0:
+            target_H, target_W = target_height, target_width
+        else:
+            target_H, target_W = H, W
+
+        if is_avi:
+            offset = clip_start if avi_clip else 0
+            resize = (H, W) != (target_H, target_W)
+
+            def get_frame_gray(t):
+                # Same arithmetic as before (float64 channel mean) so AVI flows do not change.
+                frame = video[t - offset]
+                if frame.ndim == 3:
+                    frame = np.mean(frame, axis=-1)
+                if resize:
+                    frame = cv2.resize(frame.astype(np.float32), (target_W, target_H))
+                return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        else:
+            get_frame_gray = _gray_frame_getter(reader.read, H, W, target_H, target_W)
+        return get_frame_gray, close, (full_t, H, W), (frames, target_H, target_W), clip_start
+
     def _compute_dis_flow(self, request):
         """Compute optical flow using OpenCV DISOpticalFlow.
         
@@ -4744,9 +4768,6 @@ class TrackingServer:
             downsample_factor: Downsampling for DIS computation (default: 2)
                               Flow will be stored at this reduced resolution.
             save_to_disk: Whether to save computed flow to disk (default: True)
-            incremental_allocation: Use incremental allocation (like jellyfish_tracker) for 
-                                   low-memory systems. If not specified, auto-detected based
-                                   on system RAM (enabled for systems with < 32GB RAM).
         """
         # Check for cancellation before starting
         self._check_cancelled("DIS flow computation")
@@ -4782,11 +4803,6 @@ class TrackingServer:
             except ValueError:
                 print(f"  WARNING: Invalid downsample_factor '{downsample_factor}', using 2")
                 downsample_factor = 2
-        
-        # Incremental allocation mode: allocate flow arrays one at a time (like jellyfish_tracker)
-        # This allows the OS to swap older arrays to disk, preventing OOM on low-memory systems
-        incremental_req = request.get("incremental_allocation", None)
-        use_incremental = should_use_incremental_allocation(incremental_req)
 
         # Allow caller to pass output_path as a directory ("--output-dir")
         output_path = self._normalize_flow_output_path(request, output_path)
@@ -4920,313 +4936,60 @@ class TrackingServer:
             print(f"Using target resolution: {target_width}x{target_height}")
         start_time = _pc()
         
-        video_path_str = str(video_path)
-        is_avi = video_path_str.lower().endswith('.avi')
-        
-        # Determine if resizing is requested
-        should_resize = (target_width is not None and target_width > 0 and 
-                         target_height is not None and target_height > 0)
-        
-        # Variable for zarr store cleanup
-        tiff_store = None
-        
-        # Use memory-efficient frame-by-frame loading for large TIFF files
-        # This avoids loading the entire video into memory at once
-        if is_avi:
-            if video_batch.has_frame_range(frame_start, frame_end):
-                print(f"Loading AVI slice {frame_start}-{frame_end} with OpenCV: {video_path_str}")
-                video, full_t = video_batch.load_avi_range(video_path_str, frame_start, frame_end)
-                H, W = video.shape[1], video.shape[2]
-                orig_shape = (full_t, H, W)
-                T = video.shape[0]
-            else:
-                # For AVI, use mediapy which handles large files better
-                print(f"Loading AVI with mediapy: {video_path_str}")
-                video = media.read_video(video_path_str)
-                orig_shape = video.shape[:3]
-                T, H, W = orig_shape[0], orig_shape[1], orig_shape[2]
-            
-            if should_resize:
-                target_H, target_W = target_height, target_width
-            else:
-                target_H, target_W = H, W
-            
-            resized_shape = (T, target_H, target_W)
-            
-            def get_frame_gray(t):
-                """Get frame t as grayscale uint8."""
-                frame = video[t]
-                if frame.ndim == 3:
-                    frame = np.mean(frame, axis=-1)
-                if should_resize and (H != target_H or W != target_W):
-                    frame = cv2.resize(frame.astype(np.float32), (target_W, target_H))
-                return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-        else:
-            # For TIFF, detect format and use appropriate loading strategy
-            print(f"Loading TIFF with memory-efficient access: {video_path_str}")
-            with tifffile.TiffFile(video_path_str) as tif:
-                # Check pages count
-                num_pages = len(tif.pages)
-                print(f"TIFF has {num_pages} pages")
-                
-                # Check series shape (handles ImageJ hyperstack format)
-                series_frames = 1
-                if tif.series and len(tif.series) > 0:
-                    series = tif.series[0]
-                    shape = series.shape
-                    print(f"TIFF series shape: {shape}")
-                    if len(shape) >= 3:
-                        series_frames = shape[0]
-                        H = shape[1]
-                        W = shape[2]
-                    else:
-                        H, W = shape[0], shape[1]
-                else:
-                    first_page = tif.pages[0].asarray()
-                    H, W = first_page.shape[:2]
-                
-                # Determine frame count and access method
-                # ImageJ TIFFs: series_frames > num_pages (e.g., 191 frames in 1 page)
-                # Regular TIFFs: num_pages == series_frames (each page is a frame)
-                if series_frames > num_pages:
-                    # ImageJ-style: single page with multiple images
-                    T = series_frames
-                    use_pages = False
-                    print(f"ImageJ-style TIFF: {T} frames in {num_pages} page(s)")
-                else:
-                    # Regular multi-page TIFF
-                    T = num_pages
-                    use_pages = True
-                    print(f"Multi-page TIFF: {T} pages")
-                
-                orig_shape = (T, H, W)
-                print(f"TIFF detected: {T} frames, {H}x{W}")
-                
-                # Verify we have multiple frames
-                if T <= 1:
-                    print(f"WARNING: TIFF appears to have only {T} frame(s)")
-            
-            if should_resize:
-                target_H, target_W = target_height, target_width
-            else:
-                target_H, target_W = H, W
-            
-            resized_shape = (T, target_H, target_W)
-            
-            # Store original H, W for the closure
-            orig_H, orig_W = H, W
-            
-            # For ImageJ-style TIFFs, we need different loading strategy
-            if not use_pages:
-                # ImageJ TIFF: frames stored in single page, need to load via zarr or full load
-                loaded_via_zarr = False
-                
-                if HAS_ZARR:
-                    print(f"Trying zarr for memory-mapped access...")
-                    try:
-                        tiff_store = tifffile.imread(video_path_str, aszarr=True)
-                        tiff_zarr = zarr.open(tiff_store, mode='r')
-                        print(f"Zarr array shape: {tiff_zarr.shape}")
-                        loaded_via_zarr = True
-                        
-                        def get_frame_gray(t):
-                            """Get frame t as grayscale uint8 from zarr store."""
-                            frame = np.array(tiff_zarr[t]).astype(np.float32)
-                            if frame.ndim == 3:
-                                frame = np.mean(frame, axis=-1).astype(np.float32)
-                            if should_resize and (orig_H != target_H or orig_W != target_W):
-                                frame = cv2.resize(frame, (target_W, target_H))
-                            return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-                    except Exception as e:
-                        print(f"Zarr failed: {e}")
-                        loaded_via_zarr = False
-                
-                if not loaded_via_zarr:
-                    # Fallback: load entire video into memory
-                    # WARNING: This can use a lot of memory for large videos!
-                    video_mem_estimate = T * orig_H * orig_W * 4 / 1e9  # float32
-                    print(f"WARNING: Loading full ImageJ TIFF into memory (~{video_mem_estimate:.1f} GB)...")
-                    print(f"  Consider using target_width/target_height to reduce resolution")
-                    video_data = tifffile.imread(video_path_str)
-                    print(f"Loaded video data shape: {video_data.shape}")
-                    
-                    def get_frame_gray(t):
-                        """Get frame t as grayscale uint8 from memory."""
-                        frame = video_data[t].astype(np.float32)
-                        if frame.ndim == 3:
-                            frame = np.mean(frame, axis=-1).astype(np.float32)
-                        if should_resize and (orig_H != target_H or orig_W != target_W):
-                            frame = cv2.resize(frame, (target_W, target_H))
-                        return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-            else:
-                def get_frame_gray(t):
-                    """Get frame t as grayscale uint8 from pages."""
-                    with tifffile.TiffFile(video_path_str) as tif:
-                        frame = tif.pages[t].asarray().astype(np.float32)
-                    if frame.ndim == 3:
-                        frame = np.mean(frame, axis=-1).astype(np.float32)
-                    if should_resize and (orig_H != target_H or orig_W != target_W):
-                        frame = cv2.resize(frame, (target_W, target_H))
-                    return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-        
+        is_avi = str(video_path).lower().endswith('.avi')
+        get_frame_gray, close_frames, orig_shape, resized_shape, clip_start = self._open_dis_frames(
+            video_path, frame_start, frame_end, target_width, target_height)
+        T, H, W = resized_shape
+
         # Create DIS optical flow object with MEDIUM preset
         dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-        
-        # Compute optical flow for each frame pair
-        # H, W are the frame dimensions (after any target resize from Java UI)
-        H, W = target_H, target_W
-        
-        # Apply clip range before allocating flow arrays
-        clip_start = 0 if frame_start is None else max(0, int(frame_start))
-        if frame_end is not None and not (is_avi and video_batch.has_frame_range(frame_start, frame_end)):
-            full_t = orig_shape[0] if orig_shape else T
-            clip_end = min(int(frame_end), full_t - 1)
-            T = max(2, clip_end - clip_start + 1)
-            resized_shape = (T, target_H, target_W)
 
-        # CRITICAL MEMORY OPTIMIZATION: 
-        # Store flow at DOWNSAMPLED resolution (H//DS, W//DS), NOT upscaled to full resolution.
-        # This reduces memory by DS^2 factor (e.g., DS=2 -> 4x less memory).
-        # Flow values are scaled by DS so they represent displacement in the input coordinate space.
+        # Flow is stored at the DOWNSAMPLED resolution (H//DS, W//DS), not upscaled,
+        # which needs DS^2 less memory. Values are scaled by DS so they are
+        # displacements in input coordinates.
         flow_H = H // DS
         flow_W = W // DS
-        
         num_flow_frames = T - 1
-        expected_mem_gb = num_flow_frames * flow_H * flow_W * 2 * 4 / 1e9
-        original_mem_gb = num_flow_frames * H * W * 2 * 4 / 1e9  # What it would be without DS
-        single_flow_mb = flow_H * flow_W * 2 * 4 / 1e6  # Memory for one flow frame
-        
-        # Report system memory info
-        total_ram_gb = get_total_system_memory_gb()
-        
-        print(f"\n{'='*60}")
-        print(f"DIS OPTICAL FLOW - MEMORY ESTIMATION")
-        print(f"  Video: {T} frames at {W}x{H}")
-        print(f"  Downsample factor: {DS}x")
-        print(f"  Flow resolution: {flow_W}x{flow_H} (stored)")
-        print(f"  Memory required: {expected_mem_gb:.2f} GB")
-        if DS > 1:
-            print(f"  Memory saved: {original_mem_gb:.2f} GB -> {expected_mem_gb:.2f} GB ({DS*DS}x reduction)")
-        print(f"  System RAM: {total_ram_gb:.1f} GB")
-        print(f"  Allocation mode: {'INCREMENTAL (swap-friendly)' if use_incremental else 'PRE-ALLOCATED (faster)'}")
-        print(f"{'='*60}\n")
-        
-        # Check if we have enough memory before allocating (only for pre-allocated mode)
-        if HAS_PSUTIL and not use_incremental:
-            available_mem_gb = psutil.virtual_memory().available / 1e9
-            print(f"Available system memory: {available_mem_gb:.2f} GB")
-            
-            if expected_mem_gb > available_mem_gb * 0.8:  # Leave 20% headroom
-                # Instead of failing, suggest enabling incremental mode
-                print(f"  ⚠️  Memory may be tight - consider enabling incremental allocation")
-                print(f"  Switching to incremental allocation mode automatically...")
-                use_incremental = True
-        elif not HAS_PSUTIL:
-            print("  (psutil not available - skipping memory check)")
-        
-        # Choose allocation strategy based on mode
-        if use_incremental:
-            # INCREMENTAL ALLOCATION (like jellyfish_tracker)
-            # Allocate each flow array separately - allows OS to swap older arrays to disk
-            print(f"Using INCREMENTAL allocation: {num_flow_frames} arrays of {single_flow_mb:.1f} MB each")
-            print(f"  This allows the OS to swap older arrays to disk if needed.")
-            print(f"  May run slower but prevents OOM on low-memory systems.")
-            
-            flow_maps = [None] * num_flow_frames  # List of None pointers initially
-            
-        else:
-            # PRE-ALLOCATED (faster, but requires contiguous memory)
-            print(f"Pre-allocating flow array: {num_flow_frames} x {flow_H} x {flow_W} x 2 ({expected_mem_gb:.2f} GB)")
-            
-            try:
-                flows_np = np.zeros((num_flow_frames, flow_H, flow_W, 2), dtype=np.float32)
-            except MemoryError:
-                print(f"  ⚠️  Pre-allocation failed, falling back to incremental mode...")
-                use_incremental = True
-                flow_maps = [None] * num_flow_frames
-        
-        print(f"\n{'*'*60}")
-        print(f"[DIS FLOW] COMPUTING FRESH (no cache used)")
-        print(f"{'*'*60}")
-        print(f"Computing DIS flow for {T-1} frame pairs...")
-        print(f"  Downsample factor: {DS}")
-        print(f"  Input frame size: {W}x{H}")
-        print(f"  Computing at: {W//DS}x{H//DS}")
-        print(f"  Storing at: {flow_W}x{flow_H}")
-        
-        # Pre-load first frame
-        if is_avi and video_batch.has_frame_range(frame_start, frame_end):
-            def get_frame_gray_clip(t):
-                return get_frame_gray(t - clip_start)
-            _get_gray = get_frame_gray_clip
-        else:
-            _get_gray = get_frame_gray
-        prev_frame = _get_gray(clip_start)
-        
-        # Safety: validate first frame is single-channel uint8
-        if prev_frame is None or prev_frame.size == 0:
-            raise ValueError(f"First frame is empty (shape={getattr(prev_frame, 'shape', None)})")
-        if prev_frame.ndim != 2:
-            raise ValueError(f"get_frame_gray returned {prev_frame.ndim}D array (shape={prev_frame.shape}), expected 2D grayscale")
-        if prev_frame.dtype != np.uint8:
-            raise ValueError(f"get_frame_gray returned dtype={prev_frame.dtype}, expected uint8")
-        print(f"  Frame validation OK: shape={prev_frame.shape}, dtype={prev_frame.dtype}")
-        
-        for t in range(T - 1):
-            # Allow responsive cancellation during long per-frame loops
-            self._check_cancelled("DIS flow computation")
-            # Get current and next frame
-            curr_frame = _get_gray(clip_start + t + 1)
-            
-            # Safety: ensure frames are single-channel uint8 for DIS
-            if curr_frame is not None and curr_frame.ndim == 3:
-                curr_frame = cv2.cvtColor(curr_frame, cv2.COLOR_BGR2GRAY)
-            if curr_frame is not None and curr_frame.dtype != np.uint8:
-                curr_frame = cv2.normalize(curr_frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-            
-            # Downsample frames for DIS computation
-            if DS > 1:
-                small1 = cv2.resize(prev_frame, (W // DS, H // DS))
-                small2 = cv2.resize(curr_frame, (W // DS, H // DS))
-            else:
-                small1, small2 = prev_frame, curr_frame
-            
-            # Compute flow at reduced resolution
-            flow_small = dis.calc(small1, small2, None)
-            
-            # Scale flow values by DS so they represent displacement in input coordinates
-            if use_incremental:
-                # INCREMENTAL MODE: allocate new array for each frame
-                flow = np.zeros((flow_H, flow_W, 2), dtype=np.float32)
-                flow[:, :, 0] = flow_small[:, :, 0] * DS
-                flow[:, :, 1] = flow_small[:, :, 1] * DS
-                flow_maps[t] = flow
-            else:
-                # PRE-ALLOCATED MODE: write directly to pre-allocated array
-                flows_np[t, :, :, 0] = flow_small[:, :, 0] * DS
-                flows_np[t, :, :, 1] = flow_small[:, :, 1] * DS
-            
-            prev_frame = curr_frame  # Reuse for next iteration
-            
-            if (t + 1) % 50 == 0 or t == T - 2:
-                print(f"  DIS flow: {t + 1}/{T - 1} frames processed")
-        
-        # Convert incremental flow_maps list to numpy array for compatibility
-        if use_incremental:
-            print(f"  Converting {num_flow_frames} flow maps to array...")
-            flows_np = np.stack(flow_maps, axis=0)
-            # Free the list to reduce memory during compression
-            del flow_maps
-            import gc
-            gc.collect()
-        
-        print(f"  DIS flow array shape: {flows_np.shape}")
-        
-        if flows_np.ndim != 4:
-            raise RuntimeError(f"Invalid flow shape: {flows_np.shape}, expected 4D array (T-1, H, W, 2)")
-        
+
+        print(f"DIS flow: {T} frames at {W}x{H}, downsample {DS}x, stored at {flow_W}x{flow_H}")
+
+        # Each pair is written straight into the final (float16 for large clips)
+        # array, so peak RAM is the stored size.
+        try:
+            flows_np = allocate_flow_array(num_flow_frames, flow_H, flow_W,
+                                           frame_start=frame_start, frame_end=frame_end)
+        except FlowMemoryError as exc:
+            close_frames()
+            print(f"  ✗ {exc}")
+            return {"status": "error", "message": str(exc)}
+
+        try:
+            prev_frame = get_frame_gray(clip_start)
+            for t in range(num_flow_frames):
+                # Allow responsive cancellation during long per-frame loops
+                self._check_cancelled("DIS flow computation")
+                curr_frame = get_frame_gray(clip_start + t + 1)
+
+                if DS > 1:
+                    small1 = cv2.resize(prev_frame, (flow_W, flow_H))
+                    small2 = cv2.resize(curr_frame, (flow_W, flow_H))
+                else:
+                    small1, small2 = prev_frame, curr_frame
+
+                flow_small = dis.calc(small1, small2, None)
+                if DS > 1:
+                    flow_small *= DS
+                flows_np[t] = flow_small
+
+                prev_frame = curr_frame
+
+                if (t + 1) % 50 == 0 or t == num_flow_frames - 1:
+                    print(f"  DIS flow: {t + 1}/{num_flow_frames} frames processed")
+        finally:
+            close_frames()
+
         elapsed = _pc() - start_time
-        print(f"✓ DIS flow computed in {elapsed:.2f}s")
+        print(f"✓ DIS flow computed in {elapsed:.2f}s ({flows_np.shape})")
         
         # Update metadata with actual flow resolution
         # This is CRITICAL for tracking to know how to scale coordinates
@@ -5245,15 +5008,8 @@ class TrackingServer:
             metadata['frame_end'] = int(frame_end)
         self.video_metadata[video_path] = metadata
         
-        # Clean up zarr store if used
-        if tiff_store is not None:
-            try:
-                tiff_store.close()
-            except:
-                pass
-        
-        # Compress to float16 if beneficial (saves ~50% memory for large flows)
-        flows_np = wrap_flows_memory_efficient(flows_np, "DIS")
+        # Already in its storage dtype (float16 for large flows); wrap without copying.
+        flows_np = finish_flow_array(flows_np, "DIS")
         
         # Cache in memory
         self.flow_cache[cache_key] = {
@@ -5296,19 +5052,7 @@ class TrackingServer:
             "input_resolution": f"{W}x{H}",
             "method": "dis",
             "downsample_factor": DS,
-            "memory_gb": f"{expected_mem_gb:.2f}",
-            "elapsed_time": f"{elapsed:.2f}s",
-        }
-        
-        return {
-            "status": "ok",
-            "message": "DIS optical flow computed",
-            "shape": list(flows_np.shape),
-            "flow_resolution": f"{flow_W}x{flow_H}",
-            "input_resolution": f"{W}x{H}",
-            "method": "dis",
-            "downsample_factor": DS,
-            "memory_gb": f"{expected_mem_gb:.2f}",
+            "memory_gb": f"{flows_np.nbytes / 1e9:.2f}",
             "elapsed_time": f"{elapsed:.2f}s",
         }
     
@@ -5331,7 +5075,6 @@ class TrackingServer:
             target_width: Target width for resizing (optional, from Java UI compression)
             target_height: Target height for resizing (optional, from Java UI compression)
             save_to_disk: Whether to save computed flow to disk (default: True)
-            incremental_allocation: Use incremental allocation for low-memory systems.
         """
         self._check_cancelled("DIS Ultrafast flow computation")
         
@@ -5354,10 +5097,7 @@ class TrackingServer:
             force_recompute = force_recompute.lower() in ('true', '1', 'yes')
         else:
             force_recompute = bool(force_recompute)
-        
-        incremental_req = request.get("incremental_allocation", None)
-        use_incremental = should_use_incremental_allocation(incremental_req)
-        
+
         output_path = self._normalize_flow_output_path(request, output_path)
         self._clear_flow_cache_for_new_video(video_path)
         
@@ -5435,180 +5175,37 @@ class TrackingServer:
             print(f"Using target resolution: {target_width}x{target_height}")
         start_time = _pc()
         
-        video_path_str = str(video_path)
-        is_avi = video_path_str.lower().endswith('.avi')
-        
-        should_resize = (target_width is not None and target_width > 0 and 
-                         target_height is not None and target_height > 0)
-        
-        tiff_store = None
-        
-        if is_avi:
-            if video_batch.has_frame_range(frame_start, frame_end):
-                print(f"Loading AVI slice {frame_start}-{frame_end} with OpenCV: {video_path_str}")
-                video, full_t = video_batch.load_avi_range(video_path_str, frame_start, frame_end)
-                H, W = video.shape[1], video.shape[2]
-                orig_shape = (full_t, H, W)
-                T = video.shape[0]
-            else:
-                import mediapy as media
-                print(f"Loading AVI with mediapy: {video_path_str}")
-                video = media.read_video(video_path_str)
-                orig_shape = video.shape[:3]
-                T, H, W = orig_shape[0], orig_shape[1], orig_shape[2]
-            
-            if should_resize:
-                target_H, target_W = target_height, target_width
-            else:
-                target_H, target_W = H, W
-            
-            resized_shape = (T, target_H, target_W)
-            
-            def get_frame_gray(t):
-                frame = video[t]
-                if frame.ndim == 3:
-                    frame = np.mean(frame, axis=-1)
-                if should_resize and (H != target_H or W != target_W):
-                    frame = cv2.resize(frame.astype(np.float32), (target_W, target_H))
-                return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-        else:
-            print(f"Loading TIFF with memory-efficient access: {video_path_str}")
-            with tifffile.TiffFile(video_path_str) as tif:
-                num_pages = len(tif.pages)
-                series_frames = 1
-                if tif.series and len(tif.series) > 0:
-                    series = tif.series[0]
-                    shape = series.shape
-                    if len(shape) >= 3:
-                        series_frames = shape[0]
-                        H = shape[1]
-                        W = shape[2]
-                    else:
-                        H, W = shape[0], shape[1]
-                else:
-                    first_page = tif.pages[0].asarray()
-                    H, W = first_page.shape[:2]
-                
-                if series_frames > num_pages:
-                    T = series_frames
-                    use_pages = False
-                else:
-                    T = num_pages
-                    use_pages = True
-                
-                orig_shape = (T, H, W)
-            
-            if should_resize:
-                target_H, target_W = target_height, target_width
-            else:
-                target_H, target_W = H, W
-            
-            resized_shape = (T, target_H, target_W)
-            
-            if not use_pages:
-                try:
-                    tiff_store = tifffile.imread(video_path_str, aszarr=True)
-                    import zarr
-                    zarr_arr = zarr.open(tiff_store, mode='r')
-                    
-                    def get_frame_gray(t):
-                        frame = zarr_arr[t].astype(np.float32)
-                        if frame.ndim == 3:
-                            frame = np.mean(frame, axis=-1).astype(np.float32)
-                        if should_resize and (H != target_H or W != target_W):
-                            frame = cv2.resize(frame, (target_W, target_H))
-                        return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-                except Exception:
-                    use_pages = True
-            
-            if use_pages:
-                def get_frame_gray(t):
-                    with tifffile.TiffFile(video_path_str) as tif:
-                        frame = tif.pages[t].asarray().astype(np.float32)
-                    if frame.ndim == 3:
-                        frame = np.mean(frame, axis=-1).astype(np.float32)
-                    if should_resize and (H != target_H or W != target_W):
-                        frame = cv2.resize(frame, (target_W, target_H))
-                    return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-        
+        is_avi = str(video_path).lower().endswith('.avi')
+        get_frame_gray, close_frames, orig_shape, resized_shape, clip_start = self._open_dis_frames(
+            video_path, frame_start, frame_end, target_width, target_height)
+        T, flow_H, flow_W = resized_shape  # full resolution, no downsampling
+        num_flow_frames = T - 1
+
         # Create DIS Ultrafast optical flow object
         dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST)
-        
-        # Full resolution — no downsampling
-        flow_H = target_H
-        flow_W = target_W
+        print(f"DIS Ultrafast flow: {T} frames at {flow_W}x{flow_H} (full resolution)")
 
-        clip_start = 0 if frame_start is None else max(0, int(frame_start))
-        if frame_end is not None and not (is_avi and video_batch.has_frame_range(frame_start, frame_end)):
-            full_t = orig_shape[0] if orig_shape else T
-            clip_end = min(int(frame_end), full_t - 1)
-            T = max(2, clip_end - clip_start + 1)
-            resized_shape = (T, target_H, target_W)
-        
-        num_flow_frames = T - 1
-        expected_mem_gb = num_flow_frames * flow_H * flow_W * 2 * 4 / 1e9
-        
-        total_ram_gb = get_total_system_memory_gb()
-        print(f"\n{'='*60}")
-        print(f"DIS ULTRAFAST OPTICAL FLOW - MEMORY ESTIMATION")
-        print(f"  Video: {T} frames at {target_W}x{target_H}")
-        print(f"  Full resolution (no downsampling)")
-        print(f"  Memory required: {expected_mem_gb:.2f} GB")
-        print(f"  System RAM: {total_ram_gb:.1f} GB")
-        print(f"  Allocation mode: {'INCREMENTAL' if use_incremental else 'PRE-ALLOCATED'}")
-        print(f"{'='*60}\n")
-        
-        if HAS_PSUTIL and not use_incremental:
-            available_mem_gb = psutil.virtual_memory().available / 1e9
-            if expected_mem_gb > available_mem_gb * 0.8:
-                print(f"  ⚠️  Memory may be tight - switching to incremental allocation...")
-                use_incremental = True
-        
-        if use_incremental:
-            flow_maps = [None] * num_flow_frames
-        else:
-            try:
-                flows_np = np.zeros((num_flow_frames, flow_H, flow_W, 2), dtype=np.float32)
-            except MemoryError:
-                print("  MemoryError during pre-allocation, switching to incremental mode...")
-                use_incremental = True
-                flow_maps = [None] * num_flow_frames
-        
-        if is_avi and video_batch.has_frame_range(frame_start, frame_end):
-            def _get_gray_fast(t):
-                return get_frame_gray(t - clip_start)
-        else:
-            _get_gray_fast = get_frame_gray
-        prev_frame = _get_gray_fast(clip_start)
-        
-        for t in range(num_flow_frames):
-            self._check_cancelled("DIS Ultrafast flow computation")
-            
-            curr_frame = _get_gray_fast(clip_start + t + 1)
-            flow = dis.calc(prev_frame, curr_frame, None)
-            
-            if use_incremental:
-                flow_maps[t] = flow.copy()
-            else:
-                flows_np[t] = flow
-            
-            prev_frame = curr_frame
-            
-            if (t + 1) % 50 == 0 or t == num_flow_frames - 1:
-                print(f"  DIS Ultrafast: {t + 1}/{num_flow_frames} frames processed")
-        
-        if use_incremental:
-            print(f"  Converting {num_flow_frames} flow maps to array...")
-            flows_np = np.stack(flow_maps, axis=0)
-            del flow_maps
-            import gc
-            gc.collect()
-        
-        print(f"  DIS Ultrafast flow array shape: {flows_np.shape}")
-        
-        if flows_np.ndim != 4:
-            raise RuntimeError(f"Invalid flow shape: {flows_np.shape}, expected 4D array (T-1, H, W, 2)")
-        
+        # Write each pair straight into the final array (see allocate_flow_array).
+        try:
+            flows_np = allocate_flow_array(num_flow_frames, flow_H, flow_W,
+                                           frame_start=frame_start, frame_end=frame_end)
+        except FlowMemoryError as exc:
+            close_frames()
+            print(f"  ✗ {exc}")
+            return {"status": "error", "message": str(exc)}
+
+        try:
+            prev_frame = get_frame_gray(clip_start)
+            for t in range(num_flow_frames):
+                self._check_cancelled("DIS Ultrafast flow computation")
+                curr_frame = get_frame_gray(clip_start + t + 1)
+                flows_np[t] = dis.calc(prev_frame, curr_frame, None)
+                prev_frame = curr_frame
+                if (t + 1) % 50 == 0 or t == num_flow_frames - 1:
+                    print(f"  DIS Ultrafast: {t + 1}/{num_flow_frames} frames processed")
+        finally:
+            close_frames()
+
         elapsed = _pc() - start_time
         print(f"✓ DIS Ultrafast flow computed in {elapsed:.2f}s")
         
@@ -5622,13 +5219,7 @@ class TrackingServer:
         }
         self.video_metadata[video_path] = metadata
         
-        if tiff_store is not None:
-            try:
-                tiff_store.close()
-            except:
-                pass
-        
-        flows_np = wrap_flows_memory_efficient(flows_np, "DIS Ultrafast")
+        flows_np = finish_flow_array(flows_np, "DIS Ultrafast")
         
         self.flow_cache[cache_key] = {
             "flows_np": flows_np,
@@ -5663,9 +5254,9 @@ class TrackingServer:
             "message": "DIS Ultrafast optical flow computed",
             "shape": list(flows_np.shape),
             "flow_resolution": f"{flow_W}x{flow_H}",
-            "input_resolution": f"{target_W}x{target_H}",
+            "input_resolution": f"{flow_W}x{flow_H}",
             "method": "dis_fast",
-            "memory_gb": f"{expected_mem_gb:.2f}",
+            "memory_gb": f"{flows_np.nbytes / 1e9:.2f}",
             "elapsed_time": f"{elapsed:.2f}s",
         }
     
@@ -6830,12 +6421,18 @@ class TrackingServer:
         
         try:
             data = np.load(flow_path, allow_pickle=False, mmap_mode='r')
+            # .npz members are read into a private in-memory array; do not copy it again.
             raw_flows = data['flows']
             if video_batch.has_frame_range(frame_start, frame_end):
-                raw_flows = video_batch.slice_flow_to_range(raw_flows, frame_start, frame_end)
-                print(f"  Sliced flow to frames {frame_start}-{frame_end}: {raw_flows.shape}")
+                sliced = video_batch.slice_flow_to_range(raw_flows, frame_start, frame_end)
+                if sliced is not raw_flows:
+                    # Copy the clip so the full-video array can be freed.
+                    raw_flows = np.array(sliced)
+                    del sliced
+                    print(f"  Sliced flow to frames {frame_start}-{frame_end}: {raw_flows.shape}")
             # Memory-efficient loading with automatic float16 compression
-            flows = load_flows_memory_efficient(np.array(raw_flows))
+            flows = load_flows_memory_efficient(raw_flows)
+            del raw_flows
             
             # Load metadata - handle all fields that may be saved
             metadata = {

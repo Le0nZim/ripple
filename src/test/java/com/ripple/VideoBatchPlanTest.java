@@ -18,6 +18,16 @@ import static org.junit.jupiter.api.Assertions.*;
 class VideoBatchPlanTest {
 
     @Test
+    void choosingFewerClipsThanRecommendedWarns() {
+        assertNull(VideoBatchPlan.clipCountWarning(4, 4));
+        assertNull(VideoBatchPlan.clipCountWarning(6, 4));
+        assertNull(VideoBatchPlan.clipCountWarning(1, 1));
+        assertEquals("Fewer than 4 clips may run out of RAM.", VideoBatchPlan.clipCountWarning(2, 4));
+        assertEquals("Keeping the video as one clip may run out of RAM.",
+            VideoBatchPlan.clipCountWarning(1, 4));
+    }
+
+    @Test
     void splitExactThreeClipsSharesOneFrame() {
         List<VideoBatchPlan.ClipRange> clips = VideoBatchPlan.split(1000, 3);
         assertEquals(3, clips.size());

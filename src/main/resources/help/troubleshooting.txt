@@ -26,8 +26,10 @@ OUT OF MEMORY OR VERY SLOW OPTICAL FLOW
 
 - Compress the video when you open it (smaller resolution).
 - Increase Downsample (Advanced Settings) for DIS.
-- Turn on Low-memory mode (Tracking Method).
-- Split the video into clips (Tools > Split video into clips).
+- Split the video into clips (Tools > Split video into clips). Use at
+  least as many clips as RIPPLE recommends.
+- "The tracking engine stopped before it finished" almost always means
+  the computer ran out of memory. Split into more clips and try again.
 
 THE TRACK JUMPS TO A NEIGHBORING OBJECT
 

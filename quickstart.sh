@@ -559,6 +559,8 @@ echo -e "  ${GREEN}✓${NC} Created RIPPLE.sh"
 if [[ "$OS" == "Linux" ]]; then
     DESKTOP_FILE="${HOME}/Desktop/RIPPLE.desktop"
     APPLICATIONS_FILE="${HOME}/.local/share/applications/ripple.desktop"
+    ICON_FILE="${SCRIPT_DIR}/icons/ripple.png"
+    [[ -f "${ICON_FILE}" ]] || ICON_FILE="applications-science"
 
     cat > "${SCRIPT_DIR}/RIPPLE.desktop" << EOF
 [Desktop Entry]
@@ -567,7 +569,7 @@ Type=Application
 Name=RIPPLE
 Comment=Video Annotation Tool for Biology
 Exec=bash -c 'cd "${SCRIPT_DIR}" && ./RIPPLE.sh'
-Icon=applications-science
+Icon=${ICON_FILE}
 Terminal=true
 Categories=Science;Education;
 StartupNotify=true
@@ -591,6 +593,14 @@ cd "\$(dirname "\$0")"
 ./RIPPLE.sh
 MACOS_EOF
     chmod +x "${SCRIPT_DIR}/RIPPLE.command"
+    # Give the launcher (and the Desktop link to it) the RIPPLE icon in Finder.
+    if [[ -f "${SCRIPT_DIR}/icons/ripple.png" ]] && command -v osascript &>/dev/null; then
+        osascript -l JavaScript -e 'function run(argv) {
+            ObjC.import("AppKit");
+            var image = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+            return $.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, argv[1], 0);
+        }' "${SCRIPT_DIR}/icons/ripple.png" "${SCRIPT_DIR}/RIPPLE.command" &>/dev/null || true
+    fi
     echo -e "  ${GREEN}✓${NC} Created RIPPLE.command (double-click to launch)"
 
     if [[ -d "${HOME}/Desktop" ]]; then

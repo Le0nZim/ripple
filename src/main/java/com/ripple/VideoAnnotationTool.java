@@ -120,7 +120,7 @@ public class VideoAnnotationTool {
     
     /**
      * Get the total system memory in GB.
-     * Used to auto-detect if incremental allocation should be enabled.
+     * Fallback for the free-RAM estimate used to plan clips.
      * Tries multiple approaches for cross-platform compatibility.
      */
     private static double getSystemMemoryGB() {
@@ -209,8 +209,7 @@ public class VideoAnnotationTool {
             // Platform-specific approach failed
         }
         
-        // Fallback: Return 32GB (threshold value) so auto-detection won't trigger incremental
-        // This is safer than returning JVM heap which is often only 4-8GB
+        // Fallback: 32GB is safer than the JVM heap, which is often only 4-8GB
         System.err.println("Warning: Could not detect system memory. Using 32GB default.");
         return 32.0;
     }
@@ -522,7 +521,6 @@ public class VideoAnnotationTool {
     private JComboBox<String> cfgFlowMethodCombo = null;
     private JComboBox<String> cfgRaftModelCombo = null;
     private JSpinner cfgDisDownsampleSpinner = null;
-    private JCheckBox cfgFlowIncrementalAllocCheckbox = null;  // General flow setting, not DIS-specific
     private JSpinner cfgRadiusSpinner = null;
     private JSpinner cfgDogThresholdSpinner = null;
     private JCheckBox cfgMedianFilterCheckbox = null;
@@ -2357,12 +2355,9 @@ public class VideoAnnotationTool {
 
     private void loadDefaultConfig() {
         config.setProperty("bash.script.path", "scripts/run_persistent_tracking.sh");
-        config.setProperty("local.python.script", "src/main/python/tracking_server.py");
-        config.setProperty("local.work.dir", "/tmp/tracking_temp");
         config.setProperty("local.conda.env", "ripple-env");
         config.setProperty("local.socket.path", "/tmp/ripple-env.sock");
         config.setProperty("raft.model.size", "large");
-        config.setProperty("local.timeout", "300");
         config.setProperty("output.directory", "{VIDEO_DIR}");
         config.setProperty("auto.compute.optical.flow", "true");
         config.setProperty("cache.flow.to.disk", "true");  // Cache optical flow files to disk by default (reuse across sessions)
@@ -5100,9 +5095,8 @@ public class VideoAnnotationTool {
         frame.setLayout(new BorderLayout());
         frame.getContentPane().setBackground(PRIMARY_DARK);
         
-        // Set custom application icon (taskbar)
-        BufferedImage appIcon = createAppIcon();
-        frame.setIconImage(appIcon);
+        // Application icon (title bar and taskbar), matching the desktop shortcut
+        frame.setIconImages(loadAppIcons());
 
         // Menu bar with professional styling and branding
         JMenuBar menuBar = new JMenuBar() {
@@ -9122,11 +9116,6 @@ public class VideoAnnotationTool {
                     throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
                 }
                 
-                String pythonScript = config.getProperty("local.python.script", "");
-                String workDir = config.getProperty("local.work.dir", "/tmp/tracking_temp");
-                String condaEnv = config.getProperty("local.conda.env", "ripple-env");
-                String modelSize = config.getProperty("raft.model.size", "large");
-                String timeout = config.getProperty("local.timeout", "300");
                 
                 // Use original video name for output file naming (important for compressed videos)
                 String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
@@ -9147,16 +9136,6 @@ public class VideoAnnotationTool {
                 args.add(outputDir);
                 args.add("--video-name");
                 args.add(videoBaseName);
-                args.add("--python-script");
-                args.add(pythonScript);
-                args.add("--work-dir");
-                args.add(workDir);
-                args.add("--conda-env");
-                args.add(condaEnv);
-                args.add("--timeout");
-                args.add(timeout);
-                args.add("--model");
-                args.add(modelSize);
                 args.add("--anchors");
                 args.add(anchorsFile.getAbsolutePath());
                 args.add("--correction-method");
@@ -9879,13 +9858,20 @@ public class VideoAnnotationTool {
             int port = Integer.parseInt(config.getProperty("local.tcp.port", "9876"));
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(host, port), 500);
-                // For long-running ops the server holds the connection open; keep this generous.
-                socket.setSoTimeout(600_000);
+                // Long clips can keep the server busy for more than 10 minutes. Wait like
+                // the Unix-socket path does: a dead server closes the connection.
+                socket.setSoTimeout(0);
                 socket.getOutputStream().write(payload);
                 socket.getOutputStream().flush();
                 socket.shutdownOutput();
-                String resp = readJsonLineFromStream(socket.getInputStream());
-                return new JSONObject(resp);
+                String resp;
+                try {
+                    resp = readJsonLineFromStream(socket.getInputStream());
+                } catch (java.net.SocketException ex) {
+                    // Windows reports a killed server as a connection reset.
+                    resp = "";
+                }
+                return parseServerResponse(resp);
             }
         }
 
@@ -9899,8 +9885,21 @@ public class VideoAnnotationTool {
             }
             channel.shutdownOutput();
             String resp = readJsonLineFromChannel(channel);
-            return new JSONObject(resp);
+            return parseServerResponse(resp);
         }
+    }
+
+    /** The server closes the connection without a reply only when its process dies. */
+    static final String SERVER_STOPPED_MESSAGE =
+        "The tracking engine stopped before it finished this request. This usually means "
+        + "the computer ran out of memory. Use Tools > Split video into clips to make more, "
+        + "shorter clips (or raise Downsample in Advanced Settings), then try again.";
+
+    private static JSONObject parseServerResponse(String resp) throws IOException {
+        if (resp == null || resp.isBlank()) {
+            throw new IOException(SERVER_STOPPED_MESSAGE);
+        }
+        return new JSONObject(resp);
     }
 
     private static String readJsonLineFromStream(InputStream in) throws IOException {
@@ -10677,11 +10676,6 @@ public class VideoAnnotationTool {
                 throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
             }
             
-            String pythonScript = config.getProperty("local.python.script", "");
-            String workDir = config.getProperty("local.work.dir", "/tmp/tracking_temp");
-            String condaEnv = config.getProperty("local.conda.env", "ripple-env");
-            String modelSize = config.getProperty("raft.model.size", "large");
-            String timeout = config.getProperty("local.timeout", "300");
             String outputDir = getOutputDirectory();
             
             // Flow method and locotrack settings (TrackMate-style DoG parameters)
@@ -10730,16 +10724,6 @@ public class VideoAnnotationTool {
             args.add(outputDir);
             args.add("--video-name");
             args.add(videoBaseName);
-            args.add("--python-script");
-            args.add(pythonScript);
-            args.add("--work-dir");
-            args.add(workDir);
-            args.add("--conda-env");
-            args.add(condaEnv);
-            args.add("--timeout");
-            args.add(timeout);
-            args.add("--model");
-            args.add(modelSize);
             args.add("--flow-method");
             args.add(flowMethod);
             args.add("--locotrack-dog-radius");
@@ -10783,10 +10767,6 @@ public class VideoAnnotationTool {
             // DIS parameters
             args.add("--dis-downsample-factor");
             args.add(disDownsampleFactor);
-            // Incremental allocation for low-memory systems (applies to all flow methods)
-            String flowIncrementalAlloc = config.getProperty("flow.incremental.allocation", "auto");
-            args.add("--flow-incremental-allocation");
-            args.add(flowIncrementalAlloc);
             // Pass working resolution for proper cache filtering when video is compressed
             args.add("--working-width");
             args.add(String.valueOf(imp.getWidth()));
@@ -11658,11 +11638,6 @@ public class VideoAnnotationTool {
                     throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
                 }
 
-                String pythonScript = config.getProperty("local.python.script", "");
-                String workDir = config.getProperty("local.work.dir", "/tmp/tracking_temp");
-                String condaEnv = config.getProperty("local.conda.env", "ripple-env");
-                String modelSize = config.getProperty("raft.model.size", "large");
-                String timeout = config.getProperty("local.timeout", "300");
 
                 String useBlobDetection = config.getProperty("dis.use.blob.detection", "false");
                 String blobSearchRadius = config.getProperty("dis.blob.search.radius", "15");
@@ -11676,16 +11651,6 @@ public class VideoAnnotationTool {
                 appendBatchFrameArgs(args);
                 args.add("--output-dir");
                 args.add(outputDir);
-                args.add("--python-script");
-                args.add(pythonScript);
-                args.add("--work-dir");
-                args.add(workDir);
-                args.add("--conda-env");
-                args.add(condaEnv);
-                args.add("--timeout");
-                args.add(timeout);
-                args.add("--model");
-                args.add(modelSize);
                 args.add("--seed-x");
                 args.add(String.valueOf(seedX));
                 args.add("--seed-y");
@@ -13134,16 +13099,6 @@ public class VideoAnnotationTool {
         envContent.add(bashScriptPanel, egbc);
         erow++;
         
-        // Local Python script
-        egbc.gridx = 0; egbc.gridy = erow; egbc.weightx = 0.3;
-        envContent.add(createConfigLabel("Python Script Path:"), egbc);
-        egbc.gridx = 1; egbc.weightx = 0.7;
-        JTextField pythonScriptField = createConfigTextField(config.getProperty("local.python.script", ""), 25);
-        JPanel pythonScriptPanel = createPathFieldWithBrowse(pythonScriptField, configDialog, false, 
-            new String[]{"Python Scripts", "py"}, "Select Python Script");
-        envContent.add(pythonScriptPanel, egbc);
-        erow++;
-        
         // Conda environment
         egbc.gridx = 0; egbc.gridy = erow; egbc.weightx = 0.3;
         envContent.add(createConfigLabel("Conda Environment:"), egbc);
@@ -13162,27 +13117,6 @@ public class VideoAnnotationTool {
         JTextField socketPathField = createConfigTextField(config.getProperty("local.socket.path", "/tmp/ripple-env.sock"), 25);
         JPanel socketPathPanel = createPathFieldWithBrowse(socketPathField, configDialog, true, null, "Select Socket Location");
         envContent.add(socketPathPanel, egbc);
-        erow++;
-        
-        // Local work dir (for caching)
-        egbc.gridx = 0; egbc.gridy = erow; egbc.weightx = 0.3;
-        envContent.add(createConfigLabel("Work Dir (cache):"), egbc);
-        egbc.gridx = 1; egbc.weightx = 0.7;
-        JTextField workDirField = createConfigTextField(config.getProperty("local.work.dir", "/tmp/tracking_temp"), 25);
-        JPanel workDirPanel = createPathFieldWithBrowse(workDirField, configDialog, true, null, "Select Work Directory");
-        envContent.add(workDirPanel, egbc);
-        erow++;
-        
-        // Timeout
-        egbc.gridx = 0; egbc.gridy = erow; egbc.weightx = 0.3;
-        envContent.add(createConfigLabel("Timeout (seconds):"), egbc);
-        egbc.gridx = 1; egbc.weightx = 0.7;
-        JSpinner timeoutSpinner = new JSpinner(new SpinnerNumberModel(
-            Integer.parseInt(config.getProperty("local.timeout", "300")), 60, 3600, 30));
-        timeoutSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) timeoutSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) timeoutSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        envContent.add(timeoutSpinner, egbc);
         erow++;
         
         // Output directory
@@ -13279,30 +13213,6 @@ public class VideoAnnotationTool {
         flowMethodCombo.setSelectedItem(getConfiguredFlowMethod()); // Use normalized method name
         flowContent.add(flowMethodCombo, fgbc);
         frow++;
-        
-        // Low-memory mode checkbox (applies to all flow methods)
-        fgbc.gridx = 0; fgbc.gridy = frow; fgbc.gridwidth = 2; fgbc.weightx = 1.0;
-        String flowIncrementalConfig = config.getProperty("flow.incremental.allocation", "auto");
-        boolean flowDefaultIncremental;
-        if ("auto".equalsIgnoreCase(flowIncrementalConfig)) {
-            flowDefaultIncremental = getSystemMemoryGB() < 32;
-        } else {
-            flowDefaultIncremental = Boolean.parseBoolean(flowIncrementalConfig);
-        }
-        JCheckBox flowIncrementalAllocCheckbox = new JCheckBox("Low-memory mode (incremental allocation)");
-        flowIncrementalAllocCheckbox.setSelected(flowDefaultIncremental);
-        flowIncrementalAllocCheckbox.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-        flowIncrementalAllocCheckbox.setBackground(PANEL_DARK);
-        flowIncrementalAllocCheckbox.setForeground(TEXT_PRIMARY);
-        flowIncrementalAllocCheckbox.setToolTipText("<html>Enable for systems with less than 32GB RAM.<br>" +
-            "Uses incremental allocation that allows the OS to swap older<br>" +
-            "flow data to disk, preventing out-of-memory errors.<br>" +
-            "<b>Pros:</b> Prevents OOM on low-memory systems<br>" +
-            "<b>Cons:</b> May run slightly slower due to memory management<br>" +
-            "<b>Auto:</b> Enabled by default if system has &lt; 32GB RAM</html>");
-        flowContent.add(flowIncrementalAllocCheckbox, fgbc);
-        frow++;
-        fgbc.gridwidth = 1;
         
         // --- RAFT Settings Panel (shown when raft is selected, only available in GPU mode) ---
         JPanel raftPanel = null;
@@ -14133,11 +14043,8 @@ public class VideoAnnotationTool {
             
             // Environment settings
             config.setProperty("bash.script.path", bashScriptField.getText().trim());
-            config.setProperty("local.python.script", pythonScriptField.getText().trim());
             config.setProperty("local.conda.env", condaEnvField.getText().trim());
             config.setProperty("local.socket.path", socketPathField.getText().trim());
-            config.setProperty("local.work.dir", workDirField.getText().trim());
-            config.setProperty("local.timeout", timeoutSpinner.getValue().toString());
             config.setProperty("output.directory", outputField.getText().trim());
             config.setProperty("cache.flow.to.disk", String.valueOf(cacheFlowCheckbox.isSelected()));
             
@@ -14167,7 +14074,6 @@ public class VideoAnnotationTool {
             
             // Optical flow settings
             config.setProperty("flow.method", (String) flowMethodCombo.getSelectedItem());
-            config.setProperty("flow.incremental.allocation", String.valueOf(flowIncrementalAllocCheckbox.isSelected()));
             if (finalModelCombo != null) config.setProperty("raft.model.size", (String) finalModelCombo.getSelectedItem());
             // DIS parameters
             config.setProperty("dis.downsample.factor", disDownsampleSpinner.getValue().toString());
@@ -14387,22 +14293,6 @@ public class VideoAnnotationTool {
             "<b>Trackpy:</b> Traditional particle tracking for blobs</html>");
         methodContent.add(cfgFlowMethodCombo, mgbc);
         mrow++;
-        
-        // Low-memory mode checkbox
-        mgbc.gridx = 0; mgbc.gridy = mrow; mgbc.gridwidth = 2; mgbc.weightx = 1.0;
-        String cfgFlowIncrementalConfig = config.getProperty("flow.incremental.allocation", "auto");
-        boolean cfgFlowDefaultIncremental;
-        if ("auto".equalsIgnoreCase(cfgFlowIncrementalConfig)) {
-            cfgFlowDefaultIncremental = getSystemMemoryGB() < 32;
-        } else {
-            cfgFlowDefaultIncremental = Boolean.parseBoolean(cfgFlowIncrementalConfig);
-        }
-        cfgFlowIncrementalAllocCheckbox = createStyledCheckbox("Low-memory mode");
-        cfgFlowIncrementalAllocCheckbox.setSelected(cfgFlowDefaultIncremental);
-        cfgFlowIncrementalAllocCheckbox.setToolTipText("<html>Enable if you have less than 32GB RAM.<br>Prevents out-of-memory errors on large videos.</html>");
-        methodContent.add(cfgFlowIncrementalAllocCheckbox, mgbc);
-        mrow++;
-        mgbc.gridwidth = 1;
         
         // Auto compute checkbox
         mgbc.gridx = 0; mgbc.gridy = mrow; mgbc.gridwidth = 2;
@@ -15336,7 +15226,6 @@ public class VideoAnnotationTool {
         // Optical flow settings - save internal name, not display name
         String displayMethod = (String) cfgFlowMethodCombo.getSelectedItem();
         config.setProperty("flow.method", mapDisplayToMethod(displayMethod));
-        config.setProperty("flow.incremental.allocation", String.valueOf(cfgFlowIncrementalAllocCheckbox.isSelected()));
         if (cfgRaftModelCombo != null) config.setProperty("raft.model.size", (String) cfgRaftModelCombo.getSelectedItem());
         config.setProperty("dis.downsample.factor", cfgDisDownsampleSpinner.getValue().toString());
         
@@ -23997,40 +23886,27 @@ public class VideoAnnotationTool {
     }
     
     // Create custom application icon
-    private BufferedImage createAppIcon() {
-        int size = 64;
-        BufferedImage icon = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g2d = icon.createGraphics();
-        
-        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g2d.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-        
-        // Background circle with gradient
-        GradientPaint gradient = new GradientPaint(0, 0, ACCENT_BLUE, size, size, new Color(40, 80, 180));
-        g2d.setPaint(gradient);
-        g2d.fillOval(4, 4, size - 8, size - 8);
-        
-        // White "R" letter for RIPPLE
-        g2d.setColor(Color.WHITE);
-        g2d.setFont(new Font("Arial", Font.BOLD, 36));
-        FontMetrics fm = g2d.getFontMetrics();
-        String text = "R";
-        int textWidth = fm.stringWidth(text);
-        int textX = (size - textWidth) / 2;
-        int textY = (size + fm.getAscent() - fm.getDescent()) / 2;
-        g2d.drawString(text, textX, textY);
-        
-        // Small ripple circles emanating from bottom right
-        g2d.setColor(new Color(255, 255, 255, 100));
-        g2d.setStroke(new BasicStroke(2f));
-        g2d.drawOval(size - 20, size - 20, 12, 12);
-        g2d.setColor(new Color(255, 255, 255, 60));
-        g2d.drawOval(size - 26, size - 26, 24, 24);
-        
-        g2d.dispose();
-        return icon;
+    /** The icons/ PNGs used by the desktop shortcut; empty (Java's default icon) if missing. */
+    private java.util.List<java.awt.Image> loadAppIcons() {
+        java.util.List<java.awt.Image> icons = new ArrayList<>();
+        File dir = new File(getApplicationDirectory(), "icons");
+        for (String name : new String[]{"ripple-16.png", "ripple-32.png", "ripple.png"}) {
+            File file = new File(dir, name);
+            if (!file.isFile()) {
+                continue;
+            }
+            try {
+                BufferedImage image = javax.imageio.ImageIO.read(file);
+                if (image != null) {
+                    icons.add(image);
+                }
+            } catch (IOException ignored) {
+                // Skip an unreadable icon file.
+            }
+        }
+        return icons;
     }
-    
+
     /**
      * Get the application's base directory (repo/installation directory).
      * This is used as the default starting directory for file operations.

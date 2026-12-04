@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Simplified RIPPLE icon for 16-32 px: fewer, thicker rings and a bolder
+       target so the shapes survive downscaling. Same palette as ripple.svg. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B2F6E"/>
+      <stop offset="0.55" stop-color="#11558F"/>
+      <stop offset="1" stop-color="#0B8A9C"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <rect x="6" y="6" width="244" height="244" rx="48"/>
+    </clipPath>
+  </defs>
+
+  <rect x="6" y="6" width="244" height="244" rx="48" fill="url(#tile)"/>
+
+  <g clip-path="url(#clip)" fill="none" stroke="#A5F3FC">
+    <circle cx="90" cy="168" r="40" stroke-width="22"/>
+    <circle cx="90" cy="168" r="100" stroke-width="20" stroke-opacity="0.5"/>
+  </g>
+  <circle cx="90" cy="168" r="16" fill="#ECFEFF"/>
+
+  <circle cx="182" cy="76" r="36" fill="none" stroke="#FCD34D" stroke-width="22"/>
+  <circle cx="182" cy="76" r="12" fill="#FFF7D6"/>
+</svg>

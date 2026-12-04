@@ -44,6 +44,29 @@ class SendCommandTest(unittest.TestCase):
                     send.assert_not_called()
                     self.assertEqual("error", json.loads(stderr.getvalue())["status"])
 
+    def test_server_that_dies_mid_request_gets_an_explanation(self):
+        import socket
+        import threading
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+
+        def accept_and_drop():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(65536)  # request read, then the "server" exits without replying
+
+        thread = threading.Thread(target=accept_and_drop, daemon=True)
+        thread.start()
+        response = send_command.send_tcp_command("127.0.0.1", listener.getsockname()[1],
+                                                 {"command": "compute_dis_flow"})
+        thread.join(5)
+        self.assertEqual("error", response["status"])
+        self.assertIn("ran out of memory", response["message"])
+        self.assertIn("Split video into clips", response["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

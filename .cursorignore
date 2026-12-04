@@ -1,0 +1,20 @@
+# Keep Cursor sync/indexing fast: recreated locally, not part of source (~500MB+).
+
+.venv/
+venv/
+env/
+ENV/
+
+target/
+
+locotrack_pytorch/weights/*.ckpt
+locotrack_pytorch/weights/*.pt
+locotrack_pytorch/weights/*.pth
+
+video/
+
+.git/lfs/
+
+*.zip
+*.tar.gz
+*.tgz

@@ -533,6 +533,20 @@ public final class VideoBatchPlan {
             suggestedClips == 1 ? "" : "s");
     }
 
+    /**
+     * Warning for a clip count below the RAM-safe suggestion, or null when the
+     * count is at or above it.
+     */
+    public static String clipCountWarning(int chosenClips, int suggestedClips) {
+        if (suggestedClips <= 1 || chosenClips >= suggestedClips) {
+            return null;
+        }
+        if (chosenClips <= 1) {
+            return "Keeping the video as one clip may run out of RAM.";
+        }
+        return String.format("Fewer than %d clips may run out of RAM.", suggestedClips);
+    }
+
     public static String clipAnnotationFileName(String videoBaseName, int clipIndex) {
         return String.format("%s%s%02d%s",
             videoBaseName == null ? "video" : videoBaseName,

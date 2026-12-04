@@ -224,75 +224,175 @@ def load_avi_range(video_path, frame_start=None, frame_end=None):
     return np.stack(frames, axis=0), total if total > 0 else len(frames)
 
 
+def tiff_stack_geometry(tif):
+    """Return (frames, height, width, imagej_stack) for an open TiffFile.
+
+    ImageJ writes stacks over 4 GB with a single IFD, so the series can hold
+    more frames than the file has pages.
+    """
+    num_pages = len(tif.pages)
+    series_frames = num_pages
+    height = width = None
+    if tif.series:
+        shape = tif.series[0].shape
+        if len(shape) >= 3:
+            series_frames = int(shape[0])
+            height, width = int(shape[1]), int(shape[2])
+        elif len(shape) >= 2:
+            height, width = int(shape[0]), int(shape[1])
+    if height is None:
+        first = tif.pages[0].shape
+        height, width = int(first[0]), int(first[1])
+    imagej_stack = series_frames > num_pages
+    frames = series_frames if imagej_stack else num_pages
+    return int(frames), height, width, imagej_stack
+
+
+def contiguous_tiff_layout(tif, frames, height, width):
+    """Locate uncompressed, contiguous stack data in an open TiffFile.
+
+    Returns (data_offset, file_dtype, frame_shape) when series 0 is stored as
+    one contiguous block of (T,H,W) or (T,H,W,C) frames, else None. ImageJ
+    writes stacks this way, including stacks over 4 GB that have one IFD.
+    """
+    import numpy as np
+
+    try:
+        series = tif.series[0]
+        offset = series.dataoffset
+        shape = tuple(int(n) for n in series.shape)
+        dtype = np.dtype(series.dtype).newbyteorder(tif.byteorder)
+    except Exception:
+        return None
+    if offset is None:
+        return None
+    if len(shape) == 2:
+        shape = (1,) + shape
+    if len(shape) == 4 and shape[-1] not in (3, 4):
+        return None
+    if len(shape) not in (3, 4) or shape[0] != frames or shape[1:3] != (height, width):
+        return None
+    return int(offset), dtype, shape[1:]
+
+
+class TiffFrameReader:
+    """Read one TIFF frame at a time without loading the whole stack.
+
+    Tries, in order: direct reads from contiguous uncompressed data (ImageJ
+    stacks, including those over 4 GB), one open file handle with per-page
+    reads, and a full read as the last resort. Direct reads use plain
+    seek/read, so they also work where memory mapping does not (network and
+    WSL /mnt drives).
+    """
+
+    def __init__(self, video_path):
+        import tifffile
+
+        self.path = str(video_path)
+        self.mode = None
+        self._tif = None
+        self._fh = None
+        self._array = None
+
+        tif = tifffile.TiffFile(self.path)
+        try:
+            self.num_frames, self.height, self.width, imagej_stack = tiff_stack_geometry(tif)
+            layout = contiguous_tiff_layout(tif, self.num_frames, self.height, self.width)
+        except Exception:
+            tif.close()
+            raise
+
+        if layout is not None:
+            tif.close()
+            self._offset, self._file_dtype, self._frame_shape = layout
+            self._frame_values = 1
+            for n in self._frame_shape:
+                self._frame_values *= n
+            self._fh = open(self.path, "rb")
+            self.mode = "contiguous"
+            return
+
+        if not imagej_stack and len(tif.pages) >= self.num_frames:
+            # Keep one handle open: reopening the file for every frame walks the
+            # IFD chain from the start each time.
+            self._tif = tif
+            self.mode = "pages"
+            return
+        tif.close()
+
+        array = tifffile.imread(self.path)
+        self._array = array[None, ...] if array.ndim == 2 else array
+        self.num_frames = int(self._array.shape[0])
+        self.height, self.width = int(self._array.shape[1]), int(self._array.shape[2])
+        self.mode = "memory"
+
+    def read(self, index):
+        """Frame ``index`` as stored: (H,W) or (H,W,C)."""
+        import numpy as np
+
+        index = int(index)
+        if self.mode == "contiguous":
+            return self.read_range(index, index)[0]
+        if self.mode == "pages":
+            return self._tif.pages[index].asarray()
+        return np.asarray(self._array[index])
+
+    def read_range(self, start, end):
+        """Frames ``start``..``end`` (inclusive) as one array."""
+        import numpy as np
+
+        start, end = int(start), int(end)
+        if not 0 <= start <= end < self.num_frames:
+            raise IndexError(f"frames {start}-{end} outside 0-{self.num_frames - 1}")
+        if self.mode != "contiguous":
+            return np.stack([self.read(i) for i in range(start, end + 1)], axis=0)
+        count = end - start + 1
+        itemsize = self._file_dtype.itemsize
+        raw = np.empty(count * self._frame_values * itemsize, dtype=np.uint8)
+        self._fh.seek(self._offset + start * self._frame_values * itemsize)
+        view = memoryview(raw)
+        pos, chunk = 0, 64 << 20
+        while pos < raw.size:
+            got = self._fh.readinto(view[pos:pos + chunk])
+            if not got:
+                raise IOError(f"{self.path}: file ends before frame {end + 1}")
+            pos += got
+        out = raw.view(self._file_dtype).reshape((count,) + self._frame_shape)
+        if not out.dtype.isnative:
+            out = out.astype(out.dtype.newbyteorder("="))
+        return out
+
+    def close(self):
+        if self._tif is not None:
+            self._tif.close()
+            self._tif = None
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
+        self._array = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
 def load_tiff_range(video_path, frame_start=None, frame_end=None):
-    """Load a TIFF slice without reading unused pages when possible.
+    """Load frames frame_start..frame_end (inclusive) of a TIFF, reading only
+    those frames when the file layout allows it.
 
     Returns (volume T,H,W float32, full_T, full_H, full_W).
     """
     import numpy as np
-    import tifffile
 
-    path = str(video_path)
-    start = 0 if frame_start is None else max(0, int(frame_start))
-
-    with tifffile.TiffFile(path) as tif:
-        num_pages = len(tif.pages)
-        series_frames = num_pages
-        full_h = full_w = None
-        if tif.series:
-            shape = tif.series[0].shape
-            if len(shape) >= 3:
-                series_frames = int(shape[0])
-                full_h, full_w = int(shape[1]), int(shape[2])
-            elif len(shape) >= 2:
-                full_h, full_w = int(shape[0]), int(shape[1])
-        imagej_stack = series_frames > num_pages
-
-        full_t = series_frames if imagej_stack else num_pages
+    with TiffFrameReader(video_path) as reader:
+        full_t = reader.num_frames
         end = (full_t - 1) if frame_end is None else min(int(frame_end), full_t - 1)
-        start = min(start, end)
-
-        if imagej_stack:
-            vol = None
-            try:
-                store = tifffile.imread(path, aszarr=True)
-                try:
-                    import zarr
-                    zarr_arr = zarr.open(store, mode="r")
-                    vol = np.array(zarr_arr[start:end + 1])
-                finally:
-                    try:
-                        store.close()
-                    except Exception:
-                        pass
-            except Exception:
-                vol = None
-            if vol is None:
-                vol = tifffile.imread(path)
-                vol = _ensure_thw(vol)
-                vol = vol[start:end + 1]
-            vol = _ensure_thw(vol)
-        elif num_pages > 1:
-            frames = []
-            for index in range(start, end + 1):
-                frames.append(tif.pages[index].asarray())
-            vol = np.stack(frames, axis=0)
-            vol = _ensure_thw(vol)
-        else:
-            vol = tif.asarray()
-            vol = _ensure_thw(vol)
-            full_t = vol.shape[0]
-            end = min(end, full_t - 1)
-            start = min(start, end)
-            if start != 0 or end != full_t - 1:
-                vol = vol[start:end + 1]
-            if full_h is None:
-                full_h, full_w = int(vol.shape[1]), int(vol.shape[2])
-
-    vol = vol.astype(np.float32, copy=False)
-    if full_h is None:
-        full_h, full_w = int(vol.shape[1]), int(vol.shape[2])
-    return vol, int(full_t), int(full_h), int(full_w)
+        start = 0 if frame_start is None else min(max(0, int(frame_start)), end)
+        vol = _ensure_thw(reader.read_range(start, end))
+        return vol.astype(np.float32, copy=False), int(full_t), reader.height, reader.width
 
 
 def _ensure_thw(vol):

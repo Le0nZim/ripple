@@ -527,6 +527,10 @@ switch ($Action) {
         $shortcut.WorkingDirectory = $ProjectDir
         $shortcut.WindowStyle = 1
         $shortcut.Description = "RIPPLE Video Annotation Tool"
+        $icon = Join-Path $ProjectDir "icons\ripple.ico"
+        if (Test-Path $icon) {
+            $shortcut.IconLocation = "$icon,0"
+        }
         $shortcut.Save()
         Write-Host "  [OK] Created desktop shortcut"
         exit 0

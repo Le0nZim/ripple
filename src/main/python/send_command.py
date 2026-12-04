@@ -25,29 +25,51 @@ DEFAULT_TCP_HOST = "127.0.0.1"
 DEFAULT_TCP_PORT = 9876
 DEFAULT_SOCKET_PATH = "/tmp/ripple-env.sock"
 
+CONNECT_TIMEOUT_S = 30
 
-def send_tcp_command(host: str, port: int, command: dict) -> dict:
-    """Send command to server via TCP socket."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(600)  # 10 minute timeout for long operations
-    
+SERVER_STOPPED_MESSAGE = (
+    "The tracking engine stopped before it finished this request. This usually means "
+    "the computer ran out of memory. Use Tools > Split video into clips to make more, "
+    "shorter clips (or raise Downsample in Advanced Settings), then try again."
+)
+
+
+def _exchange(sock, address, command: dict) -> dict:
+    """Send one JSON request and read the reply."""
+    sock.settimeout(CONNECT_TIMEOUT_S)
+    sock.connect(address)
+    # Send JSON with trailing newline (protocol delimiter)
+    sock.sendall(json.dumps(command).encode('utf-8') + b"\n")
+    sock.shutdown(socket.SHUT_WR)
+
+    # Optical flow for a long clip can run well past 10 minutes, so wait without a
+    # limit. A server that exits closes the connection, so this cannot hang on it.
+    sock.settimeout(None)
+    response_data = b""
     try:
-        sock.connect((host, port))
-        # Send JSON with trailing newline (protocol delimiter)
-        sock.sendall(json.dumps(command).encode('utf-8') + b"\n")
-        sock.shutdown(socket.SHUT_WR)
-        
-        # Read response
-        response_data = b""
         while True:
             chunk = sock.recv(4096)
             if not chunk:
                 break
             response_data += chunk
-        
-        if response_data:
-            return json.loads(response_data.decode('utf-8'))
-        return {"status": "error", "message": "No response from server"}
+    except (ConnectionResetError, ConnectionAbortedError):
+        # Windows reports a killed server as a reset rather than a clean close.
+        if not response_data:
+            return {"status": "error", "message": SERVER_STOPPED_MESSAGE}
+        raise
+
+    if response_data:
+        return json.loads(response_data.decode('utf-8'))
+    # The server closes the socket without a reply only when its process dies,
+    # most often because the operating system killed it for using too much RAM.
+    return {"status": "error", "message": SERVER_STOPPED_MESSAGE}
+
+
+def send_tcp_command(host: str, port: int, command: dict) -> dict:
+    """Send command to server via TCP socket."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        return _exchange(sock, (host, port), command)
     finally:
         sock.close()
 
@@ -55,25 +77,8 @@ def send_tcp_command(host: str, port: int, command: dict) -> dict:
 def send_unix_command(socket_path: str, command: dict) -> dict:
     """Send command to server via Unix socket."""
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(600)  # 10 minute timeout
-    
     try:
-        sock.connect(socket_path)
-        # Send JSON with trailing newline (protocol delimiter)
-        sock.sendall(json.dumps(command).encode('utf-8') + b"\n")
-        sock.shutdown(socket.SHUT_WR)
-        
-        # Read response
-        response_data = b""
-        while True:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            response_data += chunk
-        
-        if response_data:
-            return json.loads(response_data.decode('utf-8'))
-        return {"status": "error", "message": "No response from server"}
+        return _exchange(sock, socket_path, command)
     finally:
         sock.close()
 
@@ -168,7 +173,6 @@ def parse_args():
         "working_width": "target_width",
         "working_height": "target_height",
         "dis_downsample_factor": "downsample_factor",
-        "flow_incremental_allocation": "incremental_allocation",  # General flow setting
     }
     
     # Parse --key value pairs

@@ -34,6 +34,43 @@ class VideoBatchHelpersTest(unittest.TestCase):
         video_batch.shift_track_frames(track, 10)
         self.assertEqual(track["frames"][0]["frame"], 10)
 
+    def test_large_imagej_stack_reads_only_requested_frames(self):
+        import tempfile
+        from unittest.mock import patch
+
+        import numpy as np
+        import tifffile
+
+        rng = np.random.default_rng(1)
+        stack = rng.integers(0, 65535, (30, 7, 11), dtype=np.uint16)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "stack_IJ.tif")
+            # One IFD for all frames, as ImageJ writes stacks over 4 GB; big-endian like ImageJ.
+            tifffile.imwrite(path, stack, imagej=True, truncate=True, byteorder=">")
+            with patch.object(tifffile, "imread", side_effect=AssertionError("read the whole stack")):
+                with video_batch.TiffFrameReader(path) as reader:
+                    self.assertEqual("contiguous", reader.mode)
+                    self.assertEqual((30, 7, 11), (reader.num_frames, reader.height, reader.width))
+                    np.testing.assert_array_equal(stack[17], reader.read(17))
+                    self.assertTrue(reader.read(17).dtype.isnative)
+                vol, full_t, full_h, full_w = video_batch.load_tiff_range(path, 20, 24)
+            self.assertEqual((30, 7, 11), (full_t, full_h, full_w))
+            np.testing.assert_array_equal(stack[20:25].astype(np.float32), vol)
+
+    def test_compressed_stack_reads_pages_from_one_open_file(self):
+        import tempfile
+
+        import numpy as np
+        import tifffile
+
+        stack = np.arange(5 * 6 * 9, dtype=np.uint8).reshape(5, 6, 9)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "zlib.tif")
+            tifffile.imwrite(path, stack, compression="zlib", photometric="minisblack")
+            with video_batch.TiffFrameReader(path) as reader:
+                self.assertEqual("pages", reader.mode)
+                np.testing.assert_array_equal(stack[1:4], reader.read_range(1, 3))
+
 
 if __name__ == "__main__":
     unittest.main()

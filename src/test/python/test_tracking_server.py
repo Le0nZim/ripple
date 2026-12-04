@@ -282,7 +282,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
                 with self.subTest(method=flow_method, start=start):
                     flow = self.exchange({"command": flow_method, "video_path": self.video,
                         "frame_start": start, "frame_end": end, "save_to_disk": False,
-                        "downsample_factor": 1, "incremental_allocation": False})
+                        "downsample_factor": 1})
                     self.assertEqual("ok", flow["status"], flow)
                     self.assertEqual([4, 64, 64, 2], flow["shape"])
                     for correction in ("full_blend", "blob_assisted", "corridor_dp", "anchortrack"):
@@ -297,6 +297,62 @@ class TrackingServerRegressionTest(unittest.TestCase):
                         self.assertEqual((20 + start, 30), (frames[0]["x"], frames[0]["y"]))
                         self.assertEqual((20 + end, 30), (frames[-1]["x"], frames[-1]["y"]))
         self.assertEqual("saved user annotations", saved.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def moving_blob(frames=12, height=48, width=64):
+        yy, xx = np.mgrid[:height, :width]
+        return np.stack([255 * np.exp(-((xx - 20 - t) ** 2 + (yy - 24) ** 2) / 18)
+                         for t in range(frames)]).astype(np.uint8)
+
+    def test_dis_clip_of_large_imagej_stack_streams_frames_into_float16(self):
+        import cv2
+
+        volume = self.moving_blob()
+        # ImageJ saves stacks over 4 GB with one IFD; truncate=True writes the same layout.
+        tifffile.imwrite(self.video, volume, imagej=True, truncate=True)
+        start, end = 3, 9
+        cases = (("compute_dis_flow", "dis_ds2", cv2.DISOPTICAL_FLOW_PRESET_MEDIUM, 2),
+                 ("compute_dis_fast_flow", "dis_fast", cv2.DISOPTICAL_FLOW_PRESET_ULTRAFAST, 1))
+        for command, extra, preset, ds in cases:
+            with self.subTest(command=command), \
+                    patch.object(backend, "FLOAT16_THRESHOLD_MB", 0), \
+                    patch.object(backend.tifffile, "imread",
+                                 side_effect=AssertionError("read the whole stack")):
+                result = self.exchange({"command": command, "video_path": self.video,
+                    "frame_start": start, "frame_end": end, "save_to_disk": False,
+                    "downsample_factor": ds})
+                self.assertEqual("ok", result["status"], result)
+                key = self.server._flow_key(self.video, extra=extra, frame_start=start, frame_end=end)
+                flows = self.server.flow_cache[key]["flows_np"]
+                self.assertIsInstance(flows, backend.MemoryEfficientFlowArray)
+                self.assertEqual(np.float16, flows.get_raw().dtype)
+
+                dis = cv2.DISOpticalFlow_create(preset)
+                gray = [cv2.normalize(f.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+                        for f in volume[start:end + 1]]
+                if ds > 1:
+                    gray = [cv2.resize(g, (64 // ds, 48 // ds)) for g in gray]
+                expected = np.stack([dis.calc(a, b, None) * ds for a, b in zip(gray, gray[1:])])
+                np.testing.assert_array_equal(expected.astype(np.float16), flows.get_raw())
+
+    def test_dis_reports_ram_shortage_instead_of_crashing(self):
+        tifffile.imwrite(self.video, self.moving_blob())
+        for command in ("compute_dis_flow", "compute_dis_fast_flow"):
+            with self.subTest(command=command), \
+                    patch.object(backend, "_free_memory_bytes", return_value=1024):
+                result = self.exchange({"command": command, "video_path": self.video,
+                    "frame_start": 2, "frame_end": 9, "save_to_disk": False,
+                    "downsample_factor": 1})
+                self.assertEqual("error", result["status"])
+                self.assertIn("frames 3-10", result["message"])
+                self.assertIn("Split video into clips", result["message"])
+                self.assertFalse(self.server._operation_in_progress.is_set())
+
+    def test_loading_float16_flow_does_not_copy_it(self):
+        flows = np.zeros((3, 8, 8, 2), dtype=np.float16)
+        with patch.object(backend, "FLOAT16_THRESHOLD_MB", 0):
+            loaded = backend.load_flows_memory_efficient(flows)
+        self.assertIs(flows, loaded.get_raw())
 
 
 if __name__ == "__main__":
