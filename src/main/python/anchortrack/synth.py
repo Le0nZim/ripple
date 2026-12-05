@@ -37,7 +37,7 @@ def _texture(rng, H, W, scales=(12, 4), amps=(1.0, 0.5)):
     for s, a in zip(scales, amps):
         tex += a * gaussian_filter(rng.standard_normal((H, W)).astype(np.float32), s)
     tex -= tex.min()
-    tex /= tex.max() + 1e-8
+    tex /= tex.max() + np.float32(1e-8)
     return tex
 
 
@@ -49,8 +49,8 @@ def _render_blobs(H, W, xy, sigma, amp):
     sig = np.broadcast_to(np.asarray(sigma, np.float32), (len(xy),))
     for (x, y), s, a in zip(xy, sig, amp):
         cx, cy = int(np.floor(x)), int(np.floor(y))
-        fx, fy = x - cx, y - cy
-        g = a * np.exp(-((xx - fx) ** 2 + (yy - fy) ** 2) / (2 * s * s))
+        fx, fy = x - np.floor(x), y - np.floor(y)  # keeps the dtype of x and y
+        g = a * np.exp(-((xx - fx) ** 2 + (yy - fy) ** 2) / (np.float32(2) * s * s))
         x0, x1 = cx - r, cx + r + 1
         y0, y1 = cy - r, cy + r + 1
         gx0, gy0 = max(0, -x0), max(0, -y0)
@@ -70,8 +70,9 @@ def _noise(rng, img, photons, read):
 
 def _finish(frames):
     frames = np.asarray(frames, np.float32)
-    lo, hi = np.percentile(frames, 0.1), np.percentile(frames, 99.9)
-    return np.clip((frames - lo) / (hi - lo + 1e-8), 0, 1).astype(np.float32)
+    # NumPy 1 returns float64 percentiles of float32 data; NumPy 2 returns float32.
+    lo, hi = np.float32(np.percentile(frames, 0.1)), np.float32(np.percentile(frames, 99.9))
+    return np.clip((frames - lo) / (hi - lo + np.float32(1e-8)), 0, 1).astype(np.float32)
 
 
 class _Warp:
@@ -93,7 +94,7 @@ class _Warp:
         """x: (..., 2) image coords -> tissue coords."""
         th, s = self.rot[t], self.scale[t]
         R = np.array([[np.cos(-th), -np.sin(-th)], [np.sin(-th), np.cos(-th)]], np.float32)
-        u = ((x - self.c - self.trans[t]) @ R.T) / s + self.c
+        u = ((x - self.c - self.trans[t]) @ R.T).astype(np.float64) / s + self.c  # s is float64
         a = self.amp * np.sin(2 * np.pi * t / self.period + self.tphase).astype(np.float32)
         ph = u @ self.k.T + self.phi                       # (..., M)
         u = u + (np.sin(ph) * a) @ self.dir

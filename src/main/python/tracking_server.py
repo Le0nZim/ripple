@@ -60,6 +60,21 @@ from time import perf_counter as _pc
 
 import video_batch
 
+# Write output as UTF-8 (Windows defaults to cp1252, which cannot print the
+# symbols used in these messages) and line by line, so the log keeps the last
+# messages even when the operating system kills the server (out of memory).
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except Exception:
+            pass
+
+if sys.platform == "darwin":
+    # Apple Silicon GPU (MPS): run operations it does not support on the CPU
+    # instead of failing. Must be set before torch is imported.
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
 # ============================================================================
 # CRITICAL: Parse --gpu argument BEFORE importing torch/CUDA libraries
 # CUDA_VISIBLE_DEVICES must be set before any CUDA initialization occurs
@@ -91,16 +106,6 @@ _LOCOTRACK_DIR = _RIPPLE_ROOT / "locotrack_pytorch"
 if str(_LOCOTRACK_DIR) not in sys.path:
     sys.path.insert(0, str(_LOCOTRACK_DIR))
 
-# Fix Windows console encoding to handle Unicode characters
-# This prevents UnicodeEncodeError on Windows when printing special characters
-if sys.platform == 'win32':
-    import io
-    # Set stdout/stderr to UTF-8 with error replacement for Windows console
-    if hasattr(sys.stdout, 'reconfigure'):
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    if hasattr(sys.stderr, 'reconfigure'):
-        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -124,8 +129,26 @@ try:
     HAS_PSUTIL = True
 except ImportError:
     HAS_PSUTIL = False
-import mediapy as media
 import cv2  # For DIS optical flow
+
+
+class _LazyModule:
+    """Import a module on first use."""
+
+    def __init__(self, name):
+        self._name = name
+        self._module = None
+
+    def __getattr__(self, attr):
+        if self._module is None:
+            import importlib
+            self._module = importlib.import_module(self._name)
+        return getattr(self._module, attr)
+
+
+# mediapy pulls in IPython and matplotlib (about half a second, much longer on a
+# cold start) and is only needed for AVI files.
+media = _LazyModule("mediapy")
 
 # For blob detection in auto-track propagation (similar to jellyfish_tracker)
 try:
@@ -180,6 +203,10 @@ class MemoryEfficientFlowArray:
                   Large flows must not be copied: a 12,000-frame clip is tens of GB.
         """
         dtype = np.float16 if use_float16 else np.float32
+        if isinstance(flows, MemoryEfficientFlowArray):
+            # Re-wrap the stored data directly; numpy cannot read this class
+            # through the float32 view without doubling the memory.
+            flows = flows.get_raw()
         if copy:
             self._data = np.array(flows, dtype=dtype, copy=True)
         else:
@@ -220,6 +247,16 @@ class MemoryEfficientFlowArray:
     def get_raw(self):
         """Get the raw underlying array (float16 or float32)."""
         return self._data
+
+    def __len__(self):
+        return self._shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        """Let numpy functions read the flow as float32, as indexing does."""
+        data = self.as_float32()
+        if dtype is not None and np.dtype(dtype) != data.dtype:
+            return data.astype(dtype)
+        return data.copy() if copy else data
     
     def as_float32(self):
         """Get a full float32 copy (for operations that require it)."""
@@ -315,8 +352,38 @@ def wrap_flows_memory_efficient(flows_array, label="computed"):
 FLOW_RAM_HEADROOM = 0.85
 
 
-class FlowMemoryError(Exception):
+class UserFacingError(Exception):
+    """An error whose message is written for the person using RIPPLE."""
+
+
+class FlowMemoryError(UserFacingError):
     """A clip's optical flow does not fit in the RAM this computer has free."""
+
+
+def raft_unavailable_message():
+    """Why RAFT cannot run here, with what to do about it."""
+    if sys.platform == "darwin":
+        import platform
+        gpu = "an NVIDIA GPU or an Apple Silicon Mac"
+        if platform.machine() != "arm64":
+            return ("RAFT optical flow needs an NVIDIA GPU or an Apple Silicon Mac; this Intel "
+                    "Mac runs RIPPLE in CPU mode. Choose DIS optical flow in Settings.")
+        else:
+            reason = ("no usable GPU was found (an Apple Silicon Mac with macOS 12.3 or later "
+                      "is needed). Re-run quickstart and choose GPU mode")
+    else:
+        gpu = "an NVIDIA GPU"
+        if torch.version.cuda is None:
+            reason = ("the installed PyTorch has no GPU support. Re-run quickstart and "
+                      "choose GPU mode")
+        elif os.environ.get("CUDA_VISIBLE_DEVICES", "").strip():
+            reason = (f"the GPU chosen in Settings (CUDA_VISIBLE_DEVICES="
+                      f"{os.environ['CUDA_VISIBLE_DEVICES']}) is not available. Set GPU Device to "
+                      "Auto in Settings and restart RIPPLE, or update the NVIDIA driver")
+        else:
+            reason = "no usable NVIDIA GPU was found. Update the NVIDIA driver and restart"
+    return (f"RAFT optical flow needs {gpu}, but {reason}. "
+            "Until then, choose DIS optical flow in Settings.")
 
 
 def _free_memory_bytes():
@@ -401,6 +468,25 @@ def _gray_frame_getter(read_frame, src_h, src_w, dst_h, dst_w):
 # GPU MEMORY MANAGEMENT FOR RAFT
 # =============================================================================
 
+def mps_available():
+    """True on an Apple Silicon Mac whose GPU PyTorch can use (Metal / MPS)."""
+    # PyTorch also offers MPS on Intel Macs with AMD GPUs, but only up to PyTorch
+    # 2.2 and with many operations missing; RIPPLE runs those Macs in CPU mode,
+    # as quickstart installs them.
+    import platform
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        return bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+    except Exception:
+        return False
+
+
+def gpu_backend_available():
+    """An NVIDIA GPU (CUDA) or an Apple Silicon GPU (MPS) is usable."""
+    return torch.cuda.is_available() or mps_available()
+
+
 def get_available_gpu_memory_gb(device_idx=0):
     """Get available GPU memory in GB.
     
@@ -408,12 +494,21 @@ def get_available_gpu_memory_gb(device_idx=0):
         float: Available GPU memory in GB, or 0 if CUDA not available
     """
     if not torch.cuda.is_available():
+        if mps_available():
+            # Apple GPUs share system memory; PyTorch reports how much it may use.
+            try:
+                limit = torch.mps.recommended_max_memory()
+                used = torch.mps.driver_allocated_memory()
+                return max(0, limit - used) / (1024**3)
+            except Exception:
+                return get_available_memory_mb() / 1024 * 0.5
         return 0.0
     try:
-        props = torch.cuda.get_device_properties(device_idx)
-        reserved = torch.cuda.memory_reserved(device_idx)
-        available = (props.total_memory - reserved) / (1024**3)
-        return available
+        # Memory this process has cached can be reused; mem_get_info reports what
+        # the driver has free, including what the desktop and other programs use.
+        free, _total = torch.cuda.mem_get_info(device_idx)
+        reusable = torch.cuda.memory_reserved(device_idx) - torch.cuda.memory_allocated(device_idx)
+        return (free + max(0, reusable)) / (1024**3)
     except Exception:
         return 0.0
 
@@ -508,6 +603,11 @@ def cleanup_gpu_memory():
         # Reset peak memory stats for future tracking
         try:
             torch.cuda.reset_peak_memory_stats()
+        except Exception:
+            pass
+    elif mps_available():
+        try:
+            torch.mps.empty_cache()
         except Exception:
             pass
 
@@ -1916,6 +2016,10 @@ def interpolate(
                              int(round(0.7 * cy + 0.3 * ly[i])))
 
     tiles, pred_k_tiles = [], []
+    # Back-pointers index the K = window**2 offsets. int16 covers any window up to
+    # 181 x 181 at 2 bytes a cell (torch.uint16 needs PyTorch 2.3, which Intel Macs
+    # cannot install, and wrapped around beyond radius 127).
+    k_dtype = torch.int16 if K <= torch.iinfo(torch.int16).max else torch.int32
     cost, prev_tile = None, None
 
     with torch.inference_mode():
@@ -1974,7 +2078,7 @@ def interpolate(
             new_cost, argk = total.min(dim=1)                            # (h*w), (h*w)
             cost = new_cost.view(h, w)
 
-            pred_k_tiles.append(argk.view(h, w).to(torch.uint16).cpu())
+            pred_k_tiles.append(argk.view(h, w).to(k_dtype).cpu())
             tiles.append(cur_tile)
             prev_tile = cur_tile
 
@@ -2224,6 +2328,10 @@ class RAFTModelManager:
             "off",
         )
         self._model_compiled = False
+        # Compiling takes about a minute, and RIPPLE reloads the model (so compiles
+        # again) for each flow computation; it then saves roughly 20% per frame pair,
+        # so it pays off only for long requests.
+        self._compile_min_pairs = int(os.getenv("RIPPLE_TORCH_COMPILE_MIN_PAIRS", "500"))
         # Pre-allocated tensors for common video sizes (reduces memory fragmentation)
         self._tensor_cache = {}
         self._load_model()
@@ -2257,7 +2365,13 @@ class RAFTModelManager:
             #   On PyTorch 2.9.x, Inductor's cudagraph_trees can throw internal AssertionError
             #   (torch._C._is_key_in_tls) in some environments. We disable it by default.
             self._model_compiled = False
-            if hasattr(torch, "compile") and self.device.type == "cuda" and self._torch_compile_enabled:
+            import importlib.util
+            if (hasattr(torch, "compile") and self.device.type == "cuda" and self._torch_compile_enabled
+                    and importlib.util.find_spec("triton") is None):
+                # Inductor builds its CUDA kernels with Triton, which PyTorch does not
+                # ship for Windows; compiling would only fail on the first request.
+                print("Note: Triton is not installed, so RAFT runs without torch.compile")
+            elif hasattr(torch, "compile") and self.device.type == "cuda" and self._torch_compile_enabled:
                 try:
                     if self._disable_cudagraph_trees:
                         try:
@@ -2289,6 +2403,32 @@ class RAFTModelManager:
             sys.exit(1)
     
     def compute_optical_flow(self, v01: np.ndarray, batch_pairs: int = 2, is_avi: bool = False, cancel_check=None) -> np.ndarray:
+        """Compute optical flow. If the torch.compile'd model fails (it compiles on its
+        first use), continue with the plain model; on the Apple GPU, retry on the CPU."""
+        try:
+            return self._compute_optical_flow(v01, batch_pairs, is_avi, cancel_check)
+        except (OperationCancelledError, torch.cuda.OutOfMemoryError):
+            raise
+        except Exception as exc:
+            if self._model_compiled and getattr(self, "_last_request_compiled", False):
+                print(f"⚠ The compiled RAFT model failed ({type(exc).__name__}: {str(exc)[:300]}); "
+                      "continuing without torch.compile.")
+                self.model = getattr(self.model, "_orig_mod", self.model)
+                self._model_compiled = False
+                try:
+                    torch._dynamo.reset()
+                except Exception:
+                    pass
+                return self._compute_optical_flow(v01, batch_pairs, is_avi, cancel_check)
+            if not isinstance(exc, RuntimeError) or self.device.type != "mps":
+                raise
+            print(f"⚠ RAFT failed on the Apple GPU ({exc}); continuing on the CPU (slower).")
+            self.device = torch.device("cpu")
+            if self.model is not None:
+                self.model = self.model.to(self.device)
+            return self._compute_optical_flow(v01, batch_pairs, is_avi, cancel_check)
+
+    def _compute_optical_flow(self, v01: np.ndarray, batch_pairs: int = 2, is_avi: bool = False, cancel_check=None) -> np.ndarray:
         """Compute optical flow using the persistent model.
         
         OPTIMIZED: Increased default batch size, added AMP support, uses non_blocking transfers.
@@ -2315,6 +2455,11 @@ class RAFTModelManager:
         
         # OPTIMIZATION: Use automatic mixed precision on CUDA for ~2x speedup
         use_amp = self.device.type == "cuda"
+
+        # Short requests skip torch.compile's one-time compilation (see _compile_min_pairs).
+        use_compiled = self._model_compiled and len(pair_indices) >= getattr(self, "_compile_min_pairs", 500)
+        model = self.model if use_compiled else getattr(self.model, "_orig_mod", self.model)
+        self._last_request_compiled = use_compiled
         
         # Track local tensors for cleanup on error
         local_tensors = []
@@ -2324,6 +2469,11 @@ class RAFTModelManager:
                 if cancel_check is not None:
                     cancel_check()
                 chunk = pair_indices[start:start + batch_pairs]
+                n_real = len(chunk)
+                if use_compiled and n_real < batch_pairs:
+                    # Repeat the last pair so the final batch has the same shape as the
+                    # others: a new shape would make torch.compile compile again.
+                    chunk = chunk + [chunk[-1]] * (batch_pairs - n_real)
                 batch_0, batch_1 = [], []
                 
                 for (t0, t1) in chunk:
@@ -2345,10 +2495,10 @@ class RAFTModelManager:
                 with torch.no_grad():
                     if use_amp:
                         with torch.amp.autocast('cuda'):
-                            pred = self.model(I0p, I1p)
+                            pred = model(I0p, I1p)
                             flow = pred[-1] if isinstance(pred, (list, tuple)) else pred
                     else:
-                        pred = self.model(I0p, I1p)
+                        pred = model(I0p, I1p)
                         flow = pred[-1] if isinstance(pred, (list, tuple)) else pred
                 
                 flow = flow[..., :H, :W]
@@ -2356,7 +2506,7 @@ class RAFTModelManager:
                 flow_perm = flow.permute(0, 2, 3, 1)
                 flow_np = (flow_perm if flow_perm.is_contiguous() else flow_perm.contiguous()).cpu().numpy()
                 
-                for k, (t0, _) in enumerate(chunk):
+                for k, (t0, _) in enumerate(chunk[:n_real]):
                     flows[t0] = flow_np[k]
                 
                 # Clean up this batch's tensors immediately
@@ -3387,13 +3537,29 @@ class TrackingServer:
     
     def _start_unix_server(self):
         """Start Unix socket server (Linux/Mac)."""
-        # Remove old socket if exists
+        # Remove a socket left behind by a server that exited, but never take over
+        # the socket of one that is still running (a second RIPPLE window).
         if os.path.exists(self.socket_path):
-            os.unlink(self.socket_path)
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.settimeout(1)
+            try:
+                probe.connect(self.socket_path)
+            except OSError:
+                os.unlink(self.socket_path)
+            else:
+                raise SystemExit(f"Another tracking server is already listening on {self.socket_path}")
+            finally:
+                probe.close()
         
         # Create Unix socket
         self.server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.server_socket.bind(self.socket_path)
+        try:
+            self.server_socket.bind(self.socket_path)
+        except OSError as exc:
+            raise SystemExit(
+                f"Cannot create the engine's socket at {self.socket_path} ({exc}). Unix socket "
+                "paths must stay under about 100 characters; choose a shorter Socket path in "
+                "Settings (or SOCKET_PATH), such as /tmp/ripple-env.sock.")
         self.server_socket.listen(5)  # Allow multiple pending connections for cancel commands
         self.running = True
         
@@ -3403,15 +3569,18 @@ class TrackingServer:
         import threading
         
         # Handle connections - use threading to allow cancel commands during operations
-        while self.running:
-            try:
-                conn, _ = self.server_socket.accept()
-                # Handle client in a thread so we can accept cancel commands
-                client_thread = threading.Thread(target=self._handle_client, args=(conn,), daemon=True)
-                client_thread.start()
-            except Exception as e:
-                if self.running:
-                    print(f"ERROR handling client: {e}", file=sys.stderr)
+        try:
+            while self.running:
+                try:
+                    conn, _ = self.server_socket.accept()
+                    # Handle client in a thread so we can accept cancel commands
+                    client_thread = threading.Thread(target=self._handle_client, args=(conn,), daemon=True)
+                    client_thread.start()
+                except Exception as e:
+                    if self.running:
+                        print(f"ERROR handling client: {e}", file=sys.stderr)
+        finally:
+            self.stop()  # never leave the socket file behind
     
     def _start_tcp_server(self):
         """Start TCP socket server (Windows)."""
@@ -3419,8 +3588,18 @@ class TrackingServer:
         
         # Create TCP socket
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.server_socket.bind((self.tcp_host, self.tcp_port))
+        if sys.platform == "win32":
+            # On Windows SO_REUSEADDR lets a second server take a port that is
+            # still listening; exclusive use makes the second bind fail instead.
+            self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            self.server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self.server_socket.bind((self.tcp_host, self.tcp_port))
+        except OSError as exc:
+            raise SystemExit(
+                f"Cannot listen on {self.tcp_host}:{self.tcp_port} ({exc}). Another tracking "
+                "server, or another program, is already using this port.")
         self.server_socket.listen(5)  # Allow multiple pending connections for cancel commands
         self.running = True
         
@@ -3428,16 +3607,19 @@ class TrackingServer:
         print("Ready to accept tracking requests...")
         
         # Handle connections - use threading to allow cancel commands during operations
-        while self.running:
-            try:
-                conn, addr = self.server_socket.accept()
-                print(f"  Connection from {addr}")
-                # Handle client in a thread so we can accept cancel commands
-                client_thread = threading.Thread(target=self._handle_client, args=(conn,), daemon=True)
-                client_thread.start()
-            except Exception as e:
-                if self.running:
-                    print(f"ERROR handling client: {e}", file=sys.stderr)
+        try:
+            while self.running:
+                try:
+                    conn, addr = self.server_socket.accept()
+                    print(f"  Connection from {addr}")
+                    # Handle client in a thread so we can accept cancel commands
+                    client_thread = threading.Thread(target=self._handle_client, args=(conn,), daemon=True)
+                    client_thread.start()
+                except Exception as e:
+                    if self.running:
+                        print(f"ERROR handling client: {e}", file=sys.stderr)
+        finally:
+            self.stop()
     
     def _handle_client(self, conn):
         """Handle a client connection."""
@@ -3477,9 +3659,16 @@ class TrackingServer:
             if command == "status":
                 busy = self._operation_in_progress.is_set()
                 response = {
-                    "status": "ok", 
+                    "status": "ok",
                     "busy": busy,
-                    "message": "Operation in progress" if busy else "Server idle"
+                    "message": "Operation in progress" if busy else "Server idle",
+                    "execution_mode": getattr(self, "execution_mode", None),
+                    "cuda_available": bool(torch.cuda.is_available()),
+                    "device": str(getattr(self.model_manager, "device", "cpu")),
+                    "gpu_problem": (raft_unavailable_message()
+                                    if getattr(self, "execution_mode", None) == "cpu" else None),
+                    "python": sys.executable,
+                    "pid": os.getpid(),
                 }
                 response_data = json.dumps(response).encode('utf-8') + b"\n"
                 conn.sendall(response_data)
@@ -3563,7 +3752,11 @@ class TrackingServer:
                     response = self._finetune_locotrack(request)
                 elif command == "stop":
                     response = {"status": "ok", "message": "stopping"}
-                    self.running = False
+                    # _exit_now() ends the process once the reply is sent. Clearing
+                    # self.running here let the accept loop end first, and Python's
+                    # exit then killed this thread before it replied or removed the
+                    # socket file.
+                    self._exit_after_reply = True
                 else:
                     response = {"status": "error", "message": f"Unknown command: {command}"}
             except OperationCancelledError as e:
@@ -3592,7 +3785,7 @@ class TrackingServer:
 
             error_type = type(e).__name__
             error_msg = raw_msg
-            if raw_msg and not raw_msg.startswith(error_type):
+            if raw_msg and not raw_msg.startswith(error_type) and not isinstance(e, UserFacingError):
                 error_msg = f"{error_type}: {raw_msg}"
 
             # Provide more helpful message for OOM errors
@@ -3625,6 +3818,21 @@ class TrackingServer:
                 pass
         finally:
             conn.close()
+        if getattr(self, "_exit_after_reply", False):
+            self._exit_now()
+
+    def _exit_now(self):
+        """Release the socket and end the process (called after answering "stop")."""
+        print("Stop requested: shutting down the tracking server.")
+        try:
+            self.stop()
+        except Exception:
+            pass
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # accept() in the main thread does not wake up when the socket closes on
+        # every OS, so end the process here. The OS frees GPU memory on exit.
+        os._exit(0)
     
     def start_socket_server(self):
         """Start the Unix socket server."""
@@ -3671,13 +3879,9 @@ class TrackingServer:
             for i in range(gpu_count):
                 props = torch.cuda.get_device_properties(i)
                 # Get memory info
-                try:
-                    mem_total = props.total_memory / (1024 ** 3)  # GB
-                    torch.cuda.set_device(i)
-                    mem_free = (props.total_memory - torch.cuda.memory_reserved(i)) / (1024 ** 3)
-                except:
-                    mem_total = 0
-                    mem_free = 0
+                # No set_device here: listing GPUs must not switch the active one.
+                mem_total = props.total_memory / (1024 ** 3)  # GB
+                mem_free = get_available_gpu_memory_gb(i)
                 
                 gpus.append({
                     "index": i,
@@ -4100,7 +4304,12 @@ class TrackingServer:
             available_mb < LOW_MEMORY_THRESHOLD_MB
         )
         
-        if use_float16:
+        if isinstance(flows, MemoryEfficientFlowArray):
+            # Already compact (load_flows_memory_efficient made the same choice when
+            # it read the file): keep it. Wrapping it again used to fail, and the
+            # engine then recomputed RAFT flow that was already on disk.
+            flows_np = flows
+        elif use_float16:
             flows_np = MemoryEfficientFlowArray(flows, use_float16=True)
             saved_mb = flows_np.memory_savings_mb()
             print(f"  💾 Using float16 storage: {flows_np.nbytes/(1024*1024):.0f} MB "
@@ -4483,6 +4692,9 @@ class TrackingServer:
         Note: If the video resolution would exceed available GPU memory, this method
               will automatically downscale to a safe resolution.
         """
+        if isinstance(self.model_manager, CPUModelManager):
+            # The CPU manager computes DIS; saving that as "raft" mislabels the cache.
+            raise UserFacingError(raft_unavailable_message())
         print(f"Computing RAFT optical flow for {video_path}")
         if target_width and target_height:
             print(f"Using target resolution: {target_width}x{target_height}")
@@ -4600,7 +4812,7 @@ class TrackingServer:
         self.video_metadata[video_path] = metadata
         
         # Compute memory estimate for error message
-        available_gpu = get_available_gpu_memory_gb() if torch.cuda.is_available() else 0
+        available_gpu = get_available_gpu_memory_gb() if gpu_backend_available() else 0
         estimated_mem = estimate_raft_memory_gb(H, W)
 
         # Ensure RAFT model is loaded (may have been unloaded to free VRAM)
@@ -8603,13 +8815,19 @@ class TrackingServer:
         }
     
     def stop(self):
-        """Stop the server."""
+        """Stop the server: close the listening socket and remove its file (safe to repeat)."""
         self.running = False
         if self.server_socket:
-            self.server_socket.close()
+            try:
+                self.server_socket.close()
+            except OSError:
+                pass
         # Only try to unlink socket file for Unix socket mode
-        if not self.use_tcp and self.socket_path and os.path.exists(self.socket_path):
-            os.unlink(self.socket_path)
+        if not self.use_tcp and self.socket_path:
+            try:
+                os.unlink(self.socket_path)
+            except FileNotFoundError:
+                pass
 
 
 # =============================================================================
@@ -8642,7 +8860,7 @@ def main():
     )
     parser.add_argument(
         "--device",
-        choices=["cuda", "cpu", "auto"],
+        choices=["cuda", "mps", "cpu", "auto"],
         default="auto",
         help="Device to use"
     )
@@ -8667,14 +8885,20 @@ def main():
     # Determine execution mode
     execution_mode = args.mode
     if execution_mode == "auto":
-        execution_mode = "gpu" if torch.cuda.is_available() else "cpu"
+        execution_mode = "gpu" if gpu_backend_available() else "cpu"
     
-    # Setup device based on execution mode
+    # Setup device based on execution mode: NVIDIA (CUDA), then Apple Silicon (MPS)
     if args.device == "auto":
         if execution_mode == "gpu" and torch.cuda.is_available():
             device = torch.device("cuda")
+        elif execution_mode == "gpu" and mps_available():
+            device = torch.device("mps")
         else:
             device = torch.device("cpu")
+            if execution_mode == "gpu":
+                # Asked for GPU mode but no GPU is usable: run as CPU mode, and the
+                # app explains why (status reports gpu_problem).
+                execution_mode = "cpu"
     else:
         device = torch.device(args.device)
     
@@ -8684,6 +8908,7 @@ def main():
     print(f"Execution Mode: {execution_mode.upper()}")
     print(f"PyTorch version: {torch.__version__}")
     print(f"CUDA available: {torch.cuda.is_available()}")
+    print(f"Apple GPU (MPS) available: {mps_available()}")
     if torch.cuda.is_available():
         print(f"CUDA version: {torch.version.cuda}")
         print(f"CUDA device count: {torch.cuda.device_count()}")
@@ -8710,7 +8935,10 @@ def main():
     if execution_mode == "gpu":
         print(f"Model: RAFT {args.model}")
     
-    # Determine if using TCP mode (Windows) or Unix socket mode (Linux/Mac)
+    # Determine if using TCP mode (Windows) or Unix socket mode (Linux/Mac).
+    # Windows Python has no Unix sockets, so it always uses TCP.
+    if args.tcp_host is None and sys.platform == "win32":
+        args.tcp_host = "127.0.0.1"
     use_tcp = args.tcp_host is not None
     if use_tcp:
         print(f"Socket: TCP {args.tcp_host}:{args.tcp_port}")

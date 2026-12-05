@@ -243,8 +243,14 @@ function Resolve-RippleConda {
         (Join-Path $env:USERPROFILE "Miniconda3\Scripts\conda.exe"),
         (Join-Path $env:USERPROFILE "anaconda3\Scripts\conda.exe"),
         (Join-Path $env:USERPROFILE "Anaconda3\Scripts\conda.exe"),
+        (Join-Path $env:USERPROFILE "miniforge3\Scripts\conda.exe"),
+        (Join-Path $env:USERPROFILE "mambaforge\Scripts\conda.exe"),
         (Join-Path $env:LOCALAPPDATA "miniconda3\Scripts\conda.exe"),
-        (Join-Path $env:PROGRAMDATA "miniconda3\Scripts\conda.exe")
+        (Join-Path $env:LOCALAPPDATA "miniforge3\Scripts\conda.exe"),
+        (Join-Path $env:LOCALAPPDATA "anaconda3\Scripts\conda.exe"),
+        (Join-Path $env:PROGRAMDATA "miniconda3\Scripts\conda.exe"),
+        (Join-Path $env:PROGRAMDATA "miniforge3\Scripts\conda.exe"),
+        (Join-Path $env:PROGRAMDATA "anaconda3\Scripts\conda.exe")
     )
     if ($env:CONDA_EXE) { $candidates = @($env:CONDA_EXE) + $candidates }
     foreach ($c in $candidates) {
@@ -410,12 +416,22 @@ function Write-RippleCondaStamp {
 }
 
 function Get-RippleMissingModules {
-    $modules = @("numpy", "scipy", "pandas", "tifffile", "cv2", "trackpy", "torch")
+    # Everything the tracking server imports when it starts, checked in one
+    # Python process (importing torch once is slow enough).
+    $modules = @("numpy", "scipy", "pandas", "tifffile", "cv2", "trackpy", "torch", "mediapy", "psutil", "skimage")
     if ($GpuMode -eq "gpu") { $modules += "torchvision" }
-    $missing = @()
-    foreach ($module in $modules) {
-        Invoke-RippleNative "python" @("-c", "import $module") | Out-Null
-        if ($LASTEXITCODE -ne 0) { $missing += $module }
+    $checker = Join-Path $ProjectDir "scripts\lib\check_modules.py"
+    $out = Invoke-RippleNative "python" (@($checker) + $modules)
+    $line = $out -split "`n" | Where-Object { $_ -match '^MISSING:' } | Select-Object -Last 1
+    if ($LASTEXITCODE -ne 0 -or -not $line) {
+        $missing = $modules  # no working Python in the environment
+    } else {
+        $missing = @(($line -replace '^MISSING:', '').Trim() -split '\s+' | Where-Object { $_ })
+    }
+    # GPU mode needs a PyTorch build that can use this GPU and driver.
+    if ($GpuMode -eq "gpu") {
+        Invoke-RippleNative "python" @((Join-Path $ProjectDir "scripts\lib\ensure_torch.py"), "--check") | Out-Null
+        if ($LASTEXITCODE -ne 0) { $missing += "torch-for-this-GPU" }
     }
     return $missing
 }
@@ -487,9 +503,10 @@ switch ($Action) {
                 exit 0
             }
             if (-not $stampHash) {
-                Write-RippleCondaStamp
-                Write-Host "  [OK] Existing ripple-env environment validated; stamp written"
-                exit 0
+                # An environment from an older RIPPLE (or made by hand) may lack
+                # packages this check does not import; install the requirements once.
+                Write-Host "  [!] ripple-env has not been checked against the requirements yet; installing them"
+                exit 2
             }
             Write-Host "  [!] Requirements changed since last install; refreshing dependencies"
             exit 2
@@ -503,6 +520,11 @@ switch ($Action) {
         $req = Get-RippleReqFile
         if ($GpuMode -eq "gpu" -and (Test-Path $req)) {
             Write-Host "  Installing GPU packages (this may take a few minutes)..."
+            # PyPI only has CPU-only PyTorch for Windows. Install a CUDA build
+            # that matches this GPU and driver first; the requirements below
+            # then treat torch as already satisfied.
+            & python (Join-Path $ProjectDir "scripts\lib\ensure_torch.py") --install
+            if ($LASTEXITCODE -ne 0) { exit 1 }
         } else {
             Write-Host "  Installing CPU packages..."
             if (-not (Test-Path $req)) {

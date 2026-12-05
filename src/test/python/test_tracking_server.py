@@ -3,12 +3,14 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -46,14 +48,20 @@ class TrackingServerRegressionTest(unittest.TestCase):
                 "output_path": str(self.output / "result.json"), **kwargs}
 
     def exchange(self, request):
+        # Serve on another thread, as the engine does for a client in another
+        # process: macOS socket buffers hold only 8 KB, so a larger reply waits
+        # in sendall until the client reads it.
         client, server = socket.socketpair()
+        handler = threading.Thread(target=self.server._handle_client, args=(server,), daemon=True)
         with client:
-            client.settimeout(5)
+            handler.start()
+            client.settimeout(120)
             client.sendall(json.dumps(request).encode("utf-8") + b"\n")
             client.shutdown(socket.SHUT_WR)
-            self.server._handle_client(server)
             with client.makefile("r", encoding="utf-8") as response:
-                return json.load(response)
+                reply = json.load(response)
+            handler.join(timeout=60)
+        return reply
 
     def test_cache_never_substitutes_another_clip_or_full_video(self):
         entry = self.cache_flow()
@@ -151,12 +159,25 @@ class TrackingServerRegressionTest(unittest.TestCase):
 
     def test_cached_raft_clip_does_not_recompute_or_lose_frame_range(self):
         flow_file = self.output / "neurons_raft_32x32_f10-13_optical_flow.npz"
-        np.savez(flow_file, flows=np.zeros((3, 32, 32, 2), np.float32),
+        flows = np.random.default_rng(0).normal(size=(3, 32, 32, 2)).astype(np.float32)
+        np.savez(flow_file, flows=flows,
                  original_shape=(20, 32, 32), resized_shape=(4, 32, 32), is_avi=False, method="raft")
-        with patch.object(self.server, "_compute_flow_from_video", side_effect=AssertionError("Unneeded recompute")):
-            result = self.server._compute_flow(self.request(output_path=str(self.output)))
-        self.assertEqual("ok", result["status"])
-        self.assertEqual((3, 32, 32, 2), self.server._get_cached_flow(self.video, self.request())["flows_np"].shape)
+        # A long video's flow (over FLOAT16_THRESHOLD_MB) and a computer with little
+        # free RAM both load the file as float16; that used to force a recompute.
+        plenty = lambda: 64_000  # noqa: E731 - MB free, whatever this machine has
+        conditions = {"small flow, plenty of RAM": {"get_available_memory_mb": plenty},
+                      "large flow": {"FLOAT16_THRESHOLD_MB": 0, "get_available_memory_mb": plenty},
+                      "little free RAM": {"get_available_memory_mb": lambda: 1000}}
+        for name, patches in conditions.items():
+            with self.subTest(name), patch.multiple(backend, **patches), \
+                    patch.object(self.server, "_compute_flow_from_video",
+                                 side_effect=AssertionError("Unneeded recompute")):
+                self.server.flow_cache.clear()
+                result = self.server._compute_flow(self.request(output_path=str(self.output)))
+                self.assertEqual("ok", result["status"])
+                cached = self.server._get_cached_flow(self.video, self.request())["flows_np"]
+                self.assertEqual((3, 32, 32, 2), cached.shape)
+                np.testing.assert_allclose(np.asarray(cached), flows, atol=1e-2)
 
     def test_segment_cache_invalidated_when_flow_changes(self):
         self.cache_flow()
@@ -348,11 +369,167 @@ class TrackingServerRegressionTest(unittest.TestCase):
                 self.assertIn("Split video into clips", result["message"])
                 self.assertFalse(self.server._operation_in_progress.is_set())
 
+    def test_raft_on_cpu_engine_explains_instead_of_saving_dis_as_raft(self):
+        tifffile.imwrite(self.video, self.moving_blob())
+        result = self.exchange({"command": "compute_flow", "video_path": self.video,
+                                "output_path": str(self.output), "save_to_disk": True})
+        self.assertEqual("error", result["status"])
+        self.assertIn("RAFT optical flow needs an NVIDIA GPU", result["message"])
+        self.assertFalse(result["message"].startswith("UserFacingError"), result["message"])
+        self.assertEqual([], list(self.output.glob("*_raft_*")))
+
+    def test_status_reports_engine_mode_and_python(self):
+        self.server.execution_mode = "cpu"
+        result = self.exchange({"command": "status"})
+        self.assertEqual("cpu", result["execution_mode"])
+        self.assertEqual(sys.executable, result["python"])
+        self.assertIn("pid", result)
+
     def test_loading_float16_flow_does_not_copy_it(self):
         flows = np.zeros((3, 8, 8, 2), dtype=np.float16)
         with patch.object(backend, "FLOAT16_THRESHOLD_MB", 0):
             loaded = backend.load_flows_memory_efficient(flows)
         self.assertIs(flows, loaded.get_raw())
+
+
+
+class RaftCompiledModelTest(unittest.TestCase):
+    """torch.compile compiles on first use; RAFT must survive that failing."""
+
+    class Eager(backend.torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.batches = []
+
+        def forward(self, i0, i1):
+            self.batches.append(i0.shape[0])
+            return [backend.torch.zeros(i0.shape[0], 2, i0.shape[2], i0.shape[3])]
+
+    class Compiled:
+        """Stands in for torch.compile's wrapper (which keeps the original as _orig_mod)."""
+
+        def __init__(self, eager, error=None):
+            self._orig_mod, self.error, self.batches = eager, error, []
+
+        def __call__(self, i0, i1):
+            if self.error:
+                raise self.error
+            self.batches.append(i0.shape[0])
+            return self._orig_mod(i0, i1)
+
+    def manager(self, model, min_pairs=0):
+        m = backend.RAFTModelManager.__new__(backend.RAFTModelManager)
+        m.device, m.model, m._model_compiled = backend.torch.device("cpu"), model, True
+        m._compile_min_pairs = min_pairs
+        return m
+
+    def test_short_requests_skip_the_compiled_model(self):
+        eager = self.Eager()
+        compiled = self.Compiled(eager)
+        m = self.manager(compiled, min_pairs=500)
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.compute_optical_flow(np.zeros((6, 16, 24), np.float32), batch_pairs=2)
+        self.assertEqual([], compiled.batches)  # never compiled for 5 pairs
+        self.assertEqual([2, 2, 1], eager.batches)
+        self.assertIs(compiled, m.model)  # still available for long requests
+
+    def test_compile_failure_on_first_use_falls_back_to_the_plain_model(self):
+        eager = self.Eager()
+        m = self.manager(self.Compiled(eager, RuntimeError("Cannot find a working triton installation")))
+        with contextlib.redirect_stdout(io.StringIO()):
+            flows = m.compute_optical_flow(np.zeros((4, 16, 24), np.float32), batch_pairs=2)
+        self.assertEqual((3, 16, 24, 2), flows.shape)
+        self.assertIs(eager, m.model)
+        self.assertFalse(m._model_compiled)
+        self.assertEqual([2, 1], eager.batches)  # the plain model needs no padding
+
+    def test_compiled_model_always_sees_full_batches(self):
+        compiled = self.Compiled(self.Eager())
+        m = self.manager(compiled)
+        with contextlib.redirect_stdout(io.StringIO()):
+            flows = m.compute_optical_flow(np.zeros((6, 16, 24), np.float32), batch_pairs=2)
+        self.assertEqual((5, 16, 24, 2), flows.shape)
+        self.assertEqual([2, 2, 2], compiled.batches)
+
+    def test_out_of_memory_is_not_mistaken_for_a_compile_failure(self):
+        m = self.manager(self.Compiled(self.Eager(), backend.torch.cuda.OutOfMemoryError("out of memory")))
+        with self.assertRaises(backend.torch.cuda.OutOfMemoryError):
+            m.compute_optical_flow(np.zeros((3, 16, 24), np.float32), batch_pairs=2)
+        self.assertTrue(m._model_compiled)
+
+
+@unittest.skipIf(sys.platform == "win32", "Unix-socket server lifecycle")
+class ServerProcessTest(unittest.TestCase):
+    """Run the real server as a process: start, refuse to share a socket, stop."""
+
+    SERVER = Path(__file__).resolve().parents[2] / "main" / "python" / "tracking_server.py"
+
+    def setUp(self):
+        # Short directory name: Unix socket paths are limited to about 100 bytes.
+        self.temp = tempfile.mkdtemp(prefix="rs")
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.temp, ignore_errors=True))
+        self.sock = os.path.join(self.temp, "s.sock")
+        self.procs = []
+        self.addCleanup(self.kill_all)
+
+    def kill_all(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(10)
+
+    def start_server(self):
+        proc = subprocess.Popen(
+            [sys.executable, str(self.SERVER), "--socket", self.sock, "--mode", "cpu", "--device", "cpu"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+        self.procs.append(proc)
+        return proc
+
+    def wait_until_listening(self, proc, timeout=90):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                self.fail("server exited during startup:\n" + proc.stdout.read())
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.connect(self.sock)
+                    return
+            except OSError:
+                time.sleep(0.2)
+        self.fail("server did not start listening")
+
+    def send(self, request):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(30)
+            client.connect(self.sock)
+            client.sendall(json.dumps(request).encode("utf-8") + b"\n")
+            client.shutdown(socket.SHUT_WR)
+            with client.makefile("r", encoding="utf-8") as reply:
+                return json.load(reply)
+
+    def test_stop_ends_the_process_and_removes_the_socket(self):
+        proc = self.start_server()
+        self.wait_until_listening(proc)
+        self.assertEqual("ok", self.send({"command": "stop"})["status"])
+        self.assertEqual(0, proc.wait(timeout=10))
+        self.assertFalse(os.path.exists(self.sock))
+
+    def test_second_server_does_not_take_over_a_live_socket(self):
+        first = self.start_server()
+        self.wait_until_listening(first)
+        second = self.start_server()
+        output, _ = second.communicate(timeout=90)
+        self.assertNotEqual(0, second.returncode)
+        self.assertIn("already listening", output)
+        self.assertEqual("pong", self.send({"command": "ping"})["message"])
+
+    def test_socket_left_by_a_dead_server_is_replaced(self):
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(self.sock)
+        stale.close()  # the file stays, nobody listens
+        proc = self.start_server()
+        self.wait_until_listening(proc)
+        self.assertEqual("pong", self.send({"command": "ping"})["message"])
 
 
 if __name__ == "__main__":

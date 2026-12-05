@@ -13,9 +13,16 @@ REM This script does NOT uninstall:
 REM   - System Java/JDK the user already had
 REM   - Conda/Miniconda/Anaconda (including %USERPROFILE%\miniconda3)
 REM   - System-installed Maven
+REM
+REM Usage: uninstall.bat [--yes]   (--yes, or RIPPLE_ASSUME_YES=1, skips the question)
 REM =============================================================================
 
 setlocal EnableDelayedExpansion
+
+set "ASSUME_YES=0"
+if /i "%~1"=="--yes" set "ASSUME_YES=1"
+if /i "%~1"=="-y" set "ASSUME_YES=1"
+if "%RIPPLE_ASSUME_YES%"=="1" set "ASSUME_YES=1"
 
 echo.
 echo +==========================================================+
@@ -33,7 +40,8 @@ echo.
 echo The source code and configuration files will be preserved.
 echo.
 
-set /p "CONFIRM=Are you sure you want to continue? [y/N]: "
+set "CONFIRM=y"
+if not "%ASSUME_YES%"=="1" set /p "CONFIRM=Are you sure you want to continue? [y/N]: "
 if /i not "%CONFIRM%"=="y" (
     echo.
     echo Uninstall cancelled.
@@ -47,9 +55,28 @@ echo.
 
 cd /d "%~dp0"
 
+REM RIPPLE's Java keeps files in tools\ and target\ open, and Windows cannot delete them.
+powershell -NoProfile -Command "if (Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'java*' -and $_.CommandLine -and $_.CommandLine.Contains('ripple.jar') }) { exit 1 }"
+if errorlevel 1 (
+    echo RIPPLE is still open. Close it, then run uninstall again.
+    if not "%ASSUME_YES%"=="1" pause
+    exit /b 1
+)
+
 REM =============================================================================
 REM Initialize Conda (needed to remove environment)
 REM =============================================================================
+REM Start with the conda the installer found, wherever it lives.
+set "CONDA_BASE="
+if exist "%~dp0tools\ripple-preflight.env" (
+    for /f "usebackq tokens=1,* delims==" %%A in ("%~dp0tools\ripple-preflight.env") do (
+        if /i "%%A"=="CONDA_LOCATION" if not "%%B"=="" for %%I in ("%%B") do for %%J in ("%%~dpI..") do set "CONDA_BASE=%%~fJ"
+    )
+)
+if defined CONDA_BASE if exist "!CONDA_BASE!\Scripts\activate.bat" (
+    call "!CONDA_BASE!\Scripts\activate.bat" "!CONDA_BASE!"
+    goto conda_ready
+)
 if exist "%USERPROFILE%\miniconda3\Scripts\activate.bat" (
     call "%USERPROFILE%\miniconda3\Scripts\activate.bat" "%USERPROFILE%\miniconda3"
 ) else if exist "%USERPROFILE%\Miniconda3\Scripts\activate.bat" (
@@ -68,6 +95,12 @@ if exist "%USERPROFILE%\miniconda3\Scripts\activate.bat" (
         call "!CONDA_DIR!\Scripts\activate.bat" "!CONDA_DIR!"
     )
 )
+
+:conda_ready
+
+REM Stop the tracking engine first: its python.exe keeps the environment's files
+REM open, and removing the environment underneath it fails on Windows.
+if exist "%~dp0scripts\run_persistent_tracking.bat" call "%~dp0scripts\run_persistent_tracking.bat" stop >nul 2>&1
 
 REM =============================================================================
 REM Remove Conda environment
@@ -90,8 +123,12 @@ REM ============================================================================
 REM Remove desktop shortcut
 REM =============================================================================
 echo [2/6] Removing desktop shortcut...
-if exist "%USERPROFILE%\Desktop\RIPPLE.lnk" (
-    del "%USERPROFILE%\Desktop\RIPPLE.lnk" 2>nul
+REM Ask Windows for the Desktop, as quickstart does: it is often moved into OneDrive.
+set "DESKTOP_DIR="
+for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')"`) do set "DESKTOP_DIR=%%D"
+if not defined DESKTOP_DIR set "DESKTOP_DIR=%USERPROFILE%\Desktop"
+if exist "%DESKTOP_DIR%\RIPPLE.lnk" (
+    del "%DESKTOP_DIR%\RIPPLE.lnk" 2>nul
     echo   [OK] Desktop shortcut removed
 ) else (
     echo   [OK] Desktop shortcut not found
@@ -126,7 +163,11 @@ REM ============================================================================
 echo [4/6] Removing build artifacts...
 if exist "%~dp0target" (
     rmdir /s /q "%~dp0target" 2>nul
-    echo   [OK] target/ directory removed
+    if exist "%~dp0target" (
+        echo   [WARN] Could not remove target\
+    ) else (
+        echo   [OK] target/ directory removed
+    )
 ) else (
     echo   [OK] target/ directory not found
 )
@@ -137,7 +178,11 @@ REM ============================================================================
 echo [5/6] Removing portable tools and install stamp...
 if exist "%~dp0tools" (
     rmdir /s /q "%~dp0tools" 2>nul
-    echo   [OK] tools/ directory removed ^(portable JDK/Maven^)
+    if exist "%~dp0tools" (
+        echo   [WARN] Could not remove tools\
+    ) else (
+        echo   [OK] tools/ directory removed ^(portable JDK/Maven^)
+    )
 ) else (
     echo   [OK] tools/ directory not found
 )
@@ -171,6 +216,6 @@ echo.
 echo Source code and configuration files have been preserved.
 echo You can delete this folder to completely remove RIPPLE.
 echo.
-pause
+if not "%ASSUME_YES%"=="1" pause
 
 endlocal

@@ -13,7 +13,17 @@
 #   - System Java/JDK the user already had
 #   - Conda/Miniconda/Anaconda (including ~/miniconda3)
 #   - System-installed Maven
+#
+# Usage: bash uninstall.sh [--yes]   (--yes, or RIPPLE_ASSUME_YES=1, skips the question)
 # =============================================================================
+
+ASSUME_YES="${RIPPLE_ASSUME_YES:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --yes|-y) ASSUME_YES=1 ;;
+        *) echo "Unknown option: $arg (use --yes to skip the question)"; exit 2 ;;
+    esac
+done
 
 # Colors
 RED='\033[0;31m'
@@ -40,7 +50,10 @@ echo ""
 echo "The source code and configuration files will be preserved."
 echo ""
 
-read -p "Are you sure you want to continue? [y/N]: " CONFIRM
+CONFIRM=y
+if [[ "$ASSUME_YES" != "1" ]]; then
+    read -r -p "Are you sure you want to continue? [y/N]: " CONFIRM
+fi
 if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
     echo ""
     echo "Uninstall cancelled."
@@ -53,100 +66,47 @@ echo ""
 
 # Get script directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+cd "$SCRIPT_DIR" || exit 1
+
+if pgrep -f "target/ripple.jar" >/dev/null 2>&1; then
+    echo -e "${YELLOW}RIPPLE is still open. Close it, then run uninstall again.${NC}"
+    exit 1
+fi
+
+# Stop the tracking engine first: it keeps the environment's files open.
+if [[ -f "${SCRIPT_DIR}/scripts/run_persistent_tracking.sh" ]]; then
+    bash "${SCRIPT_DIR}/scripts/run_persistent_tracking.sh" stop >/dev/null 2>&1 || true
+fi
 
 # Detect OS
 OS=$(uname -s)
 
 # =============================================================================
-# Initialize Conda (needed to remove environment)
+# Find conda the way the installer and launcher do
 # =============================================================================
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-ripple-env}"
-CONDA_BIN=""
-CONDA_SHELL_READY=false
-
-find_conda_bin() {
-    local candidates=()
-    local path
-
-    path="$(command -v conda 2>/dev/null || true)"
-    if [[ -n "$path" ]]; then
-        candidates+=("$path")
-    fi
-    if [[ -n "${CONDA_EXE:-}" ]]; then
-        candidates+=("${CONDA_EXE}")
-    fi
-
-    candidates+=(
-        "$HOME/miniconda3/bin/conda"
-        "$HOME/anaconda3/bin/conda"
-        "$HOME/miniforge3/bin/conda"
-        "$HOME/mambaforge/bin/conda"
-        "/opt/anaconda3/bin/conda"
-        "/opt/miniconda3/bin/conda"
-        "/opt/homebrew/Caskroom/miniconda/base/bin/conda"
-        "/opt/homebrew/Caskroom/miniforge/base/bin/conda"
-        "/opt/homebrew/Caskroom/mambaforge/base/bin/conda"
-        "/usr/local/Caskroom/miniconda/base/bin/conda"
-        "/usr/local/Caskroom/miniforge/base/bin/conda"
-    )
-
-    local c
-    for c in "${candidates[@]}"; do
-        if [[ -x "$c" ]]; then
-            echo "$c"
-            return 0
-        fi
-    done
-
-    # Try Homebrew Caskroom with version directories
-    local pattern
-    for pattern in "/opt/homebrew/Caskroom/miniconda"/*/base/bin/conda \
-                   "/opt/homebrew/Caskroom/miniforge"/*/base/bin/conda \
-                   "/opt/homebrew/Caskroom/mambaforge"/*/base/bin/conda \
-                   "/usr/local/Caskroom/miniconda"/*/base/bin/conda \
-                   "/usr/local/Caskroom/miniforge"/*/base/bin/conda; do
-        for c in $pattern; do
-            if [[ -x "$c" ]]; then
-                echo "$c"
-                return 0
-            fi
-        done
-    done
-
-    return 1
-}
-
-init_conda_shell() {
-    local conda_bin="$1"
-    local hook
-    if [[ -z "$conda_bin" ]]; then
-        return 1
-    fi
-    hook="$("${conda_bin}" shell.bash hook 2>/dev/null)" || return 1
-    eval "$hook" >/dev/null 2>&1 || return 1
-    return 0
-}
-
-CONDA_BIN="$(find_conda_bin || true)"
-if [[ -n "$CONDA_BIN" ]]; then
-    if init_conda_shell "$CONDA_BIN"; then
-        CONDA_SHELL_READY=true
-    fi
+# shellcheck source=scripts/lib/bootstrap_tools.sh
+source "${SCRIPT_DIR}/scripts/lib/bootstrap_tools.sh"
+# RIPPLE.sh records the conda that holds the environment; use it before guessing.
+if [[ -z "${RIPPLE_CONDA_EXE:-}" && -f "${SCRIPT_DIR}/RIPPLE.sh" ]]; then
+    RIPPLE_CONDA_EXE="$(bash -c 'eval "$(grep -m1 "^export RIPPLE_CONDA_EXE=" "$1")" 2>/dev/null; printf %s "${RIPPLE_CONDA_EXE:-}"' _ "${SCRIPT_DIR}/RIPPLE.sh")"
+    export RIPPLE_CONDA_EXE
+fi
+CONDA_READY=false
+if ripple_init_conda_shell >/dev/null 2>&1; then
+    CONDA_READY=true
 fi
 
 # =============================================================================
 # Remove Conda environment
 # =============================================================================
 echo -e "${BLUE}[1/6] Removing conda environment...${NC}"
-if [[ -z "$CONDA_BIN" ]]; then
+if [[ "$CONDA_READY" != "true" ]]; then
     echo -e "  ${YELLOW}!${NC} Conda not found. Skipping env removal."
     echo -e "    If you have conda installed, run: conda env remove -n ${CONDA_ENV_NAME}"
-elif "${CONDA_BIN}" env list 2>/dev/null | grep -Eq "^[* ]*${CONDA_ENV_NAME}[[:space:]]"; then
-    if [[ "${CONDA_SHELL_READY}" == "true" ]]; then
-        conda deactivate 2>/dev/null || true
-    fi
-    if "${CONDA_BIN}" env remove -n "${CONDA_ENV_NAME}" -y >/dev/null 2>&1; then
+elif conda env list 2>/dev/null | grep -Eq "^[* ]*${CONDA_ENV_NAME}[[:space:]]"; then
+    conda deactivate 2>/dev/null || true
+    if conda env remove -n "${CONDA_ENV_NAME}" -y >/dev/null 2>&1; then
         echo -e "  ${GREEN}✓${NC} Conda environment '${CONDA_ENV_NAME}' removed"
     else
         echo -e "  ${YELLOW}!${NC} Could not remove conda environment '${CONDA_ENV_NAME}'"
@@ -208,8 +168,11 @@ echo -e "  ${GREEN}✓${NC} Removed $REMOVED_LAUNCHERS launcher file(s)"
 # =============================================================================
 echo -e "${BLUE}[4/6] Removing build artifacts...${NC}"
 if [[ -d "${SCRIPT_DIR}/target" ]]; then
-    rm -rf "${SCRIPT_DIR}/target"
-    echo -e "  ${GREEN}✓${NC} target/ directory removed"
+    if rm -rf "${SCRIPT_DIR}/target"; then
+        echo -e "  ${GREEN}✓${NC} target/ directory removed"
+    else
+        echo -e "  ${YELLOW}!${NC} Could not remove target/"
+    fi
 else
     echo -e "  ${GREEN}✓${NC} target/ directory not found"
 fi
@@ -219,8 +182,11 @@ fi
 # =============================================================================
 echo -e "${BLUE}[5/6] Removing portable tools and install stamp...${NC}"
 if [[ -d "${SCRIPT_DIR}/tools" ]]; then
-    rm -rf "${SCRIPT_DIR}/tools"
-    echo -e "  ${GREEN}✓${NC} tools/ directory removed (portable JDK/Maven)"
+    if rm -rf "${SCRIPT_DIR}/tools"; then
+        echo -e "  ${GREEN}✓${NC} tools/ directory removed (portable JDK/Maven)"
+    else
+        echo -e "  ${YELLOW}!${NC} Could not remove tools/"
+    fi
 else
     echo -e "  ${GREEN}✓${NC} tools/ directory not found"
 fi

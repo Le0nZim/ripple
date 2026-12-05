@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import threading
 import unittest
 
 import numpy as np
@@ -142,14 +143,20 @@ class AnchorTrackServerTest(unittest.TestCase):
         self.addCleanup(self.server._clear_video_accessor_cache)
 
     def exchange(self, request):
+        # Serve on another thread, as the engine does for a client in another
+        # process: macOS socket buffers hold only 8 KB, so a larger reply waits
+        # in sendall until the client reads it.
         client, server = socket.socketpair()
-        with client:
+        handler = threading.Thread(target=self.server._handle_client, args=(server,), daemon=True)
+        with client, quiet():
+            handler.start()
+            client.settimeout(600)
             client.sendall(json.dumps(request).encode("utf-8") + b"\n")
             client.shutdown(socket.SHUT_WR)
-            with quiet():
-                self.server._handle_client(server)
             with client.makefile("r", encoding="utf-8") as response:
-                return json.load(response)
+                reply = json.load(response)
+            handler.join(timeout=60)
+        return reply
 
     def compute_flow(self, path, downsample, **extra):
         flow = self.exchange({"command": "compute_dis_flow", "video_path": path, "save_to_disk": False,

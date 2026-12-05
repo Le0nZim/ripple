@@ -236,8 +236,11 @@ if [[ "$OS" == "Linux" ]]; then
     else
         echo -e "  ${YELLOW}!${NC} No NVIDIA GPU detected"
     fi
+elif [[ "$OS" == "Darwin" && "$APPLE_SILICON" == "true" ]]; then
+    echo -e "  ${GREEN}✓${NC} Apple Silicon GPU detected (used through Metal)"
+    GPU_AVAILABLE=true
 elif [[ "$OS" == "Darwin" ]]; then
-    echo -e "  ${YELLOW}!${NC} macOS detected - GPU mode not available"
+    echo -e "  ${YELLOW}!${NC} Intel Mac - GPU mode needs an Apple Silicon Mac or an NVIDIA GPU"
 else
     echo -e "  ${YELLOW}!${NC} No NVIDIA GPU detected"
 fi
@@ -256,18 +259,22 @@ elif [[ "$FORCE_GPU" == "1" ]]; then
         echo -e "  ${GREEN}✓${NC} GPU mode selected (--gpu)"
     else
         GPU_MODE="cpu"
-        echo -e "  ${YELLOW}!${NC} --gpu requested but no NVIDIA GPU found; using CPU mode"
+        echo -e "  ${YELLOW}!${NC} --gpu requested but no usable GPU found; using CPU mode"
     fi
 elif [[ "$GPU_AVAILABLE" == "true" && "$ASSUME_YES" == "1" ]]; then
     GPU_MODE="gpu"
-    echo -e "  ${GREEN}✓${NC} GPU mode selected (--yes with an NVIDIA GPU)"
+    echo -e "  ${GREEN}✓${NC} GPU mode selected (--yes with a usable GPU)"
 elif [[ "$GPU_AVAILABLE" == "true" ]]; then
     echo ""
     echo -e "  ${BOLD}Please select installation mode:${NC}"
     echo ""
     echo "    [1] GPU mode (recommended)"
     echo "        - Full functionality: RAFT, LocoTrack, TrackPy, DIS"
-    echo "        - Requires NVIDIA GPU with CUDA support"
+    if [[ "$OS" == "Darwin" ]]; then
+        echo "        - Uses the Apple Silicon GPU"
+    else
+        echo "        - Requires NVIDIA GPU with CUDA support"
+    fi
     echo ""
     echo "    [2] CPU mode"
     echo "        - Limited functionality: TrackPy, DIS optical flow"
@@ -297,8 +304,8 @@ elif [[ "$GPU_AVAILABLE" == "true" ]]; then
     done
 else
     GPU_MODE="cpu"
-    echo -e "  ${YELLOW}→${NC} CPU mode will be used (no NVIDIA GPU available)"
-    echo "    Note: RAFT and LocoTrack require an NVIDIA GPU"
+    echo -e "  ${YELLOW}→${NC} CPU mode will be used (no usable GPU found)"
+    echo "    Note: RAFT and LocoTrack need an NVIDIA GPU or an Apple Silicon Mac"
     echo "    TrackPy and DIS optical flow will be available"
 fi
 
@@ -330,15 +337,11 @@ if conda env list | grep -q "^${CONDA_ENV_NAME} "; then
     conda activate "${CONDA_ENV_NAME}"
 else
     echo "  Creating new environment '${CONDA_ENV_NAME}'..."
+    ENV_CREATED=1
     if [[ "$GPU_MODE" == "gpu" ]]; then
         ENV_FILE="conda/environment.yml"
     else
         ENV_FILE="conda/environment-cpu.yml"
-    fi
-
-    if [[ "$OS" == "Darwin" && "$APPLE_SILICON" == "true" ]]; then
-        echo -e "  ${YELLOW}Note:${NC} Apple Silicon detected. Some packages may be installed"
-        echo -e "        via Rosetta 2 emulation if ARM64 wheels are unavailable."
     fi
 
     if [[ -f "$ENV_FILE" ]]; then
@@ -357,10 +360,14 @@ fi
 # =============================================================================
 echo -e "\n${BLUE}[5/6] Installing dependencies...${NC}"
 
-set +e
-validate_conda_environment "$GPU_MODE" "$CONDA_ENV_NAME" "$SCRIPT_DIR"
-ENV_STATUS=$?
-set -e
+if [[ "${ENV_CREATED:-0}" == "1" ]]; then
+    ENV_STATUS=2  # a new environment has none of the packages yet; install them
+else
+    set +e
+    validate_conda_environment "$GPU_MODE" "$CONDA_ENV_NAME" "$SCRIPT_DIR"
+    ENV_STATUS=$?
+    set -e
+fi
 
 if [[ "$ENV_STATUS" -eq 0 ]]; then
     echo -e "  ${GREEN}✓${NC} Dependencies already installed"
@@ -436,10 +443,19 @@ fi
 
 if [[ "$NEED_BUILD" == "true" ]]; then
     echo "  Building Java application..."
+    build_goals=(package)
     if [[ "$FORCE_REBUILD" == "1" ]]; then
-        mvn clean package -DskipTests -q
-    else
-        mvn package -DskipTests -q
+        build_goals=(clean package)
+    fi
+    if ! mvn "${build_goals[@]}" -DskipTests -q; then
+        # The first build downloads Maven plugins; a dropped connection or a busy
+        # Maven Central (HTTP 429) is worth one more try.
+        echo -e "  ${YELLOW}!${NC} Build failed; trying once more in 20 seconds..."
+        sleep 20
+        if ! mvn package -DskipTests -q; then
+            echo -e "  ${RED}✗${NC} Maven build failed. Check your network connection and run quickstart again."
+            exit 1
+        fi
     fi
     echo -e "  ${GREEN}✓${NC} Build complete"
 else
@@ -478,77 +494,45 @@ if [[ -x "${SCRIPT_DIR}/tools/maven/bin/mvn" ]]; then
     export PATH="${SCRIPT_DIR}/tools/maven/bin:${PATH}"
 fi
 
-find_conda() {
-    local CONDA_PATHS=(
-        "$HOME/miniconda3/bin/conda"
-        "$HOME/anaconda3/bin/conda"
-        "$HOME/miniforge3/bin/conda"
-        "$HOME/mambaforge/bin/conda"
-        "/opt/homebrew/Caskroom/miniconda/base/bin/conda"
-        "/opt/homebrew/Caskroom/miniforge/base/bin/conda"
-        "/opt/homebrew/Caskroom/mambaforge/base/bin/conda"
-        "/usr/local/Caskroom/miniconda/base/bin/conda"
-        "/usr/local/Caskroom/miniforge/base/bin/conda"
-    )
-    local cpath pattern
-    for cpath in "${CONDA_PATHS[@]}"; do
-        if [[ -x "$cpath" ]]; then
-            echo "$cpath"
-            return 0
-        fi
-    done
-    for pattern in "/opt/homebrew/Caskroom/miniconda"/*/base/bin/conda \
-                   "/opt/homebrew/Caskroom/miniforge"/*/base/bin/conda \
-                   "/opt/homebrew/Caskroom/mambaforge"/*/base/bin/conda \
-                   "/usr/local/Caskroom/miniconda"/*/base/bin/conda \
-                   "/usr/local/Caskroom/miniforge"/*/base/bin/conda; do
-        for cpath in $pattern; do
-            if [[ -x "$cpath" ]]; then
-                echo "$cpath"
-                return 0
-            fi
-        done
-    done
-    return 1
-}
-
-if ! command -v conda &> /dev/null; then
-    CONDA_EXE=$(find_conda)
-    if [[ -n "$CONDA_EXE" ]]; then
-        eval "$($CONDA_EXE shell.bash hook)"
-    fi
-fi
-
-if command -v conda &> /dev/null; then
-    CONDA_BASE=$(conda info --base 2>/dev/null)
-    if [[ -f "$CONDA_BASE/etc/profile.d/conda.sh" ]]; then
-        # shellcheck disable=SC1091
-        source "$CONDA_BASE/etc/profile.d/conda.sh"
-    elif [[ -f "$CONDA_BASE/etc/profile.d/mamba.sh" ]]; then
-        # shellcheck disable=SC1091
-        source "$CONDA_BASE/etc/profile.d/mamba.sh"
-    else
-        eval "$(conda shell.bash hook)"
-    fi
-else
+# Find and hook conda the same way the installer does (Miniconda, Anaconda,
+# Miniforge, Homebrew casks, or conda on PATH).
+# shellcheck source=scripts/lib/bootstrap_tools.sh
+source "${SCRIPT_DIR}/scripts/lib/bootstrap_tools.sh"
+if ! ripple_init_conda_shell; then
     echo "ERROR: conda not found. Please ensure conda is installed and in your PATH."
     echo "       Or run: bash quickstart.sh to set up the environment."
     exit 1
 fi
 LAUNCHER_EOF
 
+# The conda that holds ripple-env. conda's shell hook sets CONDA_EXE; RIPPLE.sh
+# exports it so the launcher and the engine script use this conda first.
+LAUNCHER_CONDA_EXE="${CONDA_EXE:-}"
+[[ "$LAUNCHER_CONDA_EXE" == /* && -x "$LAUNCHER_CONDA_EXE" ]] || LAUNCHER_CONDA_EXE=""
+
+# Insert the captured settings after the shebang block.
+launcher_settings=""
 if [[ -n "$LAUNCHER_JAVA_HOME" ]]; then
-    # Insert the captured system JAVA_HOME fallback after the shebang block.
+    launcher_settings+="$(printf 'RIPPLE_LAUNCHER_JAVA_HOME=%q' "$LAUNCHER_JAVA_HOME")"$'\n'
+fi
+if [[ -n "$LAUNCHER_CONDA_EXE" ]]; then
+    launcher_settings+="$(printf 'export RIPPLE_CONDA_EXE=%q' "$LAUNCHER_CONDA_EXE")"$'\n'
+fi
+if [[ -n "$launcher_settings" ]]; then
     tmp_launcher="${SCRIPT_DIR}/RIPPLE.sh.tmp"
-    awk -v home="$LAUNCHER_JAVA_HOME" '
-        NR==6 { print "RIPPLE_LAUNCHER_JAVA_HOME=\"" home "\"" }
-        { print }
-    ' "${SCRIPT_DIR}/RIPPLE.sh" > "$tmp_launcher"
+    {
+        head -n 5 "${SCRIPT_DIR}/RIPPLE.sh"
+        printf '%s' "$launcher_settings"
+        tail -n +6 "${SCRIPT_DIR}/RIPPLE.sh"
+    } > "$tmp_launcher"
     mv "$tmp_launcher" "${SCRIPT_DIR}/RIPPLE.sh"
 fi
 
 {
-    echo "conda activate ${CONDA_ENV_NAME}"
+    echo "if ! conda activate ${CONDA_ENV_NAME}; then"
+    echo "    echo \"ERROR: could not activate the ${CONDA_ENV_NAME} environment. Run: bash quickstart.sh\""
+    echo "    exit 1"
+    echo "fi"
     echo "export RIPPLE_MODE=${GPU_MODE}"
     echo 'java -jar target/ripple.jar "$@"'
 } >> "${SCRIPT_DIR}/RIPPLE.sh"
@@ -587,11 +571,9 @@ EOF
     echo -e "  ${GREEN}✓${NC} Added to applications menu"
 
 elif [[ "$OS" == "Darwin" ]]; then
-    cat > "${SCRIPT_DIR}/RIPPLE.command" << MACOS_EOF
-#!/usr/bin/env bash
-cd "\$(dirname "\$0")"
-./RIPPLE.sh
-MACOS_EOF
+    # The Desktop item is a symlink to this file, and \$0 can be the link's path,
+    # so use the RIPPLE folder's absolute path rather than dirname "\$0".
+    printf '#!/usr/bin/env bash\ncd %q || exit 1\nexec ./RIPPLE.sh "$@"\n' "${SCRIPT_DIR}" > "${SCRIPT_DIR}/RIPPLE.command"
     chmod +x "${SCRIPT_DIR}/RIPPLE.command"
     # Give the launcher (and the Desktop link to it) the RIPPLE icon in Finder.
     if [[ -f "${SCRIPT_DIR}/icons/ripple.png" ]] && command -v osascript &>/dev/null; then

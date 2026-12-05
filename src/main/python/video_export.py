@@ -39,6 +39,16 @@ import warnings
 
 import numpy as np
 
+# RIPPLE reads this script's output through a pipe. On Windows that pipe is
+# cp1252, which cannot encode the symbols printed below, and the resulting
+# UnicodeEncodeError made a finished export look failed.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 # Cancellation support
 _cancelled = False
 
@@ -262,7 +272,7 @@ def parse_tracks_json(json_path: str) -> Tuple[Dict[str, Dict[int, Tuple[int, in
         - tracks: {track_id: {frame: (x, y), ...}, ...}
         - colors: {track_id: (r, g, b), ...}
     """
-    with open(json_path, 'r') as f:
+    with open(json_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
     
     tracks = {}

@@ -68,7 +68,7 @@ cd ripple
 bash quickstart.sh
 ```
 
-If macOS Gatekeeper quarantines the folder, the script offers to clear it (`xattr -cr`). After setup, double-click `RIPPLE.command` or run `./RIPPLE.sh`.
+If macOS Gatekeeper quarantines the folder, the script offers to clear it (`xattr -cr`). On Apple Silicon Macs it offers GPU mode, which runs RAFT and LocoTrack on the Mac's GPU. After setup, double-click `RIPPLE.command` or run `./RIPPLE.sh`.
 
 ### Linux (including WSL)
 
@@ -78,7 +78,7 @@ cd ripple
 bash quickstart.sh
 ```
 
-GPU mode is offered only when `nvidia-smi` works. After setup, use `./RIPPLE.sh` or the desktop / applications-menu shortcut.
+GPU mode is offered only when `nvidia-smi` works. Quickstart then installs the PyTorch build that matches your GPU and NVIDIA driver. After setup, use `./RIPPLE.sh` or the desktop / applications-menu shortcut.
 
 ### Windows
 
@@ -112,9 +112,12 @@ Use the **Update** button (bottom-right, next to Help) to check [github.com/Le0n
 - **`git clone` installs** update with a fast-forward. Local edits to source files cancel the update so they are not overwritten.
 - **ZIP downloads** ("Code → Download ZIP") update by downloading the newest ZIP from GitHub and copying it over the RIPPLE folder. Git is not needed.
 - In both cases your videos, annotations, and settings in `config.properties` are kept.
-- Packaged AppImage/`.deb` installs cannot update themselves. Download the new version and run `quickstart` instead.
 
 Older copies need one manual update before the button works. That applies if the Update button says the folder "is not a git clone", or reports "local source changes" in `config.properties`. For a ZIP copy, download the ZIP again. For a clone, run `git checkout -- config.properties && git pull` (this resets saved settings such as recent videos). Then run `quickstart`.
+
+## 🗑️ Uninstalling
+
+Close RIPPLE, then run `bash uninstall.sh` (macOS / Linux) or `uninstall.bat` (Windows). It removes the `ripple-env` environment, the shortcuts and launchers, the build, and the portable JDK/Maven in `tools/`. It keeps your videos, annotations, settings, and Miniconda itself. Add `--yes` to skip the question. Delete the RIPPLE folder afterwards to remove it completely.
 
 ## 🔨 Build & Run (Maven)
 
@@ -144,43 +147,31 @@ mvn exec:java
 
 > Note: RIPPLE is a hybrid Java/Python app — you’ll typically still want your Conda environment set up so the Python tracking backend can run.
 
-## 🧠 Persistent Tracking Server (optional)
+## 🧠 Tracking Engine
 
-For iterative workflows, RIPPLE includes an optional long-running tracking server that keeps models warm in memory. The helper scripts manage the server lifecycle and forward tracking commands.
+Tracking runs in a separate Python process, the tracking engine, which keeps models and optical flow in memory between requests. RIPPLE starts it when it opens, talks to it directly over a local socket (TCP `127.0.0.1:9876` on Windows, a Unix socket on macOS and Linux), and stops it when RIPPLE closes, including when the terminal or console it runs in is closed.
 
-### Windows
+If the engine cannot start, RIPPLE shows the engine's own log lines (for example a missing package). The full log is in `%TEMP%\ripple-env.log` (Windows), `$XDG_RUNTIME_DIR/ripple-env.log` (Linux) or `/tmp/ripple-env.log` (macOS).
+
+You can also manage the engine by hand:
+
+```bash
+./scripts/run_persistent_tracking.sh start     # macOS / Linux
+./scripts/run_persistent_tracking.sh status
+./scripts/run_persistent_tracking.sh stop
+```
 
 ```cmd
 scripts\run_persistent_tracking.bat start
 scripts\run_persistent_tracking.bat status
-scripts\run_persistent_tracking.bat ping
+scripts\run_persistent_tracking.bat stop
 ```
 
-### Linux/macOS
+Environment overrides: `CONDA_ENV` (default `ripple-env`), `MODEL_SIZE` (default `large`), `RIPPLE_TRANSPORT` (`unix` or `tcp`), `SOCKET_PATH`, `SOCKET_HOST` / `SOCKET_PORT`, and `RIPPLE_SERVER_START_TIMEOUT` (seconds to wait for the first start, default 180).
 
-By default (Windows parity), Linux/macOS also uses TCP on `127.0.0.1:9876`.
+On Windows, RIPPLE uses the native engine. To use a Linux engine inside WSL instead, set `tracking.backend=wsl` in `config.properties` (the `ripple-env` environment must then exist inside WSL).
 
-```bash
-./scripts/run_persistent_tracking.sh start
-./scripts/run_persistent_tracking.sh status
-./scripts/run_persistent_tracking.sh ping
-```
-
-If you prefer a Unix domain socket transport on Linux/macOS:
-
-```bash
-RIPPLE_TRANSPORT=unix SOCKET_PATH=/tmp/ripple-env.sock ./scripts/run_persistent_tracking.sh start
-RIPPLE_TRANSPORT=unix SOCKET_PATH=/tmp/ripple-env.sock ./scripts/run_persistent_tracking.sh status
-```
-
-### Configuration (both)
-
-You can override defaults via environment variables:
-
-- `CONDA_ENV` (default: `ripple-env`)
-- `MODEL_SIZE` (default: `large`)
-- `SOCKET_HOST` / `SOCKET_PORT` (TCP mode)
-- `SOCKET_PATH` (Unix socket mode on Linux/macOS)
+One RIPPLE window runs at a time per user, because every window would share the same engine. Opening RIPPLE again while it is open shows "RIPPLE is already open"; switch to the open window instead.
 
 ## 📁 Project Structure
 
@@ -195,10 +186,10 @@ RIPPLE/
 │
 ├── requirements/                # Python dependencies
 │   ├── requirements-cpu.txt     # CPU-only packages
-│   └── requirements-gpu.txt     # GPU (CUDA) packages
+│   └── requirements-gpu.txt     # GPU packages (NVIDIA or Apple Silicon)
 │
 ├── conda/                       # Conda environment files
-│   ├── environment.yml          # GPU environment (CUDA)
+│   ├── environment.yml          # GPU environment
 │   └── environment-cpu.yml      # CPU-only environment
 │
 └── scripts/                     # Build, doctor tests, and portable-tool bootstrap
@@ -215,12 +206,12 @@ RIPPLE/
 
 | Platform | GPU | Mode | Available Features |
 |----------|-----|------|-------------------|
-| Linux/Windows | NVIDIA CUDA | GPU | RAFT, LocoTrack, TrackPy, DIS |
-| macOS | None | CPU | TrackPy, DIS |
+| Linux/Windows | NVIDIA (CUDA) | GPU | RAFT, LocoTrack, TrackPy, DIS |
+| macOS (Apple Silicon) | Apple GPU (Metal) | GPU | RAFT, LocoTrack, TrackPy, DIS |
 | Any | None | CPU | TrackPy, DIS |
 
-> **Note:** RAFT and LocoTrack require an NVIDIA GPU with CUDA support.
-> On systems without CUDA, RIPPLE runs in CPU mode with TrackPy and DIS optical flow.
+> **Note:** RAFT and LocoTrack need an NVIDIA GPU or an Apple Silicon Mac. Without one, RIPPLE runs in CPU mode with TrackPy and DIS optical flow.
+> If RIPPLE is in GPU mode but the engine cannot use the GPU, RIPPLE says why when it starts.
 
 ## 📖 Features
 
@@ -267,7 +258,17 @@ Ensure NVIDIA drivers are installed and `nvidia-smi` works:
 nvidia-smi  # Should show GPU info
 ```
 
-On macOS, RIPPLE always uses CPU mode (TrackPy and DIS). RAFT and LocoTrack need an NVIDIA GPU.
+With several GPUs, choose one in Settings (GPU Device); the numbers match `nvidia-smi`. Leave it on Auto otherwise.
+
+On Apple Silicon Macs, GPU mode uses the Mac's GPU. Intel Macs run in CPU mode (TrackPy and DIS).
+
+### "RIPPLE is already open"
+
+RIPPLE is still running, perhaps behind other windows or still closing. Switch to it, or wait a few seconds after closing it and open it again.
+
+### More detail in the console
+
+Start RIPPLE with `RIPPLE_DEBUG=1` set to print extra diagnostics in the terminal.
 
 ## 📄 License
 

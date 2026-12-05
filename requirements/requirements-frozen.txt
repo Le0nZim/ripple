@@ -1,8 +1,13 @@
 # =============================================================================
-# RIPPLE - Full Requirements (Frozen from cuda-env)
+# RIPPLE - Frozen development environment (a record, not an install list)
 # =============================================================================
-# This is the complete frozen environment that RIPPLE was developed with.
-# Install with: pip install -r requirements-frozen.txt
+# The exact packages of the Linux x86_64 + NVIDIA CUDA 12 environment RIPPLE
+# was developed with, kept to reproduce earlier results. Quickstart does not
+# use this file; it installs requirements-cpu.txt or requirements-gpu.txt.
+# It installs only on Linux x86_64: the nvidia-*-cu12 packages do not exist
+# for macOS, and some of them (nvidia-nccl-cu12, for one) and
+# tensorflow-addons 0.23.0 have no Windows builds. RIPPLE no longer uses
+# TensorFlow, Keras or Lightning.
 # =============================================================================
 
 absl-py==2.3.1

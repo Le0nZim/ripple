@@ -921,15 +921,30 @@ public final class SoftwareUpdater {
             throw new IOException("Could not run " + command[0] + ": " + e.getMessage(), e);
         }
 
-        String output;
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-            output = reader.lines().collect(Collectors.joining("\n"));
-        }
+        // Read the output on another thread: reading to the end first would wait
+        // forever for a command that hangs (a stalled git fetch), and the timeout
+        // below would never fire.
+        StringBuilder collected = new StringBuilder();
+        Thread reader = new Thread(() -> {
+            try (BufferedReader in = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String text = in.lines().collect(Collectors.joining("\n"));
+                synchronized (collected) {
+                    collected.append(text);
+                }
+            } catch (IOException | java.io.UncheckedIOException ignored) {
+                // Stream closed when the process was stopped.
+            }
+        }, "ripple-update-output");
+        reader.setDaemon(true);
+        reader.start();
 
         boolean finished;
         try {
             finished = process.waitFor(timeoutSec, TimeUnit.SECONDS);
+            if (finished) {
+                reader.join(5_000);
+            }
         } catch (InterruptedException e) {
             process.destroyForcibly();
             Thread.currentThread().interrupt();
@@ -939,7 +954,9 @@ public final class SoftwareUpdater {
             process.destroyForcibly();
             throw new IOException("Timed out running: " + String.join(" ", command));
         }
-        return new CommandResult(process.exitValue(), output);
+        synchronized (collected) {
+            return new CommandResult(process.exitValue(), collected.toString());
+        }
     }
 
     private static String firstNonBlank(String text, String fallback) {

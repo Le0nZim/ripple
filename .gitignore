@@ -9,6 +9,7 @@ dist/
 RIPPLE.bat
 RIPPLE.sh
 RIPPLE.command
+RIPPLE.desktop
 
 # ==== Portable JDK/Maven downloaded by quickstart ====
 tools/

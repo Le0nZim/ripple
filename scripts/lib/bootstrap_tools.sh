@@ -250,6 +250,13 @@ ripple_resolve_maven() {
 
 ripple_resolve_conda() {
     local cpath pattern
+    # The conda quickstart installed into (RIPPLE.sh records it): it holds
+    # ripple-env even when a desktop shortcut starts RIPPLE without the
+    # terminal's PATH, or another conda comes first on PATH.
+    if [[ -n "${RIPPLE_CONDA_EXE:-}" && -x "${RIPPLE_CONDA_EXE}" ]]; then
+        echo "${RIPPLE_CONDA_EXE}"
+        return 0
+    fi
     if command -v conda >/dev/null 2>&1; then
         command -v conda
         return 0
@@ -434,6 +441,10 @@ ripple_install_miniconda() {
         echo "  ERROR: Miniconda install did not produce a conda executable"
         return 1
     fi
+    # conda's scripts may start with "#!/usr/bin/env python" (long install path
+    # or one with spaces), so they need its Python on PATH.
+    PATH="${RIPPLE_MINICONDA_HOME}/bin:${PATH}"
+    export PATH
     # Hook this session; initialize common login shells so later terminals work.
     # shellcheck disable=SC1091
     source "${RIPPLE_MINICONDA_HOME}/bin/activate" 2>/dev/null || true
@@ -446,27 +457,34 @@ ripple_install_miniconda() {
 }
 
 ripple_init_conda_shell() {
-    local conda_bin base
+    local conda_bin base="" hook=""
     ripple_sanitize_conda_state
     conda_bin="$(ripple_resolve_conda || true)"
     if [[ -z "$conda_bin" ]]; then
         return 1
     fi
-    if eval "$("${conda_bin}" shell.bash hook 2>/dev/null)"; then
-        return 0
+    if [[ "$conda_bin" == */* ]]; then
+        base="$(cd "$(dirname "$conda_bin")/.." 2>/dev/null && pwd)"
+        # conda's own scripts start with "#!/usr/bin/env python" when the install
+        # path is long or contains spaces, so put conda's Python on PATH first.
+        if [[ -n "$base" && -x "${base}/bin/python" ]]; then
+            PATH="${base}/bin:${PATH}"
+            export PATH
+        fi
     fi
-    base="$("${conda_bin}" info --base 2>/dev/null || true)"
-    if [[ -n "$base" && -f "${base}/etc/profile.d/conda.sh" ]]; then
+    hook="$("${conda_bin}" shell.bash hook 2>/dev/null || true)"
+    if [[ -n "$hook" ]]; then
+        eval "$hook"
+    elif [[ -n "$base" && -f "${base}/etc/profile.d/conda.sh" ]]; then
         # shellcheck disable=SC1091
         source "${base}/etc/profile.d/conda.sh"
-        return 0
-    fi
-    if [[ -n "$base" && -f "${base}/etc/profile.d/mamba.sh" ]]; then
+    elif [[ -n "$base" && -f "${base}/etc/profile.d/mamba.sh" ]]; then
         # shellcheck disable=SC1091
         source "${base}/etc/profile.d/mamba.sh"
-        return 0
     fi
-    return 1
+    # Report success only when conda actually runs: an empty hook (conda could
+    # not start) used to count as success and the installer then died silently.
+    conda --version >/dev/null 2>&1
 }
 
 ripple_install_missing_tools() {

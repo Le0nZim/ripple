@@ -4,8 +4,8 @@
 # ==============================================================================
 #
 # Linux/macOS equivalent of run_persistent_tracking.bat
-# Default transport (Windows parity): TCP (SOCKET_HOST/SOCKET_PORT)
-# Optional Unix socket mode: set RIPPLE_TRANSPORT=unix and SOCKET_PATH
+# Default transport: Unix socket (SOCKET_PATH), as RIPPLE uses on macOS and Linux
+# TCP mode: set RIPPLE_TRANSPORT=tcp (SOCKET_HOST/SOCKET_PORT)
 #
 # Supported operations:
 #   start              - Initialize persistent tracking server process
@@ -59,10 +59,18 @@ if [[ -z "${SOCKET_PATH+x}" ]]; then SOCKET_PATH="${SOCKET_PATH_DEFAULT}"; fi
 SOCKET_HOST="${SOCKET_HOST:-127.0.0.1}"
 SOCKET_PORT="${SOCKET_PORT:-9876}"
 
-info()    { echo -e "\033[36m[INFO]\033[0m $*"; }
-success() { echo -e "\033[32m[SUCCESS]\033[0m $*"; }
-warning() { echo -e "\033[33m[WARNING]\033[0m $*"; }
-error()   { echo -e "\033[31m[ERROR]\033[0m $*" >&2; }
+# Colours only on a terminal: RIPPLE reads this output and matches "[ERROR] ..." text.
+if [[ -t 1 ]]; then
+  info()    { echo -e "\033[36m[INFO]\033[0m $*"; }
+  success() { echo -e "\033[32m[SUCCESS]\033[0m $*"; }
+  warning() { echo -e "\033[33m[WARNING]\033[0m $*"; }
+  error()   { echo -e "\033[31m[ERROR]\033[0m $*" >&2; }
+else
+  info()    { echo "[INFO] $*"; }
+  success() { echo "[SUCCESS] $*"; }
+  warning() { echo "[WARNING] $*"; }
+  error()   { echo "[ERROR] $*" >&2; }
+fi
 
 pick_runtime_dir() {
   local d testfile
@@ -103,8 +111,10 @@ if [[ "${SOCKET_PATH}" == "${SOCKET_PATH_DEFAULT}" ]]; then SOCKET_PATH="${RUNTI
 
 transport_is_tcp() {
   local t
-  # Windows parity: default to TCP unless explicitly set otherwise.
-  t="${RIPPLE_TRANSPORT:-tcp}"
+  # Default to a Unix socket, the transport RIPPLE uses on macOS and Linux, so
+  # commands run by hand reach the engine RIPPLE started. RIPPLE always sets
+  # RIPPLE_TRANSPORT itself (tcp for the optional WSL engine on Windows).
+  t="${RIPPLE_TRANSPORT:-unix}"
   t_lower=$(echo "$t" | tr '[:upper:]' '[:lower:]')
   [[ "${t_lower}" == "tcp" || "${t_lower}" == "inet" ]]
 }
@@ -131,58 +141,13 @@ activate_conda() {
   # Conda activation scripts can reference unset variables
   set +u
 
+  # Same discovery as the installer: conda on PATH, CONDA_EXE, Miniconda,
+  # Anaconda, Miniforge and Homebrew casks (Intel and Apple Silicon).
   local conda_found=false
-  local conda_base=""
-
-  if command -v conda >/dev/null 2>&1; then
-    eval "$(conda shell.bash hook)"
+  # shellcheck source=lib/bootstrap_tools.sh
+  source "${SCRIPT_DIR}/lib/bootstrap_tools.sh"
+  if ripple_init_conda_shell; then
     conda_found=true
-  else
-    # Search common conda installation paths (Linux + macOS Intel + Apple Silicon + Homebrew)
-    # Note: Homebrew Caskroom paths may include version numbers, so we use wildcards
-    local conda_paths=(
-      "$HOME/miniconda3"
-      "$HOME/mambaforge"
-      "$HOME/miniforge3"
-      "$HOME/anaconda3"
-      "$HOME/.conda"
-      "/opt/homebrew/Caskroom/miniconda/base"
-      "/opt/homebrew/Caskroom/miniforge/base"
-      "/opt/homebrew/Caskroom/mambaforge/base"
-      "/usr/local/Caskroom/miniconda/base"
-      "/usr/local/Caskroom/miniforge/base"
-      "/opt/miniconda3"
-      "/opt/anaconda3"
-    )
-
-    for d in "${conda_paths[@]}"; do
-      if [[ -f "$d/etc/profile.d/conda.sh" ]]; then
-        # shellcheck source=/dev/null
-        . "$d/etc/profile.d/conda.sh"
-        conda_found=true
-        conda_base="$d"
-        break
-      fi
-    done
-
-    # If still not found, try globbing Homebrew Caskroom paths (version-specific directories)
-    if [[ "$conda_found" != "true" ]]; then
-      for pattern in "/opt/homebrew/Caskroom/miniconda"/*/base \
-                     "/opt/homebrew/Caskroom/miniforge"/*/base \
-                     "/opt/homebrew/Caskroom/mambaforge"/*/base \
-                     "/usr/local/Caskroom/miniconda"/*/base \
-                     "/usr/local/Caskroom/miniforge"/*/base; do
-        # Use nullglob behavior manually
-        for d in $pattern; do
-          if [[ -f "$d/etc/profile.d/conda.sh" ]]; then
-            . "$d/etc/profile.d/conda.sh"
-            conda_found=true
-            conda_base="$d"
-            break 2
-          fi
-        done
-      done
-    fi
   fi
 
   if [[ "$conda_found" != "true" ]]; then
@@ -268,26 +233,47 @@ finally:
 PY
 }
 
+unix_can_connect() {
+  local py
+  py="$(python_exec)"
+  "${py}" - "${SOCKET_PATH}" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.5)
+try:
+    s.connect(sys.argv[1])
+finally:
+    s.close()
+PY
+}
+
 is_server_running() {
   if transport_is_tcp; then
     tcp_can_connect
     return $?
   fi
 
-  # Unix socket mode
-  if [[ -S "${SOCKET_PATH}" ]]; then
-    if [[ -f "${PID_FILE}" ]]; then
-      local pid
-      pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
-      if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
-        return 0
-      fi
-    else
-      # Socket exists even without PID file; treat as running
-      return 0
-    fi
+  # Unix socket mode. A server killed by the OS (for example when it runs out
+  # of memory) leaves its socket file behind, so the file alone proves nothing.
+  [[ -S "${SOCKET_PATH}" ]] || return 1
+  if [[ -f "${PID_FILE}" ]]; then
+    local pid
+    pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
+    [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null
+    return $?
   fi
-  return 1
+  # No PID file (removed by a temp cleaner, or a server started by hand): ask the socket.
+  unix_can_connect
+}
+
+# Print what the server wrote to its log since byte offset $1, so the real
+# Python error (missing package, bad CUDA install...) reaches the RIPPLE window.
+print_log_since() {
+  local offset="${1:-0}"
+  [[ -f "${LOG_FILE}" ]] || return 0
+  echo "---- last lines of ${LOG_FILE} ----"
+  tail -c +"$((offset + 1))" "${LOG_FILE}" 2>/dev/null | tail -n 40
+  echo "----"
 }
 
 start_server() {
@@ -339,6 +325,10 @@ start_server() {
     info "Using GPU: auto (automatic selection)"
   fi
 
+  local log_offset
+  log_offset="$( (wc -c <"${LOG_FILE}") 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ "${log_offset}" =~ ^[0-9]+$ ]] || log_offset=0
+
   # Start detached
   # Note: ${gpu_args[@]+"${gpu_args[@]}"} is required for bash 3.2 (macOS default)
   # where expanding an empty array with set -u triggers "unbound variable".
@@ -348,12 +338,17 @@ start_server() {
     --device auto \
     ${gpu_args[@]+"${gpu_args[@]}"} \
     >>"${LOG_FILE}" 2>&1 &
+  local server_pid=$!
 
-  echo "$!" >"${PID_FILE}" 2>/dev/null || true
+  echo "${server_pid}" >"${PID_FILE}" 2>/dev/null || true
 
+  # The first start after an install or reboot can take a minute or more while
+  # PyTorch and OpenCV load (and macOS Gatekeeper or antivirus scans them).
+  # Wait patiently, but stop at once if the Python process has exited.
+  local limit="${RIPPLE_SERVER_START_TIMEOUT:-180}"
+  local waited=0
   info "Waiting for server to start..."
-  local i
-  for i in {1..30}; do
+  while (( waited < limit )); do
     if is_server_running; then
       success "Server started"
       if transport_is_tcp; then
@@ -364,10 +359,20 @@ start_server() {
       echo "  Logs: ${LOG_FILE}"
       return 0
     fi
+    if ! kill -0 "${server_pid}" 2>/dev/null; then
+      print_log_since "${log_offset}"
+      error "Server failed to start: the tracking engine exited during startup (see the log lines above)"
+      return 1
+    fi
     sleep 1
+    waited=$((waited + 1))
+    if (( waited % 20 == 0 )); then
+      info "Still starting (${waited}s). The first start can take a minute while libraries load."
+    fi
   done
 
-  error "Server failed to start within timeout"
+  print_log_since "${log_offset}"
+  error "Server failed to start within ${limit} seconds"
   error "Check log file: ${LOG_FILE}"
   return 1
 }
@@ -480,8 +485,8 @@ All other commands are forwarded to send_command.py (same as Windows):
   preview_trackpy_trajectories, optimize_tracks, ping, etc.
 
 Transport:
-  Default (Windows parity): TCP (SOCKET_HOST/SOCKET_PORT)
-  Optional Unix socket: set RIPPLE_TRANSPORT=unix and SOCKET_PATH
+  Default: Unix socket (SOCKET_PATH), as RIPPLE uses on macOS and Linux
+  TCP: set RIPPLE_TRANSPORT=tcp (SOCKET_HOST/SOCKET_PORT)
 EOF
 }
 

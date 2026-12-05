@@ -57,14 +57,18 @@ public class VideoAnnotationTool {
     private static final boolean isCpuOnly = !isGpuAvailable;
     
     /**
-     * Detect the execution mode from the RIPPLE_MODE environment variable.
-     * Falls back to CPU mode if not set.
+     * Detect the execution mode: the RIPPLE_MODE environment variable set by the
+     * launchers, else the ripple.mode system property, else the mode quickstart
+     * installed (recorded in .ripple-env.stamp), else CPU.
      */
     private static String detectExecutionMode() {
         String mode = System.getenv(Constants.ENV_RIPPLE_MODE);
         if (mode == null || mode.isEmpty()) {
-            // Try system property as fallback
-            mode = System.getProperty("ripple.mode", Constants.MODE_CPU);
+            mode = System.getProperty("ripple.mode", "");
+        }
+        if (mode.isEmpty()) {
+            // Started without a launcher (an IDE, or java -jar by hand).
+            mode = installedMode();
         }
         // Normalize and validate
         mode = mode.toLowerCase().trim();
@@ -76,6 +80,31 @@ public class VideoAnnotationTool {
         return mode;
     }
     
+    /** Developer diagnostics; printed only when RIPPLE_DEBUG=1 or -Dripple.debug=true. */
+    private static final boolean DEBUG_LOG = "1".equals(System.getenv("RIPPLE_DEBUG"))
+        || Boolean.getBoolean("ripple.debug");
+
+    private static void debugLog(String message) {
+        if (DEBUG_LOG) {
+            System.out.println("[DEBUG] " + message);
+        }
+    }
+
+    /** The mode quickstart installed ("gpu" or "cpu"), from .ripple-env.stamp; "cpu" if unknown. */
+    static String installedMode() {
+        File stamp = new File(getApplicationDirectory(), ".ripple-env.stamp");
+        try {
+            for (String line : Files.readAllLines(stamp.toPath(), StandardCharsets.UTF_8)) {
+                if (line.startsWith("gpu_mode=")) {
+                    return line.substring("gpu_mode=".length()).trim();
+                }
+            }
+        } catch (IOException ignored) {
+            // No stamp: not installed by quickstart.
+        }
+        return Constants.MODE_CPU;
+    }
+
     /**
      * Check if a flow method requires GPU and is therefore unavailable in CPU mode.
      */
@@ -894,6 +923,22 @@ public class VideoAnnotationTool {
     private final int FRAME_JUMP_AMOUNT = 10;
 
     public static void main(String[] args) {
+        // One RIPPLE per user: a second window would share the first one's tracking
+        // engine, and closing either would stop it under the other. Wait briefly in
+        // case the previous RIPPLE is still closing.
+        if (!SingleInstanceGuard.acquire(SingleInstanceGuard.defaultLockFile(), 3_000)) {
+            if (GraphicsEnvironment.isHeadless()) {
+                System.err.println(SingleInstanceGuard.ALREADY_OPEN_MESSAGE);
+            } else {
+                try {
+                    SwingUtilities.invokeAndWait(() -> JOptionPane.showMessageDialog(null,
+                        SingleInstanceGuard.ALREADY_OPEN_MESSAGE, "RIPPLE", JOptionPane.INFORMATION_MESSAGE));
+                } catch (Exception e) {
+                    System.err.println(SingleInstanceGuard.ALREADY_OPEN_MESSAGE);
+                }
+            }
+            System.exit(0);
+        }
         SwingUtilities.invokeLater(() -> new VideoAnnotationTool().initUI());
     }
 
@@ -2338,8 +2383,13 @@ public class VideoAnnotationTool {
         }
     }
 
+    /** config.properties in the RIPPLE folder, wherever RIPPLE was started from. */
+    private static File configFile() {
+        return new File(getApplicationDirectory(), CONFIG_FILE);
+    }
+
     private void loadConfig() {
-        File configFile = new File(CONFIG_FILE);
+        File configFile = configFile();
         if (configFile.exists()) {
             try (FileInputStream fis = new FileInputStream(configFile)) {
                 config.load(fis);
@@ -2369,8 +2419,8 @@ public class VideoAnnotationTool {
     }
 
     private void saveConfig() {
-        try (FileOutputStream fos = new FileOutputStream(CONFIG_FILE)) {
-            config.store(fos, "Native Linux RAFT Configuration (Local Execution)");
+        try (FileOutputStream fos = new FileOutputStream(configFile())) {
+            config.store(fos, "RIPPLE settings");
         } catch (IOException e) {
             System.err.println("Failed to save config: " + e.getMessage());
         }
@@ -7138,23 +7188,29 @@ public class VideoAnnotationTool {
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent e) {
-                if (!confirmDiscardOrSave("exiting RIPPLE")) {
-                    return;
-                }
-                
-                // Pause all active track timers before exit
-                for (String trackId : trackAnnotations.keySet()) {
-                    pauseTrackTimer(trackId);
-                }
-                // Clean up temp compressed video file
-                cleanupTempVideoFile();
-                promptServerShutdownOnExit();
-                
-                // Actually exit the application
-                frame.dispose();
-                System.exit(0);
+                exitApplication();
             }
         });
+        // macOS: Cmd+Q and the app menu's Quit skip windowClosing; route them through
+        // the same save prompt and engine shutdown.
+        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.APP_QUIT_HANDLER)) {
+            Desktop.getDesktop().setQuitHandler((event, response) -> {
+                if (!exitApplication()) {
+                    response.cancelQuit();
+                }
+            });
+        }
+        // Closing the terminal or console RIPPLE runs in ends the JVM without either
+        // path; stop the engine then too so it does not keep gigabytes of flow in RAM.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            if (!engineStoppedForExit) {
+                try {
+                    requestServer(new JSONObject().put("command", "stop"), false, 3_000);
+                } catch (Exception ignored) {
+                    // Not running, or already gone.
+                }
+            }
+        }, "ripple-stop-engine"));
 
         // Pack the frame first to get the preferred size of all components
         frame.pack();
@@ -8909,9 +8965,9 @@ public class VideoAnnotationTool {
             return;
         }
         
-        System.out.println("[DEBUG] Original anchors (" + anchors.size() + "):");
+        debugLog("Original anchors (" + anchors.size() + "):");
         for (Anchor a : anchors) {
-            System.out.println("[DEBUG]   Original anchor: frame=" + a.frame + ", x=" + a.x + ", y=" + a.y);
+            debugLog("  Original anchor: frame=" + a.frame + ", x=" + a.x + ", y=" + a.y);
         }
         
         // Check if local correction mode is enabled
@@ -8922,7 +8978,7 @@ public class VideoAnnotationTool {
             totalFrames,
             TrackingParameters.DEFAULT_LOCAL_WINDOW);
         
-        System.out.println("[DEBUG] localMode=" + localMode + ", localWindow=" + localWindow + " frames");
+        debugLog("localMode=" + localMode + ", localWindow=" + localWindow + " frames");
         
         // Get existing track data
         Map<Integer, Point> existingTrack = trackAnnotations.get(trackId);
@@ -8949,9 +9005,9 @@ public class VideoAnnotationTool {
             windowStart = localRange.startFrame;
             windowEnd = localRange.endFrame;
             
-            System.out.println("[DEBUG] corrFrame=" + corrFrame + " (from correctionFrame param: " + correctionFrame + ")");
-            System.out.println("[DEBUG] totalFrames=" + totalFrames);
-            System.out.println("[DEBUG] Local correction range: "
+            debugLog("corrFrame=" + corrFrame + " (from correctionFrame param: " + correctionFrame + ")");
+            debugLog("totalFrames=" + totalFrames);
+            debugLog("Local correction range: "
                 + TrackingParameters.formatLocalCorrectionRange(localRange));
             
             // Create effective anchors with virtual boundary anchors
@@ -9096,9 +9152,9 @@ public class VideoAnnotationTool {
                 File anchorsFile = new File(outputDir, "anchors_temp.json");
                 JSONArray anchorsArray = new JSONArray();
                 
-                System.out.println("[DEBUG] Sending " + finalEffectiveAnchors.size() + " anchors for optimization:");
+                debugLog("Sending " + finalEffectiveAnchors.size() + " anchors for optimization:");
                 for (Anchor anchor : finalEffectiveAnchors) {
-                    System.out.println("[DEBUG]   Anchor: frame=" + anchor.frame + ", x=" + anchor.x + ", y=" + anchor.y);
+                    debugLog("  Anchor: frame=" + anchor.frame + ", x=" + anchor.x + ", y=" + anchor.y);
                     JSONObject anchorObj = new JSONObject();
                     anchorObj.put("frame", anchor.frame);  // Send 0-indexed frame
                     anchorObj.put("x", anchor.x);
@@ -9106,16 +9162,9 @@ public class VideoAnnotationTool {
                     anchorsArray.put(anchorObj);
                 }
                 
-                try (FileWriter writer = new FileWriter(anchorsFile)) {
+                try (FileWriter writer = new FileWriter(anchorsFile, StandardCharsets.UTF_8)) {
                     writer.write(anchorsArray.toString(2));
                 }
-                
-                // Call Python script in optimization mode (cross-platform)
-                File scriptFile = getTrackingScript();
-                if (!scriptFile.exists()) {
-                    throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-                }
-                
                 
                 // Use original video name for output file naming (important for compressed videos)
                 String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
@@ -9153,25 +9202,8 @@ public class VideoAnnotationTool {
                 args.add("--linear-interp-threshold");
                 args.add(String.valueOf(linearInterpThreshold));
                 
-                List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-                ProcessBuilder pb = new ProcessBuilder(command);
-                setServerEnvironmentVariables(pb);
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
-                
-                BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                StringBuilder serverOutput = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("[Optimize] " + line);
-                    serverOutput.append(line).append('\n');
-                }
-                
-                int exitCode = process.waitFor();
-                if (exitCode != 0) {
-                    throw new IOException("Local track optimization failed with exit code " + exitCode);
-                }
-                anchorTrackSuggestionRef.set(TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
+                JSONObject response = runServerCommand(args);
+                anchorTrackSuggestionRef.set(TrackingParameters.suggestedFrame(response));
                 
                 // Parse result JSON
                 String videoName = new File(currentVideoPath).getName();
@@ -9185,15 +9217,15 @@ public class VideoAnnotationTool {
                 }
                 
                 Map<Integer, Point> points = new HashMap<>();
-                String content = new String(Files.readAllBytes(jsonFile.toPath()));
-                System.out.println("[DEBUG] JSON file: " + jsonFile.getAbsolutePath());
+                String content = new String(Files.readAllBytes(jsonFile.toPath()), StandardCharsets.UTF_8);
+                debugLog("JSON file: " + jsonFile.getAbsolutePath());
                 JSONObject json = new JSONObject(content);
                 JSONArray tracksArray = json.getJSONArray("tracks");
                 
                 if (tracksArray.length() > 0) {
                     JSONObject trackObj = tracksArray.getJSONObject(0);
                     JSONArray framesArray = trackObj.getJSONArray("frames");
-                    System.out.println("[DEBUG] Parsed " + framesArray.length() + " frames from JSON");
+                    debugLog("Parsed " + framesArray.length() + " frames from JSON");
                     
                     for (int i = 0; i < framesArray.length(); i++) {
                         JSONObject frameObj = framesArray.getJSONObject(i);
@@ -9205,7 +9237,7 @@ public class VideoAnnotationTool {
                     if (!points.isEmpty()) {
                         int minFrame = points.keySet().stream().min(Integer::compareTo).orElse(-1);
                         int maxFrame = points.keySet().stream().max(Integer::compareTo).orElse(-1);
-                        System.out.println("[DEBUG] Points range: " + minFrame + " - " + maxFrame);
+                        debugLog("Points range: " + minFrame + " - " + maxFrame);
                     }
                 }
                 
@@ -9231,10 +9263,10 @@ public class VideoAnnotationTool {
                     Map<Integer, Point> optimizedPoints = get();
                     Map<Integer, Point> finalPoints;
                     
-                    System.out.println("[DEBUG] Local mode: " + finalLocalMode);
-                    System.out.println("[DEBUG] Window: " + finalWindowStart + " - " + finalWindowEnd);
-                    System.out.println("[DEBUG] Optimized points received: " + optimizedPoints.size());
-                    System.out.println("[DEBUG] Original track points: " + originalTrackData.size());
+                    debugLog("Local mode: " + finalLocalMode);
+                    debugLog("Window: " + finalWindowStart + " - " + finalWindowEnd);
+                    debugLog("Optimized points received: " + optimizedPoints.size());
+                    debugLog("Original track points: " + originalTrackData.size());
                     
                     if (finalLocalMode) {
                         finalPoints = TrackingParameters.mergeLocalCorrection(
@@ -9245,7 +9277,7 @@ public class VideoAnnotationTool {
                                 replaced++;
                             }
                         }
-                        System.out.println("[DEBUG] Replaced " + replaced + " points in "
+                        debugLog("Replaced " + replaced + " points in "
                             + TrackingParameters.formatLocalCorrectionRange(finalLocalRange));
                         
                         setStatus("Local correction applied ("
@@ -9566,18 +9598,6 @@ public class VideoAnnotationTool {
         return System.getProperty("os.name").toLowerCase().contains("win");
     }
     
-    // Helper to check if WSL is available on Windows
-    private boolean isWSLAvailable() {
-        if (!isWindowsOS()) return false;
-        try {
-            Process p = new ProcessBuilder("wsl.exe", "--status").start();
-            int exitCode = p.waitFor();
-            return exitCode == 0;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-    
     /**
      * Send a cancel command to the tracking server.
      * This is called when the user clicks Cancel on a long-running operation.
@@ -9585,90 +9605,20 @@ public class VideoAnnotationTool {
      */
     private void sendCancelToServer() {
         try {
-            // Fast path: talk directly to the server socket (Linux/macOS).
-            if (canUseDirectTrackingIpc() && isServerRunning()) {
-                JSONObject req = new JSONObject();
-                req.put("command", "cancel");
-                JSONObject resp = sendTrackingServerRequest(req);
-                System.out.println("[Cancel] Server response: " + resp);
-                return;
-            }
-
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                System.out.println("[Cancel] Tracking script not found, cannot send cancel");
-                return;
-            }
-            
-            List<String> args = new ArrayList<>();
-            args.add("cancel");
-            
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            System.out.println("[Cancel] Sending cancel command to server: " + String.join(" ", command));
-            
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            // Wait briefly for the cancel to be acknowledged (non-blocking)
-            boolean finished = process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
-            if (finished) {
-                int exitCode = process.exitValue();
-                System.out.println("[Cancel] Cancel command sent, exit code: " + exitCode);
-            } else {
-                System.out.println("[Cancel] Cancel command sent (still running)");
-                process.destroyForcibly();
-            }
-        } catch (Exception e) {
-            System.out.println("[Cancel] Error sending cancel command: " + e.getMessage());
+            JSONObject resp = requestServer(new JSONObject().put("command", "cancel"), false, 5_000);
+            System.out.println("[Cancel] Server response: " + resp);
+        } catch (IOException e) {
+            System.out.println("[Cancel] Could not reach the tracking engine: " + e.getMessage());
         }
     }
 
     private boolean isTrackingServerBusy() {
         try {
-            if (canUseDirectTrackingIpc() && isServerRunning()) {
-                JSONObject req = new JSONObject();
-                req.put("command", "status");
-                JSONObject resp = sendTrackingServerRequest(req);
-                return resp.optBoolean("busy", false);
-            }
-
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                return false;
-            }
-
-            List<String> args = new ArrayList<>();
-            args.add("status_json");
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-
-            StringBuilder out = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    out.append(line).append("\n");
-                }
-            }
-
-            process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
-            String output = out.toString().trim();
-
-            int start = output.indexOf('{');
-            int end = output.lastIndexOf('}');
-            if (start >= 0 && end > start) {
-                JSONObject json = new JSONObject(output.substring(start, end + 1));
-                return json.optBoolean("busy", false);
-            }
-        } catch (Exception e) {
-            System.out.println("[Status] Error checking server busy: " + e.getMessage());
+            JSONObject resp = requestServer(new JSONObject().put("command", "status"), false, 3_000);
+            return resp.optBoolean("busy", false);
+        } catch (IOException e) {
+            return false;
         }
-        return false;
     }
 
     private void showCancellationInProgressDialog(String operationName) {
@@ -9785,13 +9735,17 @@ public class VideoAnnotationTool {
     }
 
     /**
-     * Direct IPC support (avoids spawning run_persistent_tracking.sh + python for every request).
-     *
-     * IMPORTANT: Windows users frequently run Ripple through WSL; in that case the Unix socket lives
-     * inside WSL and is not reachable from the Windows JVM. So we only enable direct IPC on non-Windows.
+     * The tracking engine runs as a separate Python process. RIPPLE starts and
+     * stops it with scripts/run_persistent_tracking.(sh|bat) and sends every
+     * request straight to its socket: TCP on Windows, a Unix domain socket on
+     * macOS and Linux.
      */
-    private boolean canUseDirectTrackingIpc() {
-        return !isWindowsOS();
+    private TrackingServerClient trackingClient() {
+        if ("tcp".equals(getTrackingTransport())) {
+            return TrackingServerClient.tcp(config.getProperty("local.tcp.host", "127.0.0.1"),
+                Integer.parseInt(config.getProperty("local.tcp.port", "9876").trim()));
+        }
+        return TrackingServerClient.unix(resolveRippleSocketPath());
     }
 
     /**
@@ -9830,112 +9784,179 @@ public class VideoAnnotationTool {
     }
 
     private String getTrackingTransport() {
-        // Optional override via config property.
-        String configured = config.getProperty("local.transport", "").trim().toLowerCase();
-        if (!configured.isEmpty()) {
+        String configured = config.getProperty("local.transport", "").trim().toLowerCase(Locale.ROOT);
+        if (configured.equals("tcp") || configured.equals("unix")) {
             return configured;
         }
-        // Match setServerEnvironmentVariables: Unix socket on Linux/Mac, TCP on Windows.
-        // The shell script is started with RIPPLE_TRANSPORT=unix on non-Windows,
-        // so the server listens on a Unix socket — direct IPC must use the same transport.
-        try {
-            File scriptFile = getTrackingScript();
-            if (scriptFile != null && scriptFile.getName().toLowerCase().endsWith(".bat")) {
-                return "tcp";
-            }
-        } catch (Exception ignored) {
-            // Fall through to unix default
-        }
+        // Windows (including the optional WSL engine, reached through WSL's
+        // localhost forwarding) uses TCP; macOS and Linux use a Unix socket.
         return isWindowsOS() ? "tcp" : "unix";
     }
 
+    /** Send a request to the tracking engine, starting it first if it is not running. */
     private JSONObject sendTrackingServerRequest(JSONObject request) throws IOException {
-        String transport = getTrackingTransport();
-        byte[] payload = (request.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+        return requestServer(request, true, 0);
+    }
 
-        if ("tcp".equals(transport) || "inet".equals(transport)) {
-            String host = config.getProperty("local.tcp.host", "127.0.0.1");
-            int port = Integer.parseInt(config.getProperty("local.tcp.port", "9876"));
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress(host, port), 500);
-                // Long clips can keep the server busy for more than 10 minutes. Wait like
-                // the Unix-socket path does: a dead server closes the connection.
-                socket.setSoTimeout(0);
-                socket.getOutputStream().write(payload);
-                socket.getOutputStream().flush();
-                socket.shutdownOutput();
-                String resp;
-                try {
-                    resp = readJsonLineFromStream(socket.getInputStream());
-                } catch (java.net.SocketException ex) {
-                    // Windows reports a killed server as a connection reset.
-                    resp = "";
-                }
-                return parseServerResponse(resp);
+    /**
+     * Send one request to the tracking engine.
+     *
+     * @param startIfNeeded start the engine when nothing is listening (never on the
+     *                      Swing thread: starting can take a minute)
+     * @param readTimeoutMs 0 waits until the engine answers or exits
+     */
+    private JSONObject requestServer(JSONObject request, boolean startIfNeeded, int readTimeoutMs) throws IOException {
+        // In place, so floats written by TrackingServerClient keep their type (converting twice is harmless).
+        JSONObject outgoing = useWslBackend() ? (JSONObject) toWslPaths(request) : request;
+        JSONObject reply;
+        try {
+            reply = trackingClient().send(outgoing, readTimeoutMs);
+        } catch (TrackingServerClient.ServerUnavailableException e) {
+            if (!startIfNeeded || SwingUtilities.isEventDispatchThread()) {
+                throw e;
             }
+            startServerBlocking();
+            reply = trackingClient().send(outgoing, readTimeoutMs);
         }
+        return useWslBackend() ? (JSONObject) fromWslPaths(reply) : reply;
+    }
 
-        String socketPath = resolveRippleSocketPath();
-        UnixDomainSocketAddress addr = UnixDomainSocketAddress.of(Paths.get(socketPath));
-        try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX)) {
-            channel.connect(addr);
-            ByteBuffer buffer = ByteBuffer.wrap(payload);
-            while (buffer.hasRemaining()) {
-                channel.write(buffer);
+    /**
+     * Run a command written as script arguments ({@code compute_flow --tiff ...}) on
+     * the tracking engine; returns its reply, or throws with the engine's message.
+     */
+    private JSONObject runServerCommand(List<String> args) throws IOException {
+        JSONObject response = requestServer(TrackingServerClient.requestFromArgs(args), true, 0);
+        ensureOkResponse(response);
+        return response;
+    }
+
+    private final Object serverStartLock = new Object();
+
+    /** Start the tracking engine with the platform script and wait until it answers. */
+    private void startServerBlocking() throws IOException {
+        synchronized (serverStartLock) {
+            if (isServerRunning()) {
+                return;
             }
-            channel.shutdownOutput();
-            String resp = readJsonLineFromChannel(channel);
-            return parseServerResponse(resp);
+            System.out.println("[Server] Tracking engine is not running; starting it...");
+            ScriptResult result = runTrackingScript("start", 0);
+            if (!isServerRunning()) {
+                throw new IOException("Could not start the tracking engine.\n" + result.tail(25));
+            }
+            serverAvailable = true;
         }
     }
 
-    /** The server closes the connection without a reply only when its process dies. */
-    static final String SERVER_STOPPED_MESSAGE =
-        "The tracking engine stopped before it finished this request. This usually means "
-        + "the computer ran out of memory. Use Tools > Split video into clips to make more, "
-        + "shorter clips (or raise Downsample in Advanced Settings), then try again.";
+    /** Output and exit code of a run_persistent_tracking script call. */
+    private static final class ScriptResult {
+        final int exitCode;
+        final String output;
 
-    private static JSONObject parseServerResponse(String resp) throws IOException {
-        if (resp == null || resp.isBlank()) {
-            throw new IOException(SERVER_STOPPED_MESSAGE);
+        ScriptResult(int exitCode, String output) {
+            this.exitCode = exitCode;
+            this.output = output;
         }
-        return new JSONObject(resp);
+
+        String tail(int lines) {
+            String[] all = output.split("\\R");
+            return String.join("\n", Arrays.asList(all).subList(Math.max(0, all.length - lines), all.length));
+        }
     }
 
-    private static String readJsonLineFromStream(InputStream in) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        while (true) {
-            int n = in.read(buf);
-            if (n < 0) break;
-            for (int i = 0; i < n; i++) {
-                byte b = buf[i];
-                if (b == (byte) '\n') {
-                    return baos.toString(StandardCharsets.UTF_8).trim();
-                }
-                baos.write(b);
-            }
+    /**
+     * Run run_persistent_tracking with one lifecycle command (start, stop, restart),
+     * echoing its output to the console.
+     *
+     * @param timeoutSeconds 0 waits until the script finishes
+     */
+    private ScriptResult runTrackingScript(String command, int timeoutSeconds) throws IOException {
+        File scriptFile = getTrackingScript();
+        if (!scriptFile.exists()) {
+            throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
         }
-        return baos.toString(StandardCharsets.UTF_8).trim();
+        ProcessBuilder pb = new ProcessBuilder(buildScriptCommand(scriptFile, List.of(command)));
+        setServerEnvironmentVariables(pb);
+        pb.redirectErrorStream(true);
+        Process process = pb.start();
+        StringBuilder output = new StringBuilder();
+        Thread pump = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    System.out.println("[Server] " + line);
+                    synchronized (output) {
+                        output.append(line).append('\n');
+                    }
+                }
+            } catch (IOException ignored) {
+                // Process ended.
+            }
+        }, "ripple-script-output");
+        pump.setDaemon(true);
+        pump.start();
+        try {
+            if (timeoutSeconds > 0) {
+                if (!process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                }
+            } else {
+                process.waitFor();
+            }
+            pump.join(2_000);
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted while running the tracking script");
+        }
+        synchronized (output) {
+            return new ScriptResult(process.isAlive() ? -1 : process.exitValue(), output.toString());
+        }
     }
 
-    private static String readJsonLineFromChannel(SocketChannel channel) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        ByteBuffer buf = ByteBuffer.allocate(4096);
-        while (true) {
-            buf.clear();
-            int n = channel.read(buf);
-            if (n < 0) break;
-            buf.flip();
-            while (buf.hasRemaining()) {
-                byte b = buf.get();
-                if (b == (byte) '\n') {
-                    return baos.toString(StandardCharsets.UTF_8).trim();
-                }
-                baos.write(b);
-            }
+    // ---- Optional WSL engine (tracking.backend=wsl): Windows paths <-> /mnt paths ----
+
+    private static final java.util.regex.Pattern WINDOWS_DRIVE_PATH = java.util.regex.Pattern.compile("^([A-Za-z]):[\\\\/](.*)$");
+    private static final java.util.regex.Pattern WSL_MOUNT_PATH = java.util.regex.Pattern.compile("^/mnt/([a-z])/(.*)$");
+
+    static String toWslPath(String path) {
+        java.util.regex.Matcher m = WINDOWS_DRIVE_PATH.matcher(path);
+        return m.matches() ? "/mnt/" + m.group(1).toLowerCase(Locale.ROOT) + "/" + m.group(2).replace('\\', '/') : path;
+    }
+
+    static String fromWslPath(String path) {
+        java.util.regex.Matcher m = WSL_MOUNT_PATH.matcher(path);
+        return m.matches() ? m.group(1).toUpperCase(Locale.ROOT) + ":\\" + m.group(2).replace('/', '\\') : path;
+    }
+
+    private static Object toWslPaths(Object value) {
+        return mapStrings(value, VideoAnnotationTool::toWslPath);
+    }
+
+    private static Object fromWslPaths(Object value) {
+        return mapStrings(value, VideoAnnotationTool::fromWslPath);
+    }
+
+    private static Object mapStrings(Object value, java.util.function.UnaryOperator<String> op) {
+        if (value instanceof String) {
+            return op.apply((String) value);
         }
-        return baos.toString(StandardCharsets.UTF_8).trim();
+        if (value instanceof JSONObject) {
+            JSONObject obj = (JSONObject) value;
+            for (String key : new ArrayList<>(obj.keySet())) {
+                obj.put(key, mapStrings(obj.get(key), op));
+            }
+            return obj;
+        }
+        if (value instanceof JSONArray) {
+            JSONArray arr = (JSONArray) value;
+            for (int i = 0; i < arr.length(); i++) {
+                arr.put(i, mapStrings(arr.get(i), op));
+            }
+            return arr;
+        }
+        return value;
     }
 
     private void ensureOkResponse(JSONObject response) throws IOException {
@@ -9956,7 +9977,7 @@ public class VideoAnnotationTool {
         }
         Map<Integer, Point> points = new HashMap<>();
         try {
-            String content = new String(Files.readAllBytes(jsonFile.toPath()));
+            String content = new String(Files.readAllBytes(jsonFile.toPath()), StandardCharsets.UTF_8);
             JSONObject json = new JSONObject(content);
             JSONArray tracksArray = json.optJSONArray("tracks");
             if (tracksArray == null || tracksArray.length() == 0) {
@@ -9978,111 +9999,52 @@ public class VideoAnnotationTool {
         return points;
     }
     
-    // Get the appropriate script file for the current OS
+    /**
+     * scripts/run_persistent_tracking.bat on Windows, .sh on macOS and Linux. The
+     * Linux engine inside WSL is used only when config sets tracking.backend=wsl;
+     * merely having WSL installed (Docker installs it) must not switch engines.
+     */
     private File getTrackingScript() {
-        String bashScript = config.getProperty("bash.script.path", "scripts/run_persistent_tracking.sh");
-        File bashFile = new File(bashScript);
-        
-        // If on Windows and the .sh file doesn't exist or WSL isn't available, try .bat
-        if (isWindowsOS() && (!bashFile.exists() || !isWSLAvailable())) {
-            // Try the batch file instead
-            String batScript = bashScript.replace(".sh", ".bat");
-            File batFile = new File(batScript);
-            if (batFile.exists()) {
-                return batFile;
-            }
-            // Also try in scripts directory
-            batFile = new File("scripts/run_persistent_tracking.bat");
-            if (batFile.exists()) {
-                return batFile;
-            }
+        File configured = resolveAppPath(config.getProperty("bash.script.path", "scripts/run_persistent_tracking.sh"));
+        if (isWindowsOS() && !useWslBackend()) {
+            File bat = new File(configured.getParentFile(), configured.getName().replaceFirst("\\.sh$", ".bat"));
+            return bat.exists() ? bat : resolveAppPath("scripts/run_persistent_tracking.bat");
         }
-        
-        // Try relative path from current directory
-        if (!bashFile.exists()) {
-            bashFile = new File("scripts/run_persistent_tracking.sh");
-        }
-        
-        return bashFile;
+        return configured.exists() ? configured : resolveAppPath("scripts/run_persistent_tracking.sh");
     }
-    
-    // Helper method to build command with WSL support or native Windows batch
-    private List<String> buildWSLCommand(String bashScript, List<String> args) {
+
+    private boolean useWslBackend() {
+        return isWindowsOS() && "wsl".equalsIgnoreCase(config.getProperty("tracking.backend", "native").trim());
+    }
+
+    /** A path from the config, relative to the RIPPLE folder (not the working directory). */
+    private File resolveAppPath(String path) {
+        File file = new File(path);
+        return file.isAbsolute() ? file : new File(getApplicationDirectory(), path);
+    }
+
+    /** The command line that runs a tracking script with {@code args}. */
+    private List<String> buildScriptCommand(File script, List<String> args) {
         List<String> command = new ArrayList<>();
-        String os = System.getProperty("os.name").toLowerCase();
-        
-        // Debug: print OS detection
-        System.out.println("[DEBUG] OS detected: " + os);
-        System.out.println("[DEBUG] Input bashScript: " + bashScript);
-        
-        // Check if on Windows
-        boolean isWindows = os.contains("win");
-        
-        // Check if this is a .bat file (native Windows)
-        boolean isBatFile = bashScript.toLowerCase().endsWith(".bat");
-        
-        if (isWindows && isBatFile) {
-            // Native Windows batch file execution
-            // Use cmd.exe /c call to ensure proper execution and exit
+        if (script.getName().toLowerCase(Locale.ROOT).endsWith(".bat")) {
             command.add("cmd.exe");
             command.add("/c");
             command.add("call");
-            command.add(bashScript);
-            command.addAll(args);
-            System.out.println("[DEBUG] Using native Windows batch: " + String.join(" ", command));
-            return command;
-        }
-        
-        // Also check for WSL path patterns which indicate Windows access
-        if (!isWindows && (bashScript.startsWith("/home/") || bashScript.startsWith("/mnt/"))) {
-            // If we see Linux-style paths but we're not detected as Windows,
-            // check if WSL is available (this handles edge cases)
-            if (isWSLAvailable()) {
-                isWindows = true;
-                System.out.println("[DEBUG] WSL detected via wsl.exe --status");
-            }
-        }
-        
-        if (isWindows) {
-            // On Windows, use wsl.exe to execute bash
+            command.add(script.getAbsolutePath());
+        } else if (useWslBackend()) {
             command.add("wsl.exe");
             command.add("bash");
-            // Convert Windows path to WSL path if needed
-            if (bashScript.startsWith("\\\\wsl.localhost\\") || bashScript.startsWith("//wsl.localhost/")) {
-                // Extract the distro and path from \\wsl.localhost\Ubuntu\home\leonz\...
-                // Format: \\wsl.localhost\{distro}\{path} -> /{path}
-                String temp = bashScript.replace("\\\\wsl.localhost\\", "");
-                temp = temp.replace("//wsl.localhost/", "");
-                // Remove distro name (first segment)
-                int firstSlash = temp.indexOf('\\');
-                if (firstSlash == -1) firstSlash = temp.indexOf('/');
-                if (firstSlash > 0) {
-                    bashScript = temp.substring(firstSlash).replace("\\", "/");
-                }
-                System.out.println("[DEBUG] Converted bashScript: " + bashScript);
-            }
-            // bashScript is already in Linux format, no conversion needed
+            command.add(toWslPath(script.getAbsolutePath()));
         } else {
-            // On Linux/Mac, use bash directly
             command.add("bash");
+            command.add(script.getAbsolutePath());
         }
-        
-        command.add(bashScript);
         command.addAll(args);
-        
-        // Debug: print the command being executed
-        System.out.println("[DEBUG] Executing command: " + String.join(" ", command));
-        
         return command;
     }
-    
+
     // Helper method for remote track propagation (synchronous, for batch operations)
     private Map<Integer, Point> propagateTrackSync(String trackId, int seedX, int seedY, int seedFrame) throws Exception {
-        File scriptFile = getTrackingScript();
-        if (!scriptFile.exists()) {
-            throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-        }
-        
         String outputDir = getOutputDirectory();
         // Use original video name for output file naming (important for compressed videos)
         String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
@@ -10095,10 +10057,10 @@ public class VideoAnnotationTool {
         List<String> args = new ArrayList<>();
         args.add("track_seed");
         appendCorrectionStyleArgs(args);
-                args.add("--tiff");
-                args.add(workingVideoPath);
-                appendBatchFrameArgs(args);
-                args.add("--output-dir");
+        args.add("--tiff");
+        args.add(workingVideoPath);
+        appendBatchFrameArgs(args);
+        args.add("--output-dir");
         args.add(outputDir);
         args.add("--seed-x");
         args.add(String.valueOf(seedX));
@@ -10116,25 +10078,8 @@ public class VideoAnnotationTool {
         args.add("--blob-radius");
         args.add(blobRadius);
         
-        List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-        ProcessBuilder pb = new ProcessBuilder(command);
-        setServerEnvironmentVariables(pb);
-        pb.redirectErrorStream(true);
-        
-        Process proc = pb.start();
-        BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-        StringBuilder output = new StringBuilder();
-        String line;
-        while ((line = reader.readLine()) != null) {
-            output.append(line).append("\n");
-            System.out.println("[TRACK_SEED] " + line);  // Debug output
-        }
-        
-        int exitCode = proc.waitFor();
-        if (exitCode != 0) {
-            throw new Exception("Track propagation failed: " + output.toString());
-        }
-        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.parseSuggestedFrame(output.toString()));
+        JSONObject response = runServerCommand(args);
+        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.suggestedFrame(response));
         
         // Load the result (use videoBaseName already defined above)
         File outputFile = new File(outputDir, videoBaseName + "_annotations.json");
@@ -10143,15 +10088,7 @@ public class VideoAnnotationTool {
             throw new FileNotFoundException("Output file not found: " + outputFile.getAbsolutePath());
         }
         
-        // Parse JSON
-        StringBuilder jsonContent = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(new FileReader(outputFile))) {
-            while ((line = br.readLine()) != null) {
-                jsonContent.append(line);
-            }
-        }
-        
-        JSONObject json = new JSONObject(jsonContent.toString());
+        JSONObject json = new JSONObject(Files.readString(outputFile.toPath(), StandardCharsets.UTF_8));
         JSONArray tracksArray = json.getJSONArray("tracks");
         
         if (tracksArray.length() > 0) {
@@ -10221,103 +10158,34 @@ public class VideoAnnotationTool {
         String corridorWidth = config.getProperty("corridor.width", "adaptive");
         int linearInterpThreshold = Integer.parseInt(config.getProperty("correction.linear.interp.threshold", "0"));
 
-        // Fast path: direct IPC (Linux/macOS). Avoids temp file + process overhead per assist step.
-        if (canUseDirectTrackingIpc()) {
-            JSONArray anchorsArray = new JSONArray();
-            for (Anchor anchor : anchors) {
-                JSONObject anchorObj = new JSONObject();
-                anchorObj.put("frame", anchor.frame);
-                anchorObj.put("x", anchor.x);
-                anchorObj.put("y", anchor.y);
-                anchorsArray.put(anchorObj);
-            }
-
-            JSONObject req = new JSONObject();
-            req.put("command", "optimize_track");
-            req.put("video_path", workingVideoPath);
-            putBatchFrameRange(req);
-            req.put("output_path", outputDir);
-            req.put("video_name", videoBaseName);
-            req.put("anchors", anchorsArray);
-            req.put("correction_method", correctionMethod);
-            req.put("object_radius", anchorTrackObjectRadius());
-            req.put("crop_detection", anchorTrackCropDetection());
-            req.put("blob_search_radius", Integer.parseInt(blobSearchRadius));
-            req.put("blob_radius", Double.parseDouble(blobRadius));
-            req.put("corridor_width", corridorWidth);
-            req.put("cache_video", Boolean.parseBoolean(config.getProperty("dis.cache.video", "false")));
-            req.put("linear_interp_threshold", linearInterpThreshold);
-
-            JSONObject resp = sendTrackingServerRequest(req);
-            ensureOkResponse(resp);
-        } else {
-            // Fallback: legacy wrapper path (Windows / WSL)
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-            }
-
-            // Create temporary anchors JSON file
-            File tempAnchorsFile = File.createTempFile("anchors_", ".json");
-            try (FileWriter writer = new FileWriter(tempAnchorsFile)) {
-                JSONArray anchorsArray = new JSONArray();
-                for (Anchor anchor : anchors) {
-                    JSONObject anchorObj = new JSONObject();
-                    anchorObj.put("frame", anchor.frame);
-                    anchorObj.put("x", anchor.x);
-                    anchorObj.put("y", anchor.y);
-                    anchorsArray.put(anchorObj);
-                }
-                writer.write(anchorsArray.toString());
-            }
-
-            List<String> args = new ArrayList<>();
-            args.add("track_anchors");
-            args.add("--tiff");
-            args.add(workingVideoPath);
-            appendBatchFrameArgs(args);
-            args.add("--output-dir");
-            args.add(outputDir);
-            args.add("--video-name");
-            args.add(videoBaseName);
-            args.add("--anchors");
-            args.add(tempAnchorsFile.getAbsolutePath());
-            args.add("--correction-method");
-            args.add(correctionMethod);
-            args.add("--object-radius");
-            args.add(String.valueOf(anchorTrackObjectRadius()));
-            args.add("--crop-detection");
-            args.add(String.valueOf(anchorTrackCropDetection()));
-            args.add("--blob-search-radius");
-            args.add(blobSearchRadius);
-            args.add("--blob-radius");
-            args.add(blobRadius);
-            args.add("--corridor-width");
-            args.add(corridorWidth);
-            args.add("--linear-interp-threshold");
-            args.add(String.valueOf(linearInterpThreshold));
-
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-
-            Process proc = pb.start();
-            BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-            StringBuilder output = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
-                System.out.println("[TRACK_OPTIMIZE] " + line);  // Debug output
-            }
-
-            int exitCode = proc.waitFor();
-            tempAnchorsFile.delete();
-
-            if (exitCode != 0) {
-                throw new Exception("Track optimization failed: " + output.toString());
-            }
+        // Sent straight to the tracking engine (no temp files or script per assist step).
+        JSONArray anchorsArray = new JSONArray();
+        for (Anchor anchor : anchors) {
+            JSONObject anchorObj = new JSONObject();
+            anchorObj.put("frame", anchor.frame);
+            anchorObj.put("x", anchor.x);
+            anchorObj.put("y", anchor.y);
+            anchorsArray.put(anchorObj);
         }
+
+        JSONObject req = new JSONObject();
+        req.put("command", "optimize_track");
+        req.put("video_path", workingVideoPath);
+        putBatchFrameRange(req);
+        req.put("output_path", outputDir);
+        req.put("video_name", videoBaseName);
+        req.put("anchors", anchorsArray);
+        req.put("correction_method", correctionMethod);
+        req.put("object_radius", anchorTrackObjectRadius());
+        req.put("crop_detection", anchorTrackCropDetection());
+        req.put("blob_search_radius", Integer.parseInt(blobSearchRadius));
+        req.put("blob_radius", Double.parseDouble(blobRadius));
+        req.put("corridor_width", corridorWidth);
+        req.put("cache_video", Boolean.parseBoolean(config.getProperty("dis.cache.video", "false")));
+        req.put("linear_interp_threshold", linearInterpThreshold);
+
+        JSONObject resp = sendTrackingServerRequest(req);
+        ensureOkResponse(resp);
         
         // Load the result (use videoBaseName already defined above)
         File outputFile = new File(outputDir, videoBaseName + "_annotations.json");
@@ -10337,67 +10205,9 @@ public class VideoAnnotationTool {
 
         // Use the same socket transport as single-track optimization. Batch responses
         // already contain the tracks, so no annotation file needs to be overwritten.
-        if (canUseDirectTrackingIpc()) {
-            JSONObject response = sendTrackingServerRequest(request);
-            ensureOkResponse(response);
-            return BatchTracking.parseResults(response, trackIds, range);
-        }
-
-        File scriptFile = getTrackingScript();
-        if (!scriptFile.exists()) {
-            throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-        }
-        File bundleFile = File.createTempFile("anchors_bundle_", ".json");
-        File outputFile = null;
-        try {
-            outputFile = File.createTempFile("ripple_batch_tracks_", ".json");
-            Files.writeString(bundleFile.toPath(),
-                new JSONObject().put("tracks", request.getJSONArray("tracks")).toString(), StandardCharsets.UTF_8);
-            List<String> args = new ArrayList<>();
-            args.add("optimize_tracks");
-            args.add("--tiff");
-            args.add(workingVideoPath);
-            appendBatchFrameArgs(args);
-            args.add("--output-dir");
-            args.add(outputFile.getAbsolutePath());
-            args.add("--video-name");
-            args.add(currentVideoBaseName());
-            args.add("--anchors-bundle");
-            args.add(bundleFile.getAbsolutePath());
-            for (String key : List.of("correction_method", "blob_search_radius", "blob_radius",
-                                      "object_radius", "crop_detection", "corridor_width", "linear_interp_threshold")) {
-                args.add("--" + key.replace('_', '-'));
-                args.add(String.valueOf(request.get(key)));
-            }
-
-            ProcessBuilder pb = new ProcessBuilder(buildWSLCommand(scriptFile.getAbsolutePath(), args));
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process proc = pb.start();
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    output.append(line).append("\n");
-                    System.out.println("[BATCH_OPTIMIZE] " + line);
-                }
-                if (proc.waitFor() != 0) {
-                    throw new IOException("Batch track optimization failed:\n" + output);
-                }
-            } finally {
-                if (proc.isAlive()) {
-                    proc.destroyForcibly();
-                }
-            }
-            return BatchTracking.parseResults(
-                new JSONObject(Files.readString(outputFile.toPath(), StandardCharsets.UTF_8)), trackIds, range);
-        } finally {
-            Files.deleteIfExists(bundleFile.toPath());
-            if (outputFile != null) {
-                Files.deleteIfExists(outputFile.toPath());
-            }
-        }
+        JSONObject response = sendTrackingServerRequest(request);
+        ensureOkResponse(response);
+        return BatchTracking.parseResults(response, trackIds, range);
     }
 
     /**
@@ -10671,11 +10481,6 @@ public class VideoAnnotationTool {
 
     // NEW METHOD: Compute optical flow locally
     private boolean runComputeFlowProcess(boolean forceRecompute) throws Exception {
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-            }
-            
             String outputDir = getOutputDirectory();
             
             // Flow method and locotrack settings (TrackMate-style DoG parameters)
@@ -10779,72 +10584,15 @@ public class VideoAnnotationTool {
             args.add("--force-recompute");
             args.add(String.valueOf(forceRecompute));
             
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            // Capture output for error detection (especially GPU_OOM)
-            StringBuilder outputBuilder = new StringBuilder();
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println("[Flow] " + line);
-                outputBuilder.append(line).append("\n");
+            JSONObject response = requestServer(TrackingServerClient.requestFromArgs(args), true, 0);
+            if (!"ok".equals(response.optString("status"))) {
+                String message = response.optString("message", "Optical flow computation failed");
+                // Callers show a dedicated dialog for GPU memory errors.
+                int oom = message.indexOf("GPU_OOM:");
+                throw new IOException(oom >= 0 ? message.substring(oom) : message);
             }
-            
-            int exitCode = process.waitFor();
-            if (exitCode != 0) {
-                String output = outputBuilder.toString();
-                // If the tracking server returned a structured JSON error (from send_command.py),
-                // try to extract a user-friendly message (especially for "Server busy").
-                String serverMsg = null;
-                boolean serverBusy = false;
-                try {
-                    // send_command.py prints pretty JSON; look for a line containing "\"message\":"
-                    for (String outLine : output.split("\\R")) {
-                        String trimmed = outLine.trim();
-                        if (trimmed.startsWith("\"busy\"") && trimmed.contains(":") && trimmed.contains("true")) {
-                            serverBusy = true;
-                        }
-                        if (trimmed.startsWith("\"message\"") && trimmed.contains(":")) {
-                            int firstQuote = trimmed.indexOf('"', trimmed.indexOf(':'));
-                            int lastQuote = trimmed.lastIndexOf('"');
-                            if (firstQuote >= 0 && lastQuote > firstQuote) {
-                                serverMsg = trimmed.substring(firstQuote + 1, lastQuote);
-                            }
-                        }
-                    }
-                } catch (Exception ignore) {
-                    // Fall back to generic handling below
-                }
-
-                // Check for GPU OOM error in output
-                if (output.contains("GPU_OOM")) {
-                    // Extract the GPU_OOM message for the exception
-                    int oomIdx = output.indexOf("GPU_OOM:");
-                    if (oomIdx >= 0) {
-                        int endIdx = output.indexOf("\n", oomIdx);
-                        String oomMsg = endIdx > oomIdx ? 
-                            output.substring(oomIdx, endIdx) : 
-                            output.substring(oomIdx);
-                        throw new IOException(oomMsg);
-                    }
-                }
-
-                if (serverBusy) {
-                    throw new IOException(serverMsg != null && !serverMsg.isBlank()
-                        ? serverMsg
-                        : "Tracking engine is busy - another operation is in progress. Cancel it first or wait.");
-                }
-
-                if (serverMsg != null && !serverMsg.isBlank()) {
-                    throw new IOException(serverMsg);
-                }
-
-                throw new IOException("Local optical flow computation failed with exit code " + exitCode);
-            }
+            System.out.println("[Flow] " + response.optString("message", "Optical flow ready")
+                + " " + response.optJSONArray("shape"));
             
             return true;
     }
@@ -11347,17 +11095,12 @@ public class VideoAnnotationTool {
             
             @Override
             protected Boolean doInBackground() throws Exception {
-                File scriptFile = getTrackingScript();
-                if (!scriptFile.exists()) {
-                    throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-                }
-
                 String outputDir = getOutputDirectory();
                 
                 // Get original video name (not temp compressed file name) for output naming
                 String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
 
-                // Call script to LOAD cached optical flow file into the server (fast; no recompute)
+                // Load the cached optical flow file into the engine (fast; no recompute)
                 List<String> args = new ArrayList<>();
                 args.add("load_flow");
                 args.add("--tiff");
@@ -11372,49 +11115,10 @@ public class VideoAnnotationTool {
                 args.add(outputDir);
                 args.add("--video-name");
                 args.add(videoBaseName);
-                
-                List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-                ProcessBuilder pb = new ProcessBuilder(command);
-                setServerEnvironmentVariables(pb);
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
 
-                StringBuilder outputBuilder = new StringBuilder();
-                
-                BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("[" + flowMethodUpper + "] " + line);
-                    outputBuilder.append(line).append("\n");
-                    
-                    // Detect when server starts vs when flow is being loaded
-                    if (line.contains("Starting persistent tracking server") || 
-                        line.contains("Server not running")) {
-                        serverWasStarted = true;
-                    }
-                }
-                
-                int exitCode = process.waitFor();
-                if (exitCode != 0) {
-                    String output = outputBuilder.toString();
-                    String serverMsg = null;
-                    try {
-                        for (String outLine : output.split("\\R")) {
-                            String trimmed = outLine.trim();
-                            if (trimmed.startsWith("\"message\"") && trimmed.contains(":")) {
-                                int firstQuote = trimmed.indexOf('"', trimmed.indexOf(':'));
-                                int lastQuote = trimmed.lastIndexOf('"');
-                                if (firstQuote >= 0 && lastQuote > firstQuote) {
-                                    serverMsg = trimmed.substring(firstQuote + 1, lastQuote);
-                                }
-                            }
-                        }
-                    } catch (Exception ignore) {
-                    }
-                    throw new IOException(serverMsg != null && !serverMsg.isBlank()
-                        ? serverMsg
-                        : "Failed to load optical flow with exit code " + exitCode);
-                }
+                serverWasStarted = !isServerRunning();
+                JSONObject response = runServerCommand(args);
+                System.out.println("[" + flowMethodUpper + "] " + response.optString("message"));
                 
                 return true;
             }
@@ -11606,85 +11310,26 @@ public class VideoAnnotationTool {
                 String outputDir = getOutputDirectory();
                 String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
 
-                // Fast path: direct IPC (Linux/macOS). Avoids process+conda overhead per step.
-                if (canUseDirectTrackingIpc()) {
-                    JSONObject req = new JSONObject();
-                    req.put("command", "propagate_track");
-                    putCorrectionStyleParams(req);
-                    req.put("video_path", workingVideoPath);
+                // Sent straight to the tracking engine (no script or conda start per step).
+                JSONObject req = new JSONObject();
+                req.put("command", "propagate_track");
+                putCorrectionStyleParams(req);
+                req.put("video_path", workingVideoPath);
                 putBatchFrameRange(req);
-                    req.put("output_path", outputDir);
-                    req.put("video_name", videoBaseName);
-                    req.put("seed_x", seedX);
-                    req.put("seed_y", seedY);
-                    req.put("seed_frame", finalSeedFrame);
-                    // Blob detection settings for DIS
-                    req.put("use_blob_detection", Boolean.parseBoolean(config.getProperty("dis.use.blob.detection", "false")));
-                    req.put("blob_search_radius", Integer.parseInt(config.getProperty("dis.blob.search.radius", "15")));
-                    req.put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")));
-                    req.put("cache_video", Boolean.parseBoolean(config.getProperty("dis.cache.video", "false")));
+                req.put("output_path", outputDir);
+                req.put("video_name", videoBaseName);
+                req.put("seed_x", seedX);
+                req.put("seed_y", seedY);
+                req.put("seed_frame", finalSeedFrame);
+                // Blob detection settings for DIS
+                req.put("use_blob_detection", Boolean.parseBoolean(config.getProperty("dis.use.blob.detection", "false")));
+                req.put("blob_search_radius", Integer.parseInt(config.getProperty("dis.blob.search.radius", "15")));
+                req.put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")));
+                req.put("cache_video", Boolean.parseBoolean(config.getProperty("dis.cache.video", "false")));
 
-                    JSONObject resp = sendTrackingServerRequest(req);
-                    ensureOkResponse(resp);
-                    anchorTrackSuggestionRef.set(TrackingParameters.suggestedFrame(resp));
-
-                    File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
-                    return parseAnnotationsJson(jsonFile);
-                }
-
-                // Fallback: legacy wrapper path (Windows / WSL)
-                File scriptFile = getTrackingScript();
-                if (!scriptFile.exists()) {
-                    throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-                }
-
-
-                String useBlobDetection = config.getProperty("dis.use.blob.detection", "false");
-                String blobSearchRadius = config.getProperty("dis.blob.search.radius", "15");
-                String blobRadius = config.getProperty("dis.blob.radius", "5.0");
-
-                List<String> args = new ArrayList<>();
-                args.add("track_seed");
-                appendCorrectionStyleArgs(args);
-                args.add("--tiff");
-                args.add(workingVideoPath);
-                appendBatchFrameArgs(args);
-                args.add("--output-dir");
-                args.add(outputDir);
-                args.add("--seed-x");
-                args.add(String.valueOf(seedX));
-                args.add("--seed-y");
-                args.add(String.valueOf(seedY));
-                args.add("--seed-frame");
-                args.add(String.valueOf(finalSeedFrame));
-                args.add("--video-name");
-                args.add(videoBaseName);
-                args.add("--use-blob-detection");
-                args.add(useBlobDetection);
-                args.add("--blob-search-radius");
-                args.add(blobSearchRadius);
-                args.add("--blob-radius");
-                args.add(blobRadius);
-
-                List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-                ProcessBuilder pb = new ProcessBuilder(command);
-                setServerEnvironmentVariables(pb);
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
-
-                BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                StringBuilder serverOutput = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("[Track] " + line);
-                    serverOutput.append(line).append('\n');
-                }
-
-                int exitCode = process.waitFor();
-                if (exitCode != 0) {
-                    throw new IOException("Local track propagation failed with exit code " + exitCode);
-                }
-                anchorTrackSuggestionRef.set(TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
+                JSONObject resp = sendTrackingServerRequest(req);
+                ensureOkResponse(resp);
+                anchorTrackSuggestionRef.set(TrackingParameters.suggestedFrame(resp));
 
                 File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
                 return parseAnnotationsJson(jsonFile);
@@ -11694,14 +11339,14 @@ public class VideoAnnotationTool {
             protected void done() {
                 serverOperationInProgress = false;  // Operation complete
                 serverCancellationInProgress = false;
-                System.out.println("[DEBUG] SwingWorker done() called");
+                debugLog("SwingWorker done() called");
                 elapsedTimer.stop();
                 progressDialog.dispose();
-                System.out.println("[DEBUG] Progress dialog disposed");
+                debugLog("Progress dialog disposed");
                 
                 // If cancelled, don't process results
                 if (cancelled.get() || isCancelled()) {
-                    System.out.println("[DEBUG] Worker was cancelled, returning");
+                    debugLog("Worker was cancelled, returning");
                     return;
                 }
                 
@@ -11872,12 +11517,6 @@ public class VideoAnnotationTool {
         
         try {
             String outputDir = getOutputDirectory();
-            File scriptFile = getTrackingScript();
-            
-            if (!scriptFile.exists()) {
-                System.err.println("Tracking script not found: " + scriptFile.getAbsolutePath());
-                return null;
-            }
             
             List<String> args = new ArrayList<>();
             args.add("preview_dog_detection");
@@ -11905,63 +11544,19 @@ public class VideoAnnotationTool {
                 args.add(String.valueOf(dispMax));
             }
             
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("[DogPreview] " + line);
-                    output.append(line).append("\n");
-                }
-            }
-            
-            int exitCode = process.waitFor();
-            
-            if (exitCode == 0) {
-                // Parse the JSON response to extract spots
-                // Look for JSON line in output (starts with '{' and ends with '}')
-                String outputStr = output.toString();
-                int jsonStart = outputStr.lastIndexOf("\n{");
-                if (jsonStart == -1) jsonStart = outputStr.indexOf("{");
-                int jsonEnd = outputStr.lastIndexOf("}");
-                
-                if (jsonStart >= 0 && jsonEnd > jsonStart) {
-                    String jsonStr = outputStr.substring(jsonStart, jsonEnd + 1).trim();
-                    if (jsonStr.startsWith("{")) {
-                        try {
-                            JSONObject json = new JSONObject(jsonStr);
-                            if ("ok".equals(json.optString("status"))) {
-                                org.json.JSONArray spotsArray = json.optJSONArray("spots");
-                                if (spotsArray != null) {
-                                    List<double[]> spots = new ArrayList<>();
-                                    for (int i = 0; i < spotsArray.length(); i++) {
-                                        JSONObject spotObj = spotsArray.getJSONObject(i);
-                                        double x = spotObj.getDouble("x");
-                                        double y = spotObj.getDouble("y");
-                                        double quality = spotObj.optDouble("quality", 0.0);
-                                        spots.add(new double[]{x, y, quality});
-                                    }
-                                    System.out.println("[DogPreview] Parsed " + spots.size() + " spots from response");
-                                    return spots;
-                                }
-                            }
-                        } catch (Exception jsonEx) {
-                            System.err.println("[DogPreview] JSON parse error: " + jsonEx.getMessage());
-                        }
-                    }
-                }
-                
-                System.err.println("[DogPreview] Could not parse spots from output");
-                return null;
-            } else {
-                System.err.println("[DogPreview] Process failed with exit code " + exitCode);
+            JSONObject json = runServerCommand(args);
+            org.json.JSONArray spotsArray = json.optJSONArray("spots");
+            if (spotsArray == null) {
+                System.err.println("[DogPreview] Reply has no spots: " + json);
                 return null;
             }
+            List<double[]> spots = new ArrayList<>();
+            for (int i = 0; i < spotsArray.length(); i++) {
+                JSONObject spotObj = spotsArray.getJSONObject(i);
+                spots.add(new double[]{spotObj.getDouble("x"), spotObj.getDouble("y"), spotObj.optDouble("quality", 0.0)});
+            }
+            System.out.println("[DogPreview] Parsed " + spots.size() + " spots from response");
+            return spots;
         } catch (Exception e) {
             System.err.println("[DogPreview] Error: " + e.getMessage());
             return null;
@@ -12022,13 +11617,6 @@ public class VideoAnnotationTool {
         
         try {
             String outputDir = getOutputDirectory();
-            File scriptFile = getTrackingScript();
-            
-            if (!scriptFile.exists()) {
-                System.err.println("Tracking script not found: " + scriptFile.getAbsolutePath());
-                return null;
-            }
-            
             List<String> args = new ArrayList<>();
             args.add("preview_trackpy_trajectories");
             args.add("--tiff");
@@ -12051,111 +11639,67 @@ public class VideoAnnotationTool {
             args.add("--require-persistent");
             args.add(String.valueOf(requirePersistent));
             
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
+            JSONObject json = runServerCommand(args);
+            Map<String, Object> result = new HashMap<>();
             
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("[TrackpyTrajectories] " + line);
-                    output.append(line).append("\n");
-                }
-            }
-            
-            int exitCode = process.waitFor();
-            
-            if (exitCode == 0) {
-                // Parse the JSON response to extract trajectories
-                String outputStr = output.toString();
-                int jsonStart = outputStr.lastIndexOf("\n{");
-                if (jsonStart == -1) jsonStart = outputStr.indexOf("{");
-                int jsonEnd = outputStr.lastIndexOf("}");
-                
-                if (jsonStart >= 0 && jsonEnd > jsonStart) {
-                    String jsonStr = outputStr.substring(jsonStart, jsonEnd + 1).trim();
-                    if (jsonStr.startsWith("{")) {
-                        try {
-                            JSONObject json = new JSONObject(jsonStr);
-                            if ("ok".equals(json.optString("status"))) {
-                                Map<String, Object> result = new HashMap<>();
-                                
-                                // Parse trajectories
-                                org.json.JSONArray trajArray = json.optJSONArray("trajectories");
-                                if (trajArray != null) {
-                                    List<Map<String, Object>> trajectories = new ArrayList<>();
-                                    for (int i = 0; i < trajArray.length(); i++) {
-                                        JSONObject trajObj = trajArray.getJSONObject(i);
-                                        Map<String, Object> traj = new HashMap<>();
-                                        traj.put("id", trajObj.getInt("id"));
-                                        traj.put("length", trajObj.getInt("length"));
-                                        traj.put("start_frame", trajObj.getInt("start_frame"));
-                                        traj.put("end_frame", trajObj.getInt("end_frame"));
-                                        
-                                        // Parse positions per frame
-                                        JSONObject positionsObj = trajObj.getJSONObject("positions");
-                                        Map<Integer, double[]> positions = new HashMap<>();
-                                        for (String frameKey : positionsObj.keySet()) {
-                                            JSONObject posObj = positionsObj.getJSONObject(frameKey);
-                                            positions.put(Integer.parseInt(frameKey), 
-                                                new double[]{posObj.getDouble("x"), posObj.getDouble("y")});
-                                        }
-                                        traj.put("positions", positions);
-                                        trajectories.add(traj);
-                                    }
-                                    result.put("trajectories", trajectories);
-                                }
-                                
-                                // Parse detections per frame
-                                JSONObject detectionsObj = json.optJSONObject("detections_per_frame");
-                                if (detectionsObj != null) {
-                                    Map<Integer, List<double[]>> detectionsPerFrame = new HashMap<>();
-                                    for (String frameKey : detectionsObj.keySet()) {
-                                        org.json.JSONArray frameDetections = detectionsObj.getJSONArray(frameKey);
-                                        List<double[]> detections = new ArrayList<>();
-                                        for (int i = 0; i < frameDetections.length(); i++) {
-                                            JSONObject det = frameDetections.getJSONObject(i);
-                                            detections.add(new double[]{
-                                                det.getDouble("x"), 
-                                                det.getDouble("y"),
-                                                det.optDouble("mass", 0.0)
-                                            });
-                                        }
-                                        detectionsPerFrame.put(Integer.parseInt(frameKey), detections);
-                                    }
-                                    result.put("detections_per_frame", detectionsPerFrame);
-                                }
-                                
-                                // Parse statistics
-                                JSONObject statsObj = json.optJSONObject("statistics");
-                                if (statsObj != null) {
-                                    Map<String, Object> stats = new HashMap<>();
-                                    stats.put("num_trajectories", statsObj.optInt("num_trajectories", 0));
-                                    stats.put("total_detections", statsObj.optInt("total_detections", 0));
-                                    stats.put("frames_processed", statsObj.optInt("frames_processed", 0));
-                                    result.put("statistics", stats);
-                                }
-                                
-                                System.out.println("[TrackpyTrajectories] Parsed " + 
-                                    ((List<?>) result.get("trajectories")).size() + " trajectories");
-                                return result;
-                            }
-                        } catch (Exception jsonEx) {
-                            System.err.println("[TrackpyTrajectories] JSON parse error: " + jsonEx.getMessage());
-                            jsonEx.printStackTrace();
-                        }
+            // Parse trajectories
+            org.json.JSONArray trajArray = json.optJSONArray("trajectories");
+            List<Map<String, Object>> trajectories = new ArrayList<>();
+            if (trajArray != null) {
+                for (int i = 0; i < trajArray.length(); i++) {
+                    JSONObject trajObj = trajArray.getJSONObject(i);
+                    Map<String, Object> traj = new HashMap<>();
+                    traj.put("id", trajObj.getInt("id"));
+                    traj.put("length", trajObj.getInt("length"));
+                    traj.put("start_frame", trajObj.getInt("start_frame"));
+                    traj.put("end_frame", trajObj.getInt("end_frame"));
+                    
+                    // Parse positions per frame
+                    JSONObject positionsObj = trajObj.getJSONObject("positions");
+                    Map<Integer, double[]> positions = new HashMap<>();
+                    for (String frameKey : positionsObj.keySet()) {
+                        JSONObject posObj = positionsObj.getJSONObject(frameKey);
+                        positions.put(Integer.parseInt(frameKey), 
+                            new double[]{posObj.getDouble("x"), posObj.getDouble("y")});
                     }
+                    traj.put("positions", positions);
+                    trajectories.add(traj);
                 }
-                
-                System.err.println("[TrackpyTrajectories] Could not parse trajectories from output");
-                return null;
-            } else {
-                System.err.println("[TrackpyTrajectories] Process failed with exit code " + exitCode);
-                return null;
             }
+            result.put("trajectories", trajectories);
+            
+            // Parse detections per frame
+            JSONObject detectionsObj = json.optJSONObject("detections_per_frame");
+            if (detectionsObj != null) {
+                Map<Integer, List<double[]>> detectionsPerFrame = new HashMap<>();
+                for (String frameKey : detectionsObj.keySet()) {
+                    org.json.JSONArray frameDetections = detectionsObj.getJSONArray(frameKey);
+                    List<double[]> detections = new ArrayList<>();
+                    for (int i = 0; i < frameDetections.length(); i++) {
+                        JSONObject det = frameDetections.getJSONObject(i);
+                        detections.add(new double[]{
+                            det.getDouble("x"), 
+                            det.getDouble("y"),
+                            det.optDouble("mass", 0.0)
+                        });
+                    }
+                    detectionsPerFrame.put(Integer.parseInt(frameKey), detections);
+                }
+                result.put("detections_per_frame", detectionsPerFrame);
+            }
+            
+            // Parse statistics
+            JSONObject statsObj = json.optJSONObject("statistics");
+            if (statsObj != null) {
+                Map<String, Object> stats = new HashMap<>();
+                stats.put("num_trajectories", statsObj.optInt("num_trajectories", 0));
+                stats.put("total_detections", statsObj.optInt("total_detections", 0));
+                stats.put("frames_processed", statsObj.optInt("frames_processed", 0));
+                result.put("statistics", stats);
+            }
+            
+            System.out.println("[TrackpyTrajectories] Parsed " + trajectories.size() + " trajectories");
+            return result;
         } catch (Exception e) {
             System.err.println("[TrackpyTrajectories] Error: " + e.getMessage());
             e.printStackTrace();
@@ -12478,12 +12022,6 @@ public class VideoAnnotationTool {
             @Override
             protected Boolean doInBackground() throws Exception {
                 String outputDir = getOutputDirectory();
-                File scriptFile = getTrackingScript();
-                
-                if (!scriptFile.exists()) {
-                    throw new FileNotFoundException("Tracking script not found: " + scriptFile.getAbsolutePath());
-                }
-                
                 String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
                 // Use forward slash for path separator to be consistent with WSL paths
                 String sep = outputDir.contains("/") ? "/" : File.separator;
@@ -12500,30 +12038,9 @@ public class VideoAnnotationTool {
                 args.add("--video-name");
                 args.add(videoBaseName);
                 
-                List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-                ProcessBuilder pb = new ProcessBuilder(command);
-                setServerEnvironmentVariables(pb);
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
-                
-                // Read output and look for the actual output path
-                String actualOutputPath = null;
-                try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        System.out.println("[FlowViz] " + line);
-                        // Look for the output path in the server response
-                        // The bash script prints: "Output: <path>"
-                        if (line.contains("Output:")) {
-                            String[] parts = line.split("Output:");
-                            if (parts.length > 1) {
-                                actualOutputPath = parts[1].trim();
-                            }
-                        }
-                    }
-                }
-                
-                int exitCode = process.waitFor();
+                JSONObject response = runServerCommand(args);
+                String actualOutputPath = response.optString("output_path", "");
+                final int exitCode = 0;  // runServerCommand throws on failure
                 
                 // Use actual output path from server if available
                 if (actualOutputPath != null && !actualOutputPath.isEmpty()) {
@@ -12893,15 +12410,7 @@ public class VideoAnnotationTool {
         // Update configuration
         config.setProperty("flow.method", selectedMethod);
         
-        // Save configuration
-        try {
-            String configPath = config.getProperty("config.path", "config.properties");
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(configPath)) {
-                config.store(fos, "Video Annotation Tool Configuration");
-            }
-        } catch (Exception e) {
-            System.err.println("Warning: Could not save config: " + e.getMessage());
-        }
+        saveConfig();
         
         // Clear previous flow cache and GPU models before loading new flow
         // This frees both RAM (flow arrays) and VRAM (GPU models)
@@ -13020,12 +12529,6 @@ public class VideoAnnotationTool {
      */
     private boolean loadFlowIntoServer(String flowMethod) {
         try {
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                System.err.println("Tracking script not found: " + scriptFile.getAbsolutePath());
-                return false;
-            }
-            
             String outputDir = getOutputDirectory();
             String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
             java.util.List<File> cached = filterFlowFilesByResolution(
@@ -13048,20 +12551,9 @@ public class VideoAnnotationTool {
             args.add("--video-name");
             args.add(videoBaseName);  // Pass original video name for pattern matching
             
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println("[SwitchFlow] " + line);
-            }
-            
-            int exitCode = process.waitFor();
-            return exitCode == 0;
+            JSONObject response = runServerCommand(args);
+            System.out.println("[SwitchFlow] " + response.optString("message"));
+            return true;
         } catch (Exception e) {
             System.err.println("Error loading flow into server: " + e.getMessage());
             return false;
@@ -17377,16 +16869,6 @@ public class VideoAnnotationTool {
         cleanupTempVideoFile();
         
         try {
-            File scriptFile = getTrackingScript();
-            System.out.println("[FastCompress] Checking script: " + scriptFile.getAbsolutePath() + " exists: " + scriptFile.exists());
-            
-            if (!scriptFile.exists()) {
-                System.err.println("[FastCompress] Tracking script not found!");
-                return null;
-            }
-            
-            System.out.println("[FastCompress] Using script: " + scriptFile.getAbsolutePath());
-            
             // Create output path in same directory as input (for WSL compatibility)
             File inputFile = new File(inputPath);
             String baseName = inputFile.getName().replaceFirst("\\.[^.]+$", "");
@@ -17411,50 +16893,17 @@ public class VideoAnnotationTool {
             args.add("--height");
             args.add(String.valueOf(targetHeight));
             
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            
             long startTime = System.currentTimeMillis();
-            Process proc = pb.start();
-            
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("[FastCompress] " + line);
-                    output.append(line).append("\n");
-                }
-            }
-            
-            boolean finished = proc.waitFor(120, TimeUnit.SECONDS);  // 2 minute timeout
-            
-            if (!finished) {
-                proc.destroyForcibly();
-                System.err.println("[FastCompress] Compression timed out");
-                return null;
-            }
-            
-            int exitCode = proc.exitValue();
+            JSONObject response = runServerCommand(args);
             long elapsedMs = System.currentTimeMillis() - startTime;
-            
-            // Check output for success/failure
-            String outputStr = output.toString();
-            boolean hasSuccess = outputStr.contains("[SUCCESS]") || outputStr.contains("\"status\": \"ok\"");
-            
-            if (exitCode == 0 && tempFile.exists() && hasSuccess) {
-                System.out.println("[FastCompress] Success in " + elapsedMs + "ms");
-                setStatus(String.format("Fast compression complete in %.1fs", elapsedMs / 1000.0));
-                tempCompressedVideoPath = outputPath;
-                return outputPath;
-            } else {
-                System.err.println("[FastCompress] Failed - exitCode: " + exitCode + 
-                                   ", fileExists: " + tempFile.exists() + 
-                                   ", hasSuccess: " + hasSuccess);
-                System.err.println("[FastCompress] Output: " + outputStr);
+            if (!tempFile.exists()) {
+                System.err.println("[FastCompress] Engine reported success but wrote no file: " + response);
                 return null;
             }
+            System.out.println("[FastCompress] Success in " + elapsedMs + "ms");
+            setStatus(String.format("Fast compression complete in %.1fs", elapsedMs / 1000.0));
+            tempCompressedVideoPath = outputPath;
+            return outputPath;
             
         } catch (Exception e) {
             System.err.println("[FastCompress] Exception: " + e.getMessage());
@@ -17489,49 +16938,15 @@ public class VideoAnnotationTool {
      */
     private void clearServerFlowCache() {
         if (!serverAvailable) return;
-        
         try {
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                System.err.println("Cannot clear cache: script not found: " + scriptFile.getAbsolutePath());
-                return;
-            }
-            
-            List<String> args = new ArrayList<>();
-            args.add("clear_cache");
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            
-            Process proc = pb.start();
-            
-            // Use a short timeout - cache clearing should be fast
-            boolean finished = proc.waitFor(5, TimeUnit.SECONDS);
-            
-            if (!finished) {
-                proc.destroyForcibly();
-                System.err.println("Cache clear timed out");
-                return;
-            }
-            
-            BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-            StringBuilder output = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                output.append(line).append("\n");
-            }
-            reader.close();
-            
-            String result = output.toString();
-            if (result.contains("SUCCESS") || result.contains("caches cleared")) {
-                System.out.println("Server flow cache cleared successfully");
+            // Nothing to clear when the engine is not running, so do not start it.
+            JSONObject resp = requestServer(new JSONObject().put("command", "clear_cache"), false, 10_000);
+            if ("ok".equals(resp.optString("status"))) {
+                System.out.println("Server flow cache cleared: " + resp.optString("message"));
             } else {
-                System.err.println("Cache clear response: " + result);
+                System.err.println("Cache clear response: " + resp);
             }
-            
-        } catch (Exception e) {
+        } catch (IOException e) {
             // Silent fail - cache clearing is optional optimization
             System.err.println("Could not clear server cache: " + e.getMessage());
         }
@@ -17547,65 +16962,21 @@ public class VideoAnnotationTool {
             System.out.println("[Memory] Server not available, skipping cleanup");
             return;
         }
-        
         try {
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                System.err.println("[Memory] Cannot clear memory: script not found: " + scriptFile.getAbsolutePath());
-                return;
-            }
-            
-            System.out.println("[Memory] ========================================");
-            System.out.println("[Memory] Clearing flow cache and GPU models...");
-            
-            List<String> args = new ArrayList<>();
-            args.add("clear_memory");
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            
-            Process proc = pb.start();
-            
-            // Use a short timeout - cleanup should be fast
-            boolean finished;
-            try {
-                finished = proc.waitFor(15, TimeUnit.SECONDS);
-            } catch (InterruptedException ie) {
-                // Worker was cancelled - destroy process and restore interrupt flag
-                proc.destroyForcibly();
-                Thread.currentThread().interrupt();
-                System.out.println("[Memory] Cleanup interrupted (operation cancelled)");
-                return;
-            }
-            
-            if (!finished) {
-                proc.destroyForcibly();
-                System.err.println("[Memory] Cleanup timed out!");
-                return;
-            }
-            
-            BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream()));
-            StringBuilder output = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println("[Memory] " + line);
-                output.append(line).append("\n");
-            }
-            reader.close();
-            
-            String result = output.toString();
-            if (result.contains("SUCCESS") || result.contains("Freed") || result.contains("complete") || result.contains("\"status\": \"ok\"")) {
-                System.out.println("[Memory] Cleanup successful");
+            // Nothing to free when the engine is not running, so do not start it.
+            JSONObject resp = requestServer(new JSONObject().put("command", "clear_memory"), false, 15_000);
+            if ("ok".equals(resp.optString("status"))) {
+                System.out.println("[Memory] " + resp.optString("message", "Cleanup successful"));
             } else {
-                System.err.println("[Memory] Unexpected response: " + result);
+                System.err.println("[Memory] Unexpected response: " + resp);
             }
-            System.out.println("[Memory] ========================================");
-            
-        } catch (Exception e) {
-            System.err.println("[Memory] ERROR: Could not clear memory: " + e.getMessage());
-            e.printStackTrace();
+        } catch (InterruptedIOException e) {
+            Thread.currentThread().interrupt();
+            System.out.println("[Memory] Cleanup interrupted (operation cancelled)");
+        } catch (TrackingServerClient.ServerUnavailableException e) {
+            System.out.println("[Memory] Tracking engine not running; nothing to clear");
+        } catch (IOException e) {
+            System.err.println("[Memory] Could not clear memory: " + e.getMessage());
         }
     }
     
@@ -18441,131 +17812,106 @@ public class VideoAnnotationTool {
         env.put("CONDA_ENV", config.getProperty("local.conda.env", "ripple-env"));
         // Resolve socket path using the same logic as resolveRippleSocketPath()
         // so that the shell script, Python server, and Java direct IPC all agree.
-        String socketPath = config.getProperty("local.socket.path", "").trim();
-        if (socketPath.isEmpty()) {
-            socketPath = resolveRippleSocketPath();
-        }
-        env.put("SOCKET_PATH", socketPath);
+        env.put("SOCKET_PATH", resolveRippleSocketPath());
         env.put("SOCKET_HOST", config.getProperty("local.tcp.host", "127.0.0.1"));
         env.put("SOCKET_PORT", config.getProperty("local.tcp.port", "9876"));
         env.put("MODEL_SIZE", config.getProperty("raft.model.size", "large"));
-        
+        env.put("RIPPLE_TRANSPORT", getTrackingTransport());
+        // Python's output must be UTF-8: Windows pipes default to cp1252, which
+        // cannot encode the symbols the scripts print.
+        env.put("PYTHONIOENCODING", "utf-8");
+        env.put("PYTHONUTF8", "1");
+
         // GPU device selection: if a specific GPU is configured, set CUDA_VISIBLE_DEVICES
         // This controls which GPU PyTorch will see and use
-        String gpuDevice = config.getProperty("gpu.device", "auto");
-        if (!"auto".equals(gpuDevice)) {
+        // Number GPUs like nvidia-smi (PCI order) so the index chosen in Settings,
+        // which comes from nvidia-smi, names the same card. CUDA's default order
+        // is fastest first, which differs on computers with mixed GPUs.
+        env.put("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+        String gpuDevice = config.getProperty("gpu.device", "auto").trim();
+        if (!gpuDevice.isEmpty() && !"auto".equalsIgnoreCase(gpuDevice)) {
             env.put("CUDA_VISIBLE_DEVICES", gpuDevice);
-            env.put("SELECTED_GPU", gpuDevice);  // Also pass as explicit argument
+            env.put("SELECTED_GPU", gpuDevice);
         }
 
-        // Transport selection:
-        // - If we are launching the Windows .bat wrapper, use TCP (Windows transport).
-        // - Otherwise default to Unix socket (Linux/macOS and WSL bash script).
-        try {
-            File scriptFile = getTrackingScript();
-            if (scriptFile != null && scriptFile.getName().toLowerCase().endsWith(".bat")) {
-                env.put("RIPPLE_TRANSPORT", "tcp");
-            } else {
-                env.put("RIPPLE_TRANSPORT", "unix");
-            }
-        } catch (Exception ignored) {
-            env.put("RIPPLE_TRANSPORT", "unix");
+        if (useWslBackend()) {
+            // Windows environment variables reach WSL only when listed in WSLENV.
+            String forward = "CONDA_ENV:SOCKET_HOST:SOCKET_PORT:MODEL_SIZE:RIPPLE_TRANSPORT:PYTHONIOENCODING:PYTHONUTF8:CUDA_DEVICE_ORDER"
+                + (env.containsKey("CUDA_VISIBLE_DEVICES") ? ":CUDA_VISIBLE_DEVICES:SELECTED_GPU" : "");
+            String existing = env.getOrDefault("WSLENV", "");
+            env.put("WSLENV", existing.isEmpty() ? forward : existing + ":" + forward);
         }
     }
-    
+
+    /** True when the tracking engine answers on its socket (fast; safe on the Swing thread). */
     private boolean isServerRunning() {
         try {
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                return false;
+            requestServer(new JSONObject().put("command", "status"), false, 3_000);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Ask the tracking engine to exit; force it with the script if it does not. */
+    private void stopServer() {
+        setStatus("Stopping tracking engine...");
+        try {
+            try {
+                requestServer(new JSONObject().put("command", "stop"), false, 5_000);
+            } catch (TrackingServerClient.ServerUnavailableException notRunning) {
+                setStatus("Tracking engine stopped.");
+                return;
+            } catch (IOException ignored) {
+                // It may have exited while answering; check below.
             }
-            
-            List<String> args = new ArrayList<>();
-            args.add("status");
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.contains("Server is RUNNING") || line.contains("[SUCCESS] Server is RUNNING")) {
-                    return true;
+            long deadline = System.currentTimeMillis() + 5_000;
+            while (System.currentTimeMillis() < deadline) {
+                if (!isServerRunning()) {
+                    setStatus("Tracking engine stopped.");
+                    return;
+                }
+                Thread.sleep(200);
+            }
+            runTrackingScript("stop", 60);
+            setStatus("Tracking engine stopped.");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            setStatus("Failed to stop the tracking engine: " + e.getMessage());
+        }
+    }
+
+    /**
+     * What to tell the user when the engine does not start: the engine's own log
+     * lines (the scripts print them between "----" markers), else the last lines.
+     */
+    static String startupFailureMessage(String scriptOutput) {
+        String[] lines = scriptOutput.split("\\R");
+        int first = -1;
+        int last = -1;
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].startsWith("----")) {
+                if (first < 0) {
+                    first = i;
+                } else {
+                    last = i;
                 }
             }
-            process.waitFor();
-            return false;
-        } catch (Exception e) {
-            return false;
         }
-    }
-    
-    private void stopServer() {
-        try {
-            File scriptFile = getTrackingScript();
-            if (!scriptFile.exists()) {
-                return;
-            }
-            
-            setStatus("Stopping tracking engine...");
-            
-            // Use buildWSLCommand for proper Windows/WSL/native batch support
-            List<String> args = new ArrayList<>();
-            args.add("stop");
-            List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-            
-            ProcessBuilder pb = new ProcessBuilder(command);
-            setServerEnvironmentVariables(pb);
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println(line);
-            }
-            process.waitFor();
-            
-            // Also explicitly clean up the socket file in case the stop command didn't
-            cleanupSocketFile();
-            
-            setStatus("Server stopped.");
-        } catch (Exception e) {
-            setStatus("Failed to stop server: " + e.getMessage());
+        List<String> shown = new ArrayList<>();
+        if (first >= 0 && last > first + 1) {
+            shown.addAll(Arrays.asList(lines).subList(first + 1, last));
+        } else {
+            shown.addAll(Arrays.asList(lines).subList(Math.max(0, lines.length - 15), lines.length));
         }
-    }
-    
-    /**
-     * Clean up the Unix domain socket file.
-     * Called after server shutdown to ensure no stale socket remains.
-     */
-    private void cleanupSocketFile() {
-        try {
-            String socketPath = config.getProperty("local.socket.path", "").trim();
-            if (socketPath.isEmpty()) {
-                socketPath = resolveRippleSocketPath();
-            }
-            String os = System.getProperty("os.name").toLowerCase();
-            ProcessBuilder pb;
-            if (os.contains("win")) {
-                // On Windows, use WSL to remove the socket
-                pb = new ProcessBuilder("wsl.exe", "rm", "-f", socketPath);
-            } else {
-                // On Linux/Mac, remove directly
-                pb = new ProcessBuilder("rm", "-f", socketPath);
-            }
-            pb.redirectErrorStream(true);
-            Process process = pb.start();
-            process.waitFor();
-        } catch (Exception e) {
-            // Ignore cleanup errors
-            System.err.println("Socket cleanup warning: " + e.getMessage());
+        while (shown.size() > 25) {
+            shown.remove(0);
         }
+        return "The tracking engine could not start. Its output:\n\n" + String.join("\n", shown)
+            + "\n\nIf a package is missing, run the installer again (quickstart).";
     }
-    
+
     private void restartServer() {
         // Cancellation flag
         final AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -18637,8 +17983,18 @@ public class VideoAnnotationTool {
             elapsedTimer.stop();
             progressDialog.dispose();
             
-            // Kill any partially started server process
-            stopServer();
+            // Stop the engine even if it is still loading and not yet listening:
+            // the script's stop finds it by process (killing the script alone
+            // leaves the detached engine to come up after "cancelled").
+            Thread stopper = new Thread(() -> {
+                try {
+                    runTrackingScript("stop", 60);
+                } catch (IOException ignored) {
+                    // Nothing to stop.
+                }
+            }, "ripple-cancel-engine");
+            stopper.setDaemon(true);
+            stopper.start();
             serverAvailable = false;
             setStatus("Initialization cancelled - tracking unavailable");
             
@@ -18658,69 +18014,84 @@ public class VideoAnnotationTool {
         SwingWorker<Boolean, Void> worker = new SwingWorker<Boolean, Void>() {
             @Override
             protected Boolean doInBackground() throws Exception {
-                File scriptFile = getTrackingScript();
-                if (!scriptFile.exists()) {
-                    throw new FileNotFoundException("Tracking script not found. Tried: " + scriptFile.getAbsolutePath() + 
-                        "\nMake sure scripts/run_persistent_tracking.sh (Linux/Mac) or scripts/run_persistent_tracking.bat (Windows) exists.");
-                }
+                // One start at a time: a request that starts the engine on its own
+                // (startServerBlocking) waits here instead of racing this restart.
+                synchronized (serverStartLock) {
+                    File scriptFile = getTrackingScript();
+                    if (!scriptFile.exists()) {
+                        throw new FileNotFoundException("Tracking script not found. Tried: " + scriptFile.getAbsolutePath() + 
+                            "\nMake sure scripts/run_persistent_tracking.sh (Linux/Mac) or scripts/run_persistent_tracking.bat (Windows) exists.");
+                    }
                 
-                setStatus("Initializing tracking engine...");
+                    setStatus("Initializing tracking engine...");
                 
-                List<String> args = new ArrayList<>();
-                args.add("restart");
-                List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
+                    List<String> command = buildScriptCommand(scriptFile, List.of("restart"));
                 
-                ProcessBuilder pb = new ProcessBuilder(command);
-                setServerEnvironmentVariables(pb);
-                pb.redirectErrorStream(true);
-                Process process = pb.start();
-                serverProcessRef[0] = process; // Store reference for cancellation
+                    ProcessBuilder pb = new ProcessBuilder(command);
+                    setServerEnvironmentVariables(pb);
+                    pb.redirectErrorStream(true);
+                    Process process = pb.start();
+                    serverProcessRef[0] = process; // Store reference for cancellation
                 
-                BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                String line;
-                StringBuilder output = new StringBuilder();
-                boolean serverStartedSuccessfully = false;
-                while ((line = reader.readLine()) != null) {
-                    // Check if cancelled before processing more output
+                    BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+                    String line;
+                    StringBuilder output = new StringBuilder();
+                    boolean serverStartedSuccessfully = false;
+                    while ((line = reader.readLine()) != null) {
+                        // Check if cancelled before processing more output
+                        if (cancelled.get() || isCancelled()) {
+                            process.destroyForcibly();
+                            return false;
+                        }
+                        System.out.println("[Server] " + line);
+                        output.append(line).append("\n");
+                    
+                        // Detect successful server start from batch output
+                        if (line.contains("[SUCCESS] Server started") || line.contains("Server started")) {
+                            serverStartedSuccessfully = true;
+                            // The engine runs in the background; finish reading the script's
+                            // last lines on another thread so it can exit.
+                            Thread drain = new Thread(() -> {
+                                try {
+                                    String rest;
+                                    while ((rest = reader.readLine()) != null) {
+                                        System.out.println("[Server] " + rest);
+                                    }
+                                } catch (IOException ignored) {
+                                    // Script ended.
+                                }
+                            }, "ripple-script-output");
+                            drain.setDaemon(true);
+                            drain.start();
+                            break;
+                        }
+                    
+                        // Also detect if server failed to start
+                        if (line.contains("[ERROR] Server failed to start")) {
+                            throw new IOException(startupFailureMessage(output.toString()));
+                        }
+                    }
+                
+                    // Check again after reading completes
                     if (cancelled.get() || isCancelled()) {
                         process.destroyForcibly();
                         return false;
                     }
-                    System.out.println("[Server] " + line);
-                    output.append(line).append("\n");
-                    
-                    // Detect successful server start from batch output
-                    if (line.contains("[SUCCESS] Server started") || line.contains("Server started")) {
-                        serverStartedSuccessfully = true;
-                        // On Windows, the batch script runs the server in background, 
-                        // so we can break early once we see success
-                        break;
+                
+                    int exitCode = process.waitFor();
+                
+                    // Consider it success if we saw the success message OR exit code is 0
+                    if (serverStartedSuccessfully) {
+                        return true;
                     }
-                    
-                    // Also detect if server failed to start
-                    if (line.contains("[ERROR] Server failed to start")) {
-                        throw new IOException("Server failed to start: " + output.toString());
+                
+                    if (exitCode != 0 && !cancelled.get() && !isCancelled()) {
+                        throw new IOException(startupFailureMessage(output.toString()));
                     }
+                
+                    return !cancelled.get() && !isCancelled();
                 }
-                
-                // Check again after reading completes
-                if (cancelled.get() || isCancelled()) {
-                    process.destroyForcibly();
-                    return false;
-                }
-                
-                int exitCode = process.waitFor();
-                
-                // Consider it success if we saw the success message OR exit code is 0
-                if (serverStartedSuccessfully) {
-                    return true;
-                }
-                
-                if (exitCode != 0 && !cancelled.get() && !isCancelled()) {
-                    throw new IOException("Server restart failed: " + output.toString());
-                }
-                
-                return !cancelled.get() && !isCancelled();
             }
             
             @Override
@@ -18739,6 +18110,7 @@ public class VideoAnnotationTool {
                         serverAvailable = true;
                         serverWasRunningOnStart = true; // Mark that we started the server
                         setStatus("Tracking engine initialized successfully");
+                        warnIfEngineHasNoGpu();
                     } else {
                         // False return means cancelled during execution
                         return;
@@ -18768,9 +18140,9 @@ public class VideoAnnotationTool {
             serverWasRunningOnStart = true;
             serverAvailable = true;
             setStatus("Tracking engine is running");
+            warnIfEngineHasNoGpu();
         } else {
-            // Server is not running, start it automatically
-            setStatus("Initializing tracking engine...");
+            // Server is not running, start it automatically (restartServer shows the status)
             restartServer(); // This will start the server asynchronously
             // Note: serverWasRunningOnStart will be set in restartServer's done() callback
             // and status will be updated there based on success/failure
@@ -18793,46 +18165,25 @@ public class VideoAnnotationTool {
             protected List<String[]> doInBackground() throws Exception {
                 List<String[]> gpus = new ArrayList<>();
                 
+                // nvidia-smi lists every GPU (the engine only sees the one chosen in
+                // Settings) and needs no Python. Its numbering matches the engine's
+                // because the engine runs with CUDA_DEVICE_ORDER=PCI_BUS_ID.
                 try {
-                    // Quick Python script to detect GPUs
-                    String condaEnv = config.getProperty("local.conda.env", "ripple-env");
-                    String pythonCode = 
-                        "import json, torch\n" +
-                        "gpus = []\n" +
-                        "if torch.cuda.is_available():\n" +
-                        "    for i in range(torch.cuda.device_count()):\n" +
-                        "        p = torch.cuda.get_device_properties(i)\n" +
-                        "        gpus.append({'index': i, 'name': p.name, 'memory_gb': round(p.total_memory / 1024**3, 1)})\n" +
-                        "print(json.dumps(gpus))";
-                    
-                    ProcessBuilder pb = new ProcessBuilder(
-                        "conda", "run", "-n", condaEnv, "--no-capture-output",
-                        "python", "-c", pythonCode
-                    );
-                    pb.redirectErrorStream(true);
-                    Process process = pb.start();
-                    
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-                    StringBuilder output = new StringBuilder();
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        output.append(line);
-                    }
-                    process.waitFor();
-                    
-                    // Parse JSON output
-                    String json = output.toString().trim();
-                    if (json.startsWith("[")) {
-                        JSONArray arr = new JSONArray(json);
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject gpu = arr.getJSONObject(i);
-                            gpus.add(new String[]{
-                                String.valueOf(gpu.getInt("index")),
-                                gpu.getString("name"),
-                                String.valueOf(gpu.getDouble("memory_gb"))
-                            });
+                    Process process = new ProcessBuilder("nvidia-smi",
+                        "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits")
+                        .redirectErrorStream(true).start();
+                    List<String> lines = new ArrayList<>();
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            lines.add(line);
                         }
                     }
+                    if (!process.waitFor(20, TimeUnit.SECONDS)) {
+                        process.destroyForcibly();
+                    }
+                    gpus.addAll(parseNvidiaSmiGpus(lines));
                 } catch (Exception e) {
                     System.err.println("GPU detection failed: " + e.getMessage());
                 }
@@ -18857,6 +18208,83 @@ public class VideoAnnotationTool {
         }.execute();
     }
     
+    /** [index, name, memory GB] for each line of nvidia-smi --query-gpu=index,name,memory.total (MiB). */
+    static List<String[]> parseNvidiaSmiGpus(List<String> lines) {
+        List<String[]> gpus = new ArrayList<>();
+        for (String line : lines) {
+            String[] parts = line.split(",");
+            if (parts.length < 3) {
+                continue;
+            }
+            try {
+                int index = Integer.parseInt(parts[0].trim());
+                String name = String.join(",", Arrays.asList(parts).subList(1, parts.length - 1)).trim();
+                double gb = Double.parseDouble(parts[parts.length - 1].trim()) / 1024.0;
+                gpus.add(new String[]{String.valueOf(index), name, String.format(Locale.ROOT, "%.1f", gb)});
+            } catch (NumberFormatException ignored) {
+                // Not a GPU line (for example an error message).
+            }
+        }
+        return gpus;
+    }
+
+    private volatile boolean engineStoppedForExit = false;
+    private volatile boolean gpuWarningShown = false;
+
+    /**
+     * In GPU mode, tell the user once if the tracking engine came up without a GPU
+     * (CPU-only PyTorch, an old driver, or a hidden GPU): RAFT and LocoTrack would
+     * otherwise just fail later.
+     */
+    private void warnIfEngineHasNoGpu() {
+        if (isCpuOnly || gpuWarningShown) {
+            return;
+        }
+        new SwingWorker<JSONObject, Void>() {
+            @Override
+            protected JSONObject doInBackground() throws Exception {
+                return requestServer(new JSONObject().put("command", "status"), false, 5_000);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    JSONObject status = get();
+                    if (!gpuWarningShown && "cpu".equals(status.optString("execution_mode"))) {
+                        gpuWarningShown = true;
+                        String problem = status.optString("gpu_problem", "");
+                        JOptionPane.showMessageDialog(frame,
+                            "RIPPLE is in GPU mode, but the tracking engine is running without a GPU,\n"
+                                + "so RAFT and LocoTrack are not available.\n\n"
+                                + (problem.isEmpty() ? "" : problem + "\n\n")
+                                + "DIS optical flow and TrackPy still work.",
+                            "GPU not available", JOptionPane.WARNING_MESSAGE);
+                    }
+                } catch (Exception ignored) {
+                    // Engine not reachable; startup reports that separately.
+                }
+            }
+        }.execute();
+    }
+
+    /** Ask to save, stop the tracking engine and exit. Returns false if the user cancels. */
+    private boolean exitApplication() {
+        if (!confirmDiscardOrSave("exiting RIPPLE")) {
+            return false;
+        }
+        // Pause all active track timers before exit
+        for (String trackId : trackAnnotations.keySet()) {
+            pauseTrackTimer(trackId);
+        }
+        // Clean up temp compressed video file
+        cleanupTempVideoFile();
+        promptServerShutdownOnExit();
+        engineStoppedForExit = true;
+        frame.dispose();
+        System.exit(0);
+        return true;
+    }
+
     private void promptServerShutdownOnExit() {
         // Always stop the tracking engine on application exit
         if (serverWasRunningOnStart || isServerRunning()) {
@@ -19573,13 +19001,18 @@ public class VideoAnnotationTool {
                     
                     ProcessBuilder pb = new ProcessBuilder(command);
                     pb.redirectErrorStream(true);
+                    // Windows pipes default to cp1252, which cannot encode the
+                    // symbols the export prints; ask Python for UTF-8.
+                    pb.environment().put("PYTHONIOENCODING", "utf-8");
+                    pb.environment().put("PYTHONUTF8", "1");
                     
                     // Start process
                     process = pb.start();
                     exportProcess.set(process);
                     
                     // Read output for progress updates
-                    BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
+                    BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
                     String line;
                     
                     while ((line = reader.readLine()) != null && !isCancelled()) {
@@ -19698,60 +19131,48 @@ public class VideoAnnotationTool {
     }
     
     /**
-     * Build command for video export with cross-platform support.
-     * Uses the established pattern for handling Windows/WSL/Linux/macOS.
+     * Command that runs video_export.py with the Python the tracking engine uses
+     * (the ripple-env environment), wherever conda is installed.
      */
     private List<String> buildVideoExportCommand(String scriptPath, List<String> args) {
         List<String> command = new ArrayList<>();
-        String os = System.getProperty("os.name").toLowerCase();
-        boolean isWindows = os.contains("win");
-        
-        // Find Python executable
         String pythonExe = findCondaPython();
-        
-        if (isWindows) {
-            // On Windows, check if we should use WSL for conda environment
-            if (isWSLAvailable() && scriptPath.contains("/")) {
-                // Script is on WSL filesystem - use wsl.exe
-                command.add("wsl.exe");
-                command.add("python3");
-                command.add(scriptPath);
-            } else {
-                // Native Windows
-                command.add(pythonExe);
-                command.add(scriptPath);
-            }
-        } else {
-            // Linux/macOS - use Python directly
+        if (useWslBackend()) {
+            command.add("wsl.exe");
             command.add(pythonExe);
-            command.add(scriptPath);
+            command.add(toWslPath(scriptPath));
+            for (String arg : args) {
+                command.add(toWslPath(arg));
+            }
+            return command;
         }
-        
-        // Add script arguments
+        command.add(pythonExe);
+        command.add(scriptPath);
         command.addAll(args);
-        
         return command;
     }
     
     /**
-     * Find the Python executable from the conda environment.
+     * The Python of the ripple-env environment: the one the running tracking
+     * engine reports, else the active conda environment, else python on PATH.
      */
     private String findCondaPython() {
-        // Check if CONDA_PREFIX is set
+        try {
+            JSONObject status = requestServer(new JSONObject().put("command", "status"), false, 3_000);
+            String python = status.optString("python", "");
+            if (!python.isEmpty()) {
+                return python;
+            }
+        } catch (IOException ignored) {
+            // Engine not running; look for the environment below.
+        }
         String condaPrefix = System.getenv("CONDA_PREFIX");
         if (condaPrefix != null && !condaPrefix.isEmpty()) {
-            File pythonExe;
-            if (isWindowsOS()) {
-                pythonExe = new File(condaPrefix, "python.exe");
-            } else {
-                pythonExe = new File(condaPrefix, "bin/python");
-            }
+            File pythonExe = isWindowsOS() ? new File(condaPrefix, "python.exe") : new File(condaPrefix, "bin/python");
             if (pythonExe.exists()) {
                 return pythonExe.getAbsolutePath();
             }
         }
-        
-        // Fallback to system python
         return isWindowsOS() ? "python" : "python3";
     }
     
@@ -19759,7 +19180,11 @@ public class VideoAnnotationTool {
      * Find the video_export.py script path.
      */
     private String findVideoExportScript() {
-        // First check relative to JAR location
+        File inApp = new File(getApplicationDirectory(), "src/main/python/video_export.py");
+        if (inApp.exists()) {
+            return inApp.getAbsolutePath();
+        }
+        // Then relative to the JAR location
         try {
             String jarPath = VideoAnnotationTool.class.getProtectionDomain()
                 .getCodeSource().getLocation().toURI().getPath();
@@ -20319,7 +19744,7 @@ public class VideoAnnotationTool {
         
         exportRoot.put("tracks", tracksArray);
         
-        try (FileWriter fw = new FileWriter(outputFile)) {
+        try (FileWriter fw = new FileWriter(outputFile, StandardCharsets.UTF_8)) {
             fw.write(exportRoot.toString(2));
         }
     }
@@ -20331,7 +19756,7 @@ public class VideoAnnotationTool {
      * This makes all export files interchangeable regardless of compression state.
      */
     private void exportToCsv(File outputFile, ExportContent content) throws Exception {
-        try (PrintWriter pw = new PrintWriter(new BufferedWriter(new FileWriter(outputFile)))) {
+        try (PrintWriter pw = new PrintWriter(new BufferedWriter(new FileWriter(outputFile, StandardCharsets.UTF_8)))) {
             // Write metadata comment header (just source filename for validation)
             writeCsvMetadataHeader(pw, content);
             
@@ -23911,7 +23336,7 @@ public class VideoAnnotationTool {
      * Get the application's base directory (repo/installation directory).
      * This is used as the default starting directory for file operations.
      */
-    private File getApplicationDirectory() {
+    private static File getApplicationDirectory() {
         try {
             // Get the location of the class files
             java.net.URL classUrl = VideoAnnotationTool.class.getProtectionDomain()
@@ -24793,61 +24218,24 @@ public class VideoAnnotationTool {
     private Map<Integer, Point> runTrackSeedNow(String trackId, int seedX, int seedY, int seedFrame) throws Exception {
         String outputDir = getOutputDirectory();
         String videoBaseName = currentVideoBaseName();
-        if (canUseDirectTrackingIpc()) {
-            JSONObject req = new JSONObject();
-            req.put("command", "propagate_track");
-            putCorrectionStyleParams(req);
-            req.put("video_path", workingVideoPath);
-            putBatchFrameRange(req);
-            req.put("output_path", outputDir);
-            req.put("video_name", videoBaseName);
-            req.put("seed_x", seedX);
-            req.put("seed_y", seedY);
-            req.put("seed_frame", seedFrame);
-            req.put("use_blob_detection", Boolean.parseBoolean(config.getProperty("dis.use.blob.detection", "false")));
-            req.put("blob_search_radius", Integer.parseInt(config.getProperty("dis.blob.search.radius", "15")));
-            req.put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")));
-            JSONObject resp = sendTrackingServerRequest(req);
-            ensureOkResponse(resp);
-            recordAnchorTrackSuggestionLater(trackId, TrackingParameters.suggestedFrame(resp));
-            File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
-            return parseAnnotationsJson(jsonFile);
-        }
-        File scriptFile = getTrackingScript();
-        List<String> args = new ArrayList<>();
-        args.add("track_seed");
-        appendCorrectionStyleArgs(args);
-        args.add("--tiff");
-        args.add(workingVideoPath);
-        appendBatchFrameArgs(args);
-        args.add("--output-dir");
-        args.add(outputDir);
-        args.add("--video-name");
-        args.add(videoBaseName);
-        args.add("--seed-x");
-        args.add(String.valueOf(seedX));
-        args.add("--seed-y");
-        args.add(String.valueOf(seedY));
-        args.add("--seed-frame");
-        args.add(String.valueOf(seedFrame));
-        List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-        ProcessBuilder pb = new ProcessBuilder(command);
-        setServerEnvironmentVariables(pb);
-        pb.redirectErrorStream(true);
-        Process process = pb.start();
-        StringBuilder serverOutput = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println("[ClipSeed] " + line);
-                serverOutput.append(line).append('\n');
-            }
-        }
-        if (process.waitFor() != 0) {
-            throw new IOException("Clip seed propagation failed");
-        }
-        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
-        return parseAnnotationsJson(new File(outputDir, videoBaseName + "_annotations.json"));
+        JSONObject req = new JSONObject();
+        req.put("command", "propagate_track");
+        putCorrectionStyleParams(req);
+        req.put("video_path", workingVideoPath);
+        putBatchFrameRange(req);
+        req.put("output_path", outputDir);
+        req.put("video_name", videoBaseName);
+        req.put("seed_x", seedX);
+        req.put("seed_y", seedY);
+        req.put("seed_frame", seedFrame);
+        req.put("use_blob_detection", Boolean.parseBoolean(config.getProperty("dis.use.blob.detection", "false")));
+        req.put("blob_search_radius", Integer.parseInt(config.getProperty("dis.blob.search.radius", "15")));
+        req.put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")));
+        JSONObject resp = sendTrackingServerRequest(req);
+        ensureOkResponse(resp);
+        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.suggestedFrame(resp));
+        File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
+        return parseAnnotationsJson(jsonFile);
     }
 
     private Map<Integer, Point> runTrackAnchorsNow(String trackId, List<Anchor> anchors) throws Exception {
@@ -24865,10 +24253,9 @@ public class VideoAnnotationTool {
             obj.put("y", anchor.y);
             anchorsArray.put(obj);
         }
-        try (FileWriter writer = new FileWriter(anchorsFile)) {
+        try (FileWriter writer = new FileWriter(anchorsFile, StandardCharsets.UTF_8)) {
             writer.write(anchorsArray.toString(2));
         }
-        File scriptFile = getTrackingScript();
         String correctionMethod = config.getProperty("correction.method", "full_blend");
         List<String> args = new ArrayList<>();
         args.add("track_anchors");
@@ -24895,24 +24282,13 @@ public class VideoAnnotationTool {
         args.add(config.getProperty("corridor.width", "adaptive"));
         args.add("--linear-interp-threshold");
         args.add(config.getProperty("correction.linear.interp.threshold", "0"));
-        List<String> command = buildWSLCommand(scriptFile.getAbsolutePath(), args);
-        ProcessBuilder pb = new ProcessBuilder(command);
-        setServerEnvironmentVariables(pb);
-        pb.redirectErrorStream(true);
-        Process process = pb.start();
-        StringBuilder serverOutput = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                System.out.println("[ClipAnchors] " + line);
-                serverOutput.append(line).append('\n');
-            }
+        JSONObject response;
+        try {
+            response = runServerCommand(args);
+        } finally {
+            anchorsFile.delete();
         }
-        if (process.waitFor() != 0) {
-            throw new IOException("Clip anchor optimization failed");
-        }
-        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.parseSuggestedFrame(serverOutput.toString()));
-        anchorsFile.delete();
+        recordAnchorTrackSuggestionLater(trackId, TrackingParameters.suggestedFrame(response));
         File jsonFile = new File(outputDir, videoBaseName + "_annotations.json");
         Map<Integer, Point> points = parseAnnotationsJson(jsonFile);
         return points;
@@ -25266,15 +24642,12 @@ public class VideoAnnotationTool {
         }
     }
 
+    /** Free RAM as the tracking engine sees it (it runs the optical flow), else as Java sees it. */
     private long queryServerAvailableBytes() {
         try {
-            if (canUseDirectTrackingIpc() && isServerRunning()) {
-                JSONObject req = new JSONObject();
-                req.put("command", Constants.CMD_MEMORY_STATUS);
-                JSONObject resp = sendTrackingServerRequest(req);
-                if (resp.has("available_bytes") && !resp.isNull("available_bytes")) {
-                    return resp.getLong("available_bytes");
-                }
+            JSONObject resp = requestServer(new JSONObject().put("command", Constants.CMD_MEMORY_STATUS), false, 5_000);
+            if (resp.has("available_bytes") && !resp.isNull("available_bytes")) {
+                return resp.getLong("available_bytes");
             }
         } catch (Exception ignored) {
         }

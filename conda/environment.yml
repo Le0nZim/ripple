@@ -2,7 +2,7 @@
 # RIPPLE - Conda Environment Configuration (GPU Mode)
 # =============================================================================
 # Minimal conda environment: Python runtime + ffmpeg only.
-# Heavy Python packages (PyTorch, TensorFlow, etc.) are installed once via
+# Heavy Python packages (PyTorch, OpenCV, etc.) are installed once via
 # requirements/requirements-gpu.txt in quickstart.sh step 5.
 #
 # Installation:

@@ -43,20 +43,26 @@ validate_conda_environment() {
         stamp_hash=$(awk -F= '/requirements_hash=/{print $2}' "$stamp_file" | tail -n1)
     fi
 
-    local modules=(numpy scipy pandas tifffile cv2 trackpy torch)
+    # Everything the tracking server imports when it starts, checked in one
+    # Python process (importing torch once is slow enough).
+    local modules=(numpy scipy pandas tifffile cv2 trackpy torch mediapy psutil skimage)
     if [[ "$gpu_mode" == "gpu" ]]; then
         modules+=(torchvision)
     fi
 
-    for module in "${modules[@]}"; do
-        if ! python - <<PY >/dev/null 2>&1
-import importlib
-importlib.import_module("${module}")
-PY
-        then
-            missing+=("$module")
-        fi
-    done
+    local check_output missing_text
+    check_output="$(python "${script_dir}/scripts/lib/check_modules.py" "${modules[@]}" 2>/dev/null)" || true
+    if [[ "${check_output}" == *"MISSING:"* ]]; then
+        missing_text="$(printf '%s\n' "${check_output}" | sed -n 's/^MISSING: *//p' | tail -n 1)"
+    else
+        missing_text="${modules[*]}"  # no working Python in the environment
+    fi
+    read -r -a missing <<<"${missing_text}"
+
+    # GPU mode needs a PyTorch build that can use this GPU and driver.
+    if [[ "$gpu_mode" == "gpu" ]] && ! python "${script_dir}/scripts/lib/ensure_torch.py" --check >/dev/null 2>&1; then
+        missing+=("torch-for-this-GPU")
+    fi
 
     if [[ ${#missing[@]} -eq 0 ]]; then
         if [[ -n "$req_hash" && "$req_hash" == "$stamp_hash" ]]; then
@@ -64,9 +70,10 @@ PY
             return 0
         fi
         if [[ -z "$stamp_hash" ]]; then
-            write_conda_env_stamp "$gpu_mode" "$script_dir"
-            echo "  OK: Existing ${env_name} environment validated; stamp written"
-            return 0
+            # An environment from an older RIPPLE (or made by hand) may lack
+            # packages this check does not import; install the requirements once.
+            echo "  ! ${env_name} has not been checked against the requirements yet; installing them"
+            return 2
         fi
         echo "  ! Requirements changed since last install; refreshing dependencies"
         return 2
@@ -106,6 +113,9 @@ repair_conda_environment() {
     pip install --upgrade pip wheel setuptools -q
     if [[ "$gpu_mode" == "gpu" && -f "${script_dir}/requirements/requirements-gpu.txt" ]]; then
         echo "  Installing GPU packages (this may take a few minutes)..."
+        # Install a PyTorch build that matches this GPU and driver first; the
+        # requirements below then treat torch as already satisfied.
+        python "${script_dir}/scripts/lib/ensure_torch.py" --install || return 1
         pip install -r "${script_dir}/requirements/requirements-gpu.txt" -q
     else
         echo "  Installing CPU packages..."

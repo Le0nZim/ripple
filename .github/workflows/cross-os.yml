@@ -1,0 +1,279 @@
+name: Cross-OS checks
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Lint batch files, the generated RIPPLE.bat and shell scripts
+        if: runner.os == 'Linux'
+        run: |
+          python scripts/lint_batch.py quickstart.bat uninstall.bat scripts/*.bat --launcher quickstart.bat
+          shellcheck -S error *.sh scripts/*.sh scripts/lib/*.sh
+      - name: Install Python packages (CPU)
+        run: python -m pip install -r requirements/requirements-cpu.txt
+      - name: Python tests
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          python - <<'PY'
+          import faulthandler, sys, unittest
+          # If a test hangs, print where every thread is stuck and stop.
+          faulthandler.dump_traceback_later(480, exit=True)
+          suite = unittest.defaultTestLoader.discover("src/test/python", pattern="test_*.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY
+      - name: Java tests, including the real tracking engine
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          export RIPPLE_ENGINE_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          mvn -B -q test
+      - name: Java test summary
+        if: always()
+        shell: bash
+        run: grep -h "Tests run" target/surefire-reports/*.txt || true
+
+  install-unix:
+    name: Install from zero (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Portable JDK and Maven downloads work on this system
+        shell: bash
+        run: |
+          # This runner already has Java and Maven, so quickstart would not download
+          # them; run the same download steps a computer without them gets.
+          set -euo pipefail
+          export RIPPLE_TOOLS_DIR="$RUNNER_TEMP/portable-tools"
+          source scripts/lib/bootstrap_tools.sh
+          ripple_install_jdk
+          ripple_install_maven
+          "$RIPPLE_TOOLS_DIR/jdk/bin/javac" -version
+          JAVA_HOME="$RIPPLE_TOOLS_DIR/jdk" "$RIPPLE_TOOLS_DIR/maven/bin/mvn" -v
+      - name: quickstart (CPU mode, no launch)
+        shell: bash
+        run: bash quickstart.sh --yes --cpu --no-launch
+      - name: Tracking engine through run_persistent_tracking.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/lib/bootstrap_tools.sh
+          ripple_init_conda_shell
+          conda activate ripple-env
+          python -c "import numpy as np, sys, tifffile; tifffile.imwrite(sys.argv[1], (np.random.rand(12, 48, 64) * 255).astype(np.uint8), imagej=True)" "$RUNNER_TEMP/clip.tif"
+          bash scripts/run_persistent_tracking.sh start
+          bash scripts/run_persistent_tracking.sh status
+          bash scripts/run_persistent_tracking.sh compute_flow --tiff "$RUNNER_TEMP/clip.tif" --flow-method dis \
+            --output-dir "$RUNNER_TEMP" --save-to-disk false --frame-start 2 --frame-end 9
+          bash scripts/run_persistent_tracking.sh stop
+          if bash scripts/run_persistent_tracking.sh status; then
+            echo "engine still running after stop"; exit 1
+          fi
+      - name: GUI starts its engine and stops it on exit
+        shell: bash
+        run: |
+          set -u
+          log="$RUNNER_TEMP/gui.log"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get install -y -q xvfb >/dev/null
+            xvfb-run -a ./RIPPLE.sh > "$log" 2>&1 &
+          else
+            ./RIPPLE.sh > "$log" 2>&1 &
+          fi
+          for i in $(seq 1 240); do
+            grep -q "Tracking engine initialized successfully\|Failed to initialize" "$log" && break
+            sleep 1
+          done
+          cat "$log"
+          grep -q "Tracking engine initialized successfully" "$log"
+          engine="$(pgrep -f src/main/python/tracking_server.py)"
+          # A second launch must say RIPPLE is already open instead of opening a
+          # second window on the same engine.
+          second="$(JAVA_TOOL_OPTIONS=-Djava.awt.headless=true ./RIPPLE.sh 2>&1)" || { echo "$second"; exit 1; }
+          echo "$second" | grep -q "RIPPLE is already open" || { echo "$second"; echo "second launch was not refused"; exit 1; }
+          kill -0 $engine || { echo "the second launch stopped the first window's engine"; exit 1; }
+          # SIGTERM is what closing the terminal sends; RIPPLE must stop its engine.
+          pkill -TERM -f "target/ripple.jar"
+          for i in $(seq 1 20); do kill -0 $engine 2>/dev/null || break; sleep 1; done
+          if kill -0 $engine 2>/dev/null; then echo "engine still running after RIPPLE was closed"; exit 1; fi
+          for i in $(seq 1 30); do pgrep -f "target/ripple.jar" >/dev/null || exit 0; sleep 1; done
+          echo "RIPPLE did not exit"; exit 1
+      - name: Uninstall removes what quickstart made
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash uninstall.sh --yes
+          for f in RIPPLE.sh RIPPLE.command target tools .ripple-env.stamp; do
+            if [[ -e "$f" ]]; then echo "uninstall left $f"; exit 1; fi
+          done
+          source scripts/lib/bootstrap_tools.sh
+          ripple_init_conda_shell
+          if conda env list | grep -Eq "^ripple-env[[:space:]]"; then echo "uninstall left ripple-env"; exit 1; fi
+      - name: Engine log
+        if: always()
+        shell: bash
+        run: cat "${XDG_RUNTIME_DIR:-/tmp}/ripple-env.log" /tmp/ripple-env.log 2>/dev/null || true
+
+  install-apple-gpu:
+    name: Install GPU mode (Apple Silicon)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: quickstart (GPU mode, no launch)
+        shell: bash
+        run: bash quickstart.sh --yes --gpu --no-launch
+      - name: Engine starts in GPU mode, or explains why it cannot
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q "gpu_mode=gpu" .ripple-env.stamp
+          source scripts/lib/bootstrap_tools.sh
+          ripple_init_conda_shell
+          conda activate ripple-env
+          python -c "import einops, torch; print('torch', torch.__version__, 'mps built:', torch.backends.mps.is_built())"
+          bash scripts/run_persistent_tracking.sh start
+          bash scripts/run_persistent_tracking.sh status_json | tee status.json
+          python - <<'PY'
+          import json
+          status = json.load(open("status.json"))
+          # GitHub's macOS machines do not expose the GPU to PyTorch, so the engine
+          # must fall back to the CPU and say why; on a real Mac it reports gpu/mps.
+          assert status["execution_mode"] in ("gpu", "cpu"), status
+          if status["execution_mode"] == "cpu":
+              assert "Apple Silicon" in (status.get("gpu_problem") or ""), status
+          print("engine:", status["execution_mode"], status["device"])
+          PY
+          bash scripts/run_persistent_tracking.sh stop
+
+  install-windows:
+    name: Install from zero (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hide the runner's preinstalled conda, Java 17+ and Maven
+        shell: pwsh
+        run: |
+          # quickstart must download Miniconda, a JDK and Maven like on a new computer.
+          "CONDA=" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "JAVA_HOME=$env:JAVA_HOME_8_X64" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "M2_HOME=" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "MAVEN_HOME=" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $tools = Get-Command mvn, mvn.cmd, conda, conda.exe, javac -All -ErrorAction SilentlyContinue
+          $hide = @($tools | ForEach-Object { Split-Path $_.Source -Parent })
+          $keep = ($env:PATH -split ';') | Where-Object {
+            $_ -and $_ -notmatch 'Miniconda|conda|\\Java\\|jdk|maven' -and ($hide -notcontains $_.TrimEnd('\'))
+          }
+          "PATH=$($keep -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Check nothing is left to find
+        shell: pwsh
+        run: |
+          $left = Get-Command mvn, mvn.cmd, conda, conda.exe, javac -ErrorAction SilentlyContinue
+          if ($left) { $left | ForEach-Object { Write-Host "still on PATH: $($_.Source)" }; exit 1 }
+      - name: quickstart.bat (CPU mode, no launch)
+        shell: cmd
+        run: quickstart.bat --yes --cpu --no-launch
+      - name: Tracking engine through run_persistent_tracking.bat
+        shell: cmd
+        run: |
+          set "PY=%USERPROFILE%\miniconda3\envs\ripple-env\python.exe"
+          "%PY%" -c "import numpy as np, sys, tifffile; tifffile.imwrite(sys.argv[1], (np.random.rand(12, 48, 64) * 255).astype(np.uint8), imagej=True)" "%RUNNER_TEMP%\clip (1).tif" || exit /b 1
+          call scripts\run_persistent_tracking.bat start || exit /b 1
+          call scripts\run_persistent_tracking.bat status || exit /b 1
+          call scripts\run_persistent_tracking.bat compute_flow --tiff "%RUNNER_TEMP%\clip (1).tif" --flow-method dis --output-dir "%RUNNER_TEMP%" --save-to-disk false --frame-start 2 --frame-end 9 || exit /b 1
+          call scripts\run_persistent_tracking.bat stop || exit /b 1
+          call scripts\run_persistent_tracking.bat status && (echo engine still running after stop & exit /b 1)
+          exit /b 0
+      - name: Lint the RIPPLE.bat quickstart wrote
+        shell: cmd
+        run: '"%USERPROFILE%\miniconda3\envs\ripple-env\python.exe" scripts\lint_batch.py RIPPLE.bat'
+      - name: GUI starts its engine through RIPPLE.bat and stops it when closed
+        shell: pwsh
+        run: |
+          # RIPPLE.bat must activate the Miniconda quickstart installed even though
+          # conda is not on PATH (the first step hid it).
+          $log = Join-Path $env:RUNNER_TEMP "gui.log"
+          Start-Process -FilePath cmd.exe -ArgumentList '/c', "RIPPLE.bat > `"$log`" 2>&1" -WorkingDirectory $PWD | Out-Null
+          $ok = $false
+          for ($i = 0; $i -lt 240; $i++) {
+            Start-Sleep -Seconds 1
+            $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+            if ($text -match 'Tracking engine initialized successfully') { $ok = $true; break }
+            if ($text -match 'Failed to initialize') { break }
+          }
+          Get-Content $log -ErrorAction SilentlyContinue
+          if (-not $ok) { Write-Host "RIPPLE did not report a running engine"; exit 1 }
+          $engine = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('tracking_server') } | Select-Object -First 1
+          if (-not $engine) { Write-Host "engine process not found"; exit 1 }
+          # A second launch must say RIPPLE is already open instead of opening a second window.
+          $env:JAVA_TOOL_OPTIONS = "-Djava.awt.headless=true"
+          $second = cmd /c "RIPPLE.bat 2>&1"
+          Remove-Item Env:JAVA_TOOL_OPTIONS
+          if (-not ($second -match 'RIPPLE is already open')) { $second; Write-Host "second launch was not refused"; exit 1 }
+          if (-not (Get-Process -Id $engine.ProcessId -ErrorAction SilentlyContinue)) { Write-Host "the second launch stopped the engine"; exit 1 }
+          $windows = Get-Process java -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+          if (-not $windows) { Write-Host "RIPPLE window not found"; exit 1 }
+          # Same as clicking the window's close button.
+          $windows | ForEach-Object { [void]$_.CloseMainWindow() }
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 1
+            if (-not (Get-Process -Id $engine.ProcessId -ErrorAction SilentlyContinue)) {
+              Write-Host "engine stopped with RIPPLE"
+              $windows | ForEach-Object { [void]$_.WaitForExit(30000) }
+              exit 0
+            }
+          }
+          Write-Host "engine still running after RIPPLE was closed"; exit 1
+      - name: Desktop shortcut uses the RIPPLE icon
+        shell: pwsh
+        run: |
+          $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "RIPPLE.lnk"
+          $icon = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).IconLocation
+          Write-Host "IconLocation: $icon"
+          if ($icon -notmatch 'icons\\ripple\.ico,0$') { exit 1 }
+      - name: Uninstall removes what quickstart made
+        shell: pwsh
+        run: |
+          cmd /c "uninstall.bat --yes"
+          if ($LASTEXITCODE -ne 0) { Write-Host "uninstall.bat failed"; exit 1 }
+          foreach ($f in "RIPPLE.bat", "target", "tools", ".ripple-env.stamp") {
+            if (Test-Path $f) { Write-Host "uninstall left $f"; exit 1 }
+          }
+          $lnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "RIPPLE.lnk"
+          if (Test-Path $lnk) { Write-Host "uninstall left the desktop shortcut"; exit 1 }
+          if (Test-Path "$env:USERPROFILE\miniconda3\envs\ripple-env") { Write-Host "uninstall left ripple-env"; exit 1 }
+      - name: Engine log
+        if: always()
+        shell: cmd
+        run: |
+          type "%TEMP%\ripple-env.log" 2>nul
+          type "%TEMP%\ripple-env.log.err" 2>nul
+          exit /b 0

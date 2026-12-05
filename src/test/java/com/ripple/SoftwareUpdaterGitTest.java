@@ -256,7 +256,9 @@ class SoftwareUpdaterGitTest {
         git(seed, "remote", "add", "origin", remote.toString());
         git(seed, "push", "-u", "origin", "main");
 
-        git(temp, "clone", remote.toString(), clone.toString());
+        // Keep LF line endings whatever the machine's git config says (Git for
+        // Windows usually sets core.autocrlf=true), so file contents compare exactly.
+        git(temp, "clone", "-c", "core.autocrlf=false", remote.toString(), clone.toString());
         return new RepoPair(remote, clone);
     }
 
@@ -349,15 +351,19 @@ class SoftwareUpdaterGitTest {
         if (!Files.exists(root)) {
             return;
         }
-        Files.walk(root)
-            .sorted((a, b) -> b.compareTo(a))
-            .forEach(path -> {
-                try {
-                    Files.deleteIfExists(path);
-                } catch (IOException e) {
-                    throw new RuntimeException(e);
-                }
-            });
+        try (java.util.stream.Stream<Path> paths = Files.walk(root)) {
+            paths.sorted((a, b) -> b.compareTo(a))
+                .forEach(path -> {
+                    try {
+                        // git makes its object files read-only, and Windows will not
+                        // delete a read-only file.
+                        path.toFile().setWritable(true);
+                        Files.deleteIfExists(path);
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+        }
     }
 
     private static final class RepoPair {
