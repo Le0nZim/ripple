@@ -273,13 +273,15 @@ def package(stage: Path, build: Path, kind: str, version: str, python: Path) -> 
            "--vendor", "RIPPLE", "--description", "Point tracking and annotation for microscopy videos",
            "--copyright", "MIT License", "--license-file", ROOT / "LICENCE",
            "--input", stage, "--main-jar", "ripple.jar", "--main-class", "com.ripple.VideoAnnotationTool",
-           "--runtime-image", runtime, "--java-options", "-Dripple.installed=true", "--dest", out]
+           "--runtime-image", runtime, "--java-options", "-Dripple.installed=true", "--dest", out,
+           "--verbose"]
     if kind == "exe":
         cmd += ["--icon", ROOT / "icons" / "ripple.ico", "--win-menu", "--win-menu-group", "RIPPLE",
-                "--win-shortcut", "--win-dir-chooser", "--win-per-user-install",
-                # %LOCALAPPDATA%\Programs\RIPPLE: the usual place for per-user programs, apart from
-                # RIPPLE's own data in %LOCALAPPDATA%\RIPPLE (settings, activity logs).
-                "--install-dir", "Programs\\RIPPLE",
+                # Per user, in %LOCALAPPDATA%\RIPPLE, without asking where: no administrator rights.
+                # RIPPLE's own data (config.properties, activity\) sits beside the program files there;
+                # no names clash, and uninstalling keeps it. (A two-level --install-dir such as
+                # Programs\RIPPLE fails WiX's ICE validation with jpackage's template.)
+                "--win-shortcut", "--win-per-user-install",
                 "--win-upgrade-uuid", WINDOWS_UPGRADE_UUID]
     elif kind == "dmg":
         cmd += ["--icon", make_icns(python, build), "--mac-package-identifier", "io.github.le0nzim.ripple",
