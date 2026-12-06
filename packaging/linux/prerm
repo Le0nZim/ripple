@@ -6,7 +6,8 @@ set -e
 
 case "$1" in
     remove|upgrade|deconfigure)
-        xdg-desktop-menu uninstall /opt/ripple/lib/ripple-RIPPLE.desktop || true
+        xdg-desktop-menu uninstall /opt/ripple/lib/ripple-RIPPLE.desktop 2>/dev/null || true
+        rm -f /usr/share/applications/ripple-RIPPLE.desktop
     ;;
 
     failed-upgrade)

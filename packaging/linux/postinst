@@ -1,15 +1,21 @@
 #!/bin/sh
 # postinst for the ripple package (packaging/build_installer.py passes this folder to jpackage
-# as --resource-dir). Adds RIPPLE to the applications menu where the system has one. jpackage's
-# own script fails the whole installation when there is no menu directory (servers, WSL,
-# minimal installs); here RIPPLE is installed anyway and starts with /opt/ripple/bin/RIPPLE.
+# as --resource-dir). Adds RIPPLE to the applications menu. jpackage's own script relies on
+# xdg-desktop-menu, which fails, and with it the whole installation, unless the system has
+# every XDG menu folder (servers, WSL and minimal installs do not); then the menu entry is
+# copied into /usr/share/applications, which every desktop reads.
 set -e
 
 case "$1" in
     configure)
-        xdg-desktop-menu install /opt/ripple/lib/ripple-RIPPLE.desktop \
-            || echo "RIPPLE is installed but could not be added to the applications menu;" \
-                    "start it with /opt/ripple/bin/RIPPLE" >&2
+        if ! xdg-desktop-menu install /opt/ripple/lib/ripple-RIPPLE.desktop 2>/dev/null; then
+            mkdir -p /usr/share/applications
+            cp /opt/ripple/lib/ripple-RIPPLE.desktop /usr/share/applications/ripple-RIPPLE.desktop
+            chmod 644 /usr/share/applications/ripple-RIPPLE.desktop
+            if command -v update-desktop-database >/dev/null 2>&1; then
+                update-desktop-database -q /usr/share/applications || true
+            fi
+        fi
     ;;
 
     abort-upgrade|abort-remove|abort-deconfigure)

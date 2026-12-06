@@ -87,9 +87,8 @@ jobs:
       - name: Install, check and uninstall (Linux)
         if: runner.os == 'Linux'
         run: |
-          # A desktop system has these menu folders; the runner (a server) does not. Without them
-          # the package still installs, only without a menu entry.
-          sudo mkdir -p /usr/share/applications /etc/xdg/menus
+          # The runner is a server without XDG menu folders: the package must still install and
+          # add its menu entry (its postinst falls back to /usr/share/applications).
           SECONDS=0
           sudo apt-get install -y ./dist/RIPPLE-Linux-x64.deb > apt-install.log 2>&1 || { tail -30 apt-install.log; exit 1; }
           echo "installed in ${SECONDS} s"
