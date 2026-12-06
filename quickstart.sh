@@ -7,11 +7,9 @@
 # This script:
 #   1. Checks system requirements and downloads a portable JDK, Maven,
 #      and Miniconda when they are missing (no admin/sudo)
-#   2. Detects NVIDIA GPU availability
-#   3. Asks the user to choose CPU or GPU mode
-#   4. Creates/activates the ripple-env conda environment
-#   5. Installs Python dependencies
-#   6. Builds and launches RIPPLE
+#   2. Creates/activates the ripple-env conda environment
+#   3. Installs Python dependencies
+#   4. Builds and launches RIPPLE
 # =============================================================================
 
 set -e
@@ -31,8 +29,6 @@ One-command RIPPLE setup for macOS and Linux. Missing JDK 17+, Maven, and
 Miniconda are downloaded into tools/ or ~/miniconda3 after confirmation.
 
   --yes, -y       Install missing tools without prompting
-  --cpu           Force CPU mode
-  --gpu           Prefer GPU mode when an NVIDIA GPU is available
   --check         Doctor mode: report tools, do not install or launch
   --no-launch     Set up but do not start RIPPLE
   --help, -h      Show this help
@@ -46,16 +42,15 @@ EOF
 }
 
 ASSUME_YES="${RIPPLE_ASSUME_YES:-0}"
-FORCE_CPU=0
-FORCE_GPU=0
 CHECK_ONLY=0
 NO_LAUNCH="${RIPPLE_NO_LAUNCH:-0}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --yes|-y) ASSUME_YES=1 ;;
-        --cpu) FORCE_CPU=1 ;;
-        --gpu) FORCE_GPU=1 ;;
+        # RIPPLE no longer has a GPU mode. Older versions (and their updater)
+        # pass these, so accept them and carry on.
+        --cpu|--gpu) echo "Note: $1 is no longer needed (RIPPLE runs on the CPU); ignoring it." ;;
         --check) CHECK_ONLY=1 ;;
         --no-launch) NO_LAUNCH=1 ;;
         --help|-h)
@@ -84,7 +79,6 @@ export RIPPLE_PROJECT_DIR="$SCRIPT_DIR"
 
 CONDA_ENV_NAME="ripple-env"
 RIPPLE_REQUIRED_JAVA_MAJOR=17
-APPLE_SILICON=false
 
 # shellcheck source=scripts/lib/java_env_check.sh
 source "${SCRIPT_DIR}/scripts/lib/java_env_check.sh"
@@ -106,7 +100,7 @@ print_manual_tool_help() {
 # =============================================================================
 # STEP 1: Check System Requirements
 # =============================================================================
-echo -e "${BLUE}[1/6] Checking system requirements...${NC}"
+echo -e "${BLUE}[1/4] Checking system requirements...${NC}"
 
 OS=$(uname -s)
 ARCH=$(uname -m)
@@ -116,7 +110,6 @@ elif [[ "$OS" == "Darwin" ]]; then
     echo -e "  ${GREEN}✓${NC} macOS detected ($ARCH)"
     if [[ "$ARCH" == "arm64" ]]; then
         echo -e "  ${GREEN}✓${NC} Apple Silicon detected"
-        APPLE_SILICON=true
     fi
     if xattr -l "$SCRIPT_DIR/quickstart.sh" 2>/dev/null | grep -q "com.apple.quarantine"; then
         echo -e "  ${YELLOW}!${NC} Gatekeeper quarantine detected"
@@ -220,99 +213,9 @@ fi
 echo -e "  ${GREEN}✓${NC} Maven found"
 
 # =============================================================================
-# STEP 2: Detect GPU
+# STEP 2: Setup Conda Environment
 # =============================================================================
-echo -e "\n${BLUE}[2/6] Detecting GPU...${NC}"
-
-GPU_AVAILABLE=false
-if [[ "$OS" == "Linux" ]]; then
-    if command -v nvidia-smi &> /dev/null && nvidia-smi &> /dev/null; then
-        GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
-        GPU_MEM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader | head -1)
-        echo -e "  ${GREEN}✓${NC} NVIDIA GPU detected: $GPU_NAME ($GPU_MEM)"
-        GPU_AVAILABLE=true
-    elif command -v nvidia-smi &> /dev/null; then
-        echo -e "  ${YELLOW}!${NC} nvidia-smi found but GPU not accessible"
-    else
-        echo -e "  ${YELLOW}!${NC} No NVIDIA GPU detected"
-    fi
-elif [[ "$OS" == "Darwin" && "$APPLE_SILICON" == "true" ]]; then
-    echo -e "  ${GREEN}✓${NC} Apple Silicon GPU detected (used through Metal)"
-    GPU_AVAILABLE=true
-elif [[ "$OS" == "Darwin" ]]; then
-    echo -e "  ${YELLOW}!${NC} Intel Mac - GPU mode needs an Apple Silicon Mac or an NVIDIA GPU"
-else
-    echo -e "  ${YELLOW}!${NC} No NVIDIA GPU detected"
-fi
-
-# =============================================================================
-# STEP 3: User Selection
-# =============================================================================
-echo -e "\n${BLUE}[3/6] Installation mode selection...${NC}"
-
-if [[ "$FORCE_CPU" == "1" ]]; then
-    GPU_MODE="cpu"
-    echo -e "  ${GREEN}✓${NC} CPU mode selected (--cpu)"
-elif [[ "$FORCE_GPU" == "1" ]]; then
-    if [[ "$GPU_AVAILABLE" == "true" ]]; then
-        GPU_MODE="gpu"
-        echo -e "  ${GREEN}✓${NC} GPU mode selected (--gpu)"
-    else
-        GPU_MODE="cpu"
-        echo -e "  ${YELLOW}!${NC} --gpu requested but no usable GPU found; using CPU mode"
-    fi
-elif [[ "$GPU_AVAILABLE" == "true" && "$ASSUME_YES" == "1" ]]; then
-    GPU_MODE="gpu"
-    echo -e "  ${GREEN}✓${NC} GPU mode selected (--yes with a usable GPU)"
-elif [[ "$GPU_AVAILABLE" == "true" ]]; then
-    echo ""
-    echo -e "  ${BOLD}Please select installation mode:${NC}"
-    echo ""
-    echo "    [1] GPU mode (recommended)"
-    echo "        - Full functionality: RAFT, LocoTrack, TrackPy, DIS"
-    if [[ "$OS" == "Darwin" ]]; then
-        echo "        - Uses the Apple Silicon GPU"
-    else
-        echo "        - Requires NVIDIA GPU with CUDA support"
-    fi
-    echo ""
-    echo "    [2] CPU mode"
-    echo "        - Limited functionality: TrackPy, DIS optical flow"
-    echo "        - Works on any system"
-    echo ""
-    while true; do
-        if ! read -r -p "  Enter your choice [1/2]: " choice; then
-            GPU_MODE="cpu"
-            echo -e "\n  ${YELLOW}!${NC} No input available; using CPU mode (re-run with --gpu for GPU)"
-            break
-        fi
-        case $choice in
-            1)
-                GPU_MODE="gpu"
-                echo -e "\n  ${GREEN}✓${NC} GPU mode selected"
-                break
-                ;;
-            2)
-                GPU_MODE="cpu"
-                echo -e "\n  ${GREEN}✓${NC} CPU mode selected"
-                break
-                ;;
-            *)
-                echo -e "  ${RED}Invalid choice. Please enter 1 or 2.${NC}"
-                ;;
-        esac
-    done
-else
-    GPU_MODE="cpu"
-    echo -e "  ${YELLOW}→${NC} CPU mode will be used (no usable GPU found)"
-    echo "    Note: RAFT and LocoTrack need an NVIDIA GPU or an Apple Silicon Mac"
-    echo "    TrackPy and DIS optical flow will be available"
-fi
-
-# =============================================================================
-# STEP 4: Setup Conda Environment
-# =============================================================================
-echo -e "\n${BLUE}[4/6] Setting up conda environment...${NC}"
+echo -e "\n${BLUE}[2/4] Setting up conda environment...${NC}"
 
 if ! ripple_init_conda_shell; then
     echo -e "  ${RED}✗${NC} Could not initialize conda for this shell"
@@ -338,11 +241,7 @@ if conda env list | grep -q "^${CONDA_ENV_NAME} "; then
 else
     echo "  Creating new environment '${CONDA_ENV_NAME}'..."
     ENV_CREATED=1
-    if [[ "$GPU_MODE" == "gpu" ]]; then
-        ENV_FILE="conda/environment.yml"
-    else
-        ENV_FILE="conda/environment-cpu.yml"
-    fi
+    ENV_FILE="conda/environment.yml"
 
     if [[ -f "$ENV_FILE" ]]; then
         conda env create -f "$ENV_FILE" -n "${CONDA_ENV_NAME}"
@@ -356,15 +255,15 @@ else
 fi
 
 # =============================================================================
-# STEP 5: Install Dependencies
+# STEP 3: Install Dependencies
 # =============================================================================
-echo -e "\n${BLUE}[5/6] Installing dependencies...${NC}"
+echo -e "\n${BLUE}[3/4] Installing dependencies...${NC}"
 
 if [[ "${ENV_CREATED:-0}" == "1" ]]; then
     ENV_STATUS=2  # a new environment has none of the packages yet; install them
 else
     set +e
-    validate_conda_environment "$GPU_MODE" "$CONDA_ENV_NAME" "$SCRIPT_DIR"
+    validate_conda_environment "$CONDA_ENV_NAME" "$SCRIPT_DIR"
     ENV_STATUS=$?
     set -e
 fi
@@ -372,17 +271,21 @@ fi
 if [[ "$ENV_STATUS" -eq 0 ]]; then
     echo -e "  ${GREEN}✓${NC} Dependencies already installed"
 elif [[ "$ENV_STATUS" -eq 2 ]]; then
-    repair_conda_environment "$GPU_MODE" "$SCRIPT_DIR"
+    if ! repair_conda_environment "$SCRIPT_DIR"; then
+        echo -e "  ${RED}✗${NC} Installing the Python packages failed. Check your network connection and run quickstart again."
+        exit 1
+    fi
     echo -e "  ${GREEN}✓${NC} Dependencies installed"
 else
     echo -e "  ${RED}✗${NC} Conda environment validation failed"
     exit 1
 fi
+note_unused_packages
 
 # =============================================================================
-# STEP 6: Build and Launch
+# STEP 4: Build and Launch
 # =============================================================================
-echo -e "\n${BLUE}[6/6] Building and launching RIPPLE...${NC}"
+echo -e "\n${BLUE}[4/4] Building and launching RIPPLE...${NC}"
 
 FORCE_REBUILD="${RIPPLE_FORCE_REBUILD:-0}"
 
@@ -533,7 +436,6 @@ fi
     echo "    echo \"ERROR: could not activate the ${CONDA_ENV_NAME} environment. Run: bash quickstart.sh\""
     echo "    exit 1"
     echo "fi"
-    echo "export RIPPLE_MODE=${GPU_MODE}"
     echo 'java -jar target/ripple.jar "$@"'
 } >> "${SCRIPT_DIR}/RIPPLE.sh"
 
@@ -600,12 +502,6 @@ elif [[ "$OS" == "Darwin" ]]; then
     echo "  2. Double-click RIPPLE.command"
 fi
 echo ""
-GPU_MODE_UPPER=$(echo "$GPU_MODE" | tr '[:lower:]' '[:upper:]')
-echo -e "  Mode: ${BOLD}${GPU_MODE_UPPER}${NC}"
-echo ""
-
-export RIPPLE_MODE="${GPU_MODE}"
-
 if [[ "$NO_LAUNCH" == "1" ]]; then
     echo -e "${BOLD}Setup finished without launching (--no-launch).${NC}"
     echo ""

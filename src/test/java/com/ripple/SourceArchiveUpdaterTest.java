@@ -131,7 +131,7 @@ class SourceArchiveUpdaterTest {
         Files.createDirectories(install.resolve("tools/jdk/bin"));
         Files.writeString(install.resolve("tools/jdk/bin/java.exe"), "jdk");
         Files.writeString(install.resolve("config.properties"),
-            "flow.method=raft\nrecent.videos=/data/v.tif\n");
+            "flow.method=dis_fast\nrecent.videos=/data/v.tif\n");
         // A Java source the new version deleted (would break the build if kept).
         Files.writeString(install.resolve("src/main/java/com/ripple/Removed.java"), "class Removed {}");
 
@@ -149,7 +149,7 @@ class SourceArchiveUpdaterTest {
         assertEquals("jdk", Files.readString(install.resolve("tools/jdk/bin/java.exe")));
 
         Properties config = UserConfigMerger.parse(Files.readString(install.resolve("config.properties")));
-        assertEquals("raft", config.getProperty("flow.method"), "user setting kept");
+        assertEquals("dis_fast", config.getProperty("flow.method"), "user setting kept");
         assertEquals("/data/v.tif", config.getProperty("recent.videos"));
         assertEquals("on", config.getProperty("new.feature"), "new default added");
 
@@ -176,7 +176,7 @@ class SourceArchiveUpdaterTest {
         // v3 changes the default flow method; the user never touched it.
         String thirdSha = "3333333333333333333333333333333333333333";
         Map<String, String> v3 = archiveFiles("v3");
-        v3.put("config.properties", "flow.method=locotrack\nnew.feature=on\n");
+        v3.put("config.properties", "flow.method=dis_fast\nnew.feature=on\n");
         FakeRemote remote3 = new FakeRemote(thirdSha, v3);
         remote3.comparison = new SourceArchiveUpdater.Comparison("ahead", 1, List.of("3333333 v3"));
         SoftwareUpdater.CheckResult check3 = SoftwareUpdater.performCheck(
@@ -186,7 +186,7 @@ class SourceArchiveUpdaterTest {
             SoftwareUpdater.prepareUpdate(install.toFile(), check3, remote3));
 
         Properties config = UserConfigMerger.parse(Files.readString(install.resolve("config.properties")));
-        assertEquals("locotrack", config.getProperty("flow.method"));
+        assertEquals("dis_fast", config.getProperty("flow.method"));
     }
 
     @Test

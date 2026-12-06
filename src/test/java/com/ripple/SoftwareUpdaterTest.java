@@ -231,12 +231,6 @@ class SoftwareUpdaterTest {
     }
 
     @Test
-    void resolveInstallModeDefaultsToCpuWhenUnset() {
-        String mode = SoftwareUpdater.resolveInstallMode();
-        assertTrue(mode.equals(Constants.MODE_CPU) || mode.equals(Constants.MODE_GPU));
-    }
-
-    @Test
     void checkResultFactoriesCoverNullMessages() {
         assertEquals("Could not check for updates.",
             SoftwareUpdater.CheckResult.error(null).message);

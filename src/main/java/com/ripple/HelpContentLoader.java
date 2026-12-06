@@ -41,10 +41,7 @@ public class HelpContentLoader {
         HELP_TABS.put("Tracks & Corrections", "tracks.txt");
         HELP_TABS.put("Navigation & Review", "navigation.txt");
         HELP_TABS.put("Optical Flow", "optical_flow.txt");
-        HELP_TABS.put("Detection", "detection.txt");
         HELP_TABS.put("Long Videos", "long_videos.txt");
-        HELP_TABS.put("SAT", "sat.txt");
-        HELP_TABS.put("GPU vs CPU", "gpu_features.txt");
         HELP_TABS.put("Saving & Export", "import_export.txt");
         HELP_TABS.put("Install & Update", "install_update.txt");
         HELP_TABS.put("Troubleshooting", "troubleshooting.txt");

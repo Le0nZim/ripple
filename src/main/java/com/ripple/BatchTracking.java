@@ -44,10 +44,7 @@ final class BatchTracking {
                 TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS,
                 String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS))))
             .put("crop_detection", Boolean.parseBoolean(config.getProperty(
-                TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")))
-            .put("corridor_width", config.getProperty("corridor.width", "adaptive"))
-            .put("linear_interp_threshold", Integer.parseInt(
-                config.getProperty("correction.linear.interp.threshold", "0")));
+                TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")));
         if (range != null) {
             request.put("frame_start", range.startFrame).put("frame_end", range.endFrame);
         }

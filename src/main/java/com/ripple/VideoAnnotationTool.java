@@ -50,35 +50,6 @@ public class VideoAnnotationTool {
     private double imageOffsetY = 0.0;  // Vertical translation for viewport centering and panning operations
     private ImagePlus imp;
     
-    // Execution mode (set by RIPPLE_MODE environment variable from launcher)
-    // Determines which features are available in the UI
-    private static final String executionMode = detectExecutionMode();
-    private static final boolean isGpuAvailable = Constants.MODE_GPU.equals(executionMode);
-    private static final boolean isCpuOnly = !isGpuAvailable;
-    
-    /**
-     * Detect the execution mode: the RIPPLE_MODE environment variable set by the
-     * launchers, else the ripple.mode system property, else the mode quickstart
-     * installed (recorded in .ripple-env.stamp), else CPU.
-     */
-    private static String detectExecutionMode() {
-        String mode = System.getenv(Constants.ENV_RIPPLE_MODE);
-        if (mode == null || mode.isEmpty()) {
-            mode = System.getProperty("ripple.mode", "");
-        }
-        if (mode.isEmpty()) {
-            // Started without a launcher (an IDE, or java -jar by hand).
-            mode = installedMode();
-        }
-        // Normalize and validate
-        mode = mode.toLowerCase().trim();
-        if (!mode.equals(Constants.MODE_GPU) && !mode.equals(Constants.MODE_CPU)) {
-            System.out.println("[RIPPLE] Unknown execution mode: " + mode + ", defaulting to CPU");
-            mode = Constants.MODE_CPU;
-        }
-        System.out.println("[RIPPLE] Running in " + mode.toUpperCase() + " mode");
-        return mode;
-    }
     
     /** Developer diagnostics; printed only when RIPPLE_DEBUG=1 or -Dripple.debug=true. */
     private static final boolean DEBUG_LOG = "1".equals(System.getenv("RIPPLE_DEBUG"))
@@ -90,61 +61,15 @@ public class VideoAnnotationTool {
         }
     }
 
-    /** The mode quickstart installed ("gpu" or "cpu"), from .ripple-env.stamp; "cpu" if unknown. */
-    static String installedMode() {
-        File stamp = new File(getApplicationDirectory(), ".ripple-env.stamp");
-        try {
-            for (String line : Files.readAllLines(stamp.toPath(), StandardCharsets.UTF_8)) {
-                if (line.startsWith("gpu_mode=")) {
-                    return line.substring("gpu_mode=".length()).trim();
-                }
-            }
-        } catch (IOException ignored) {
-            // No stamp: not installed by quickstart.
-        }
-        return Constants.MODE_CPU;
-    }
-
-    /**
-     * Check if a flow method requires GPU and is therefore unavailable in CPU mode.
-     */
-    private static boolean isGpuOnlyFlowMethod(String method) {
-        for (String gpuMethod : Constants.GPU_ONLY_FLOW_METHODS) {
-            if (gpuMethod.equals(method)) {
-                return true;
-            }
-        }
-        return false;
-    }
+    
+    
     
     /**
-     * Check if an interpolation kernel requires GPU and is therefore unavailable in CPU mode.
-     */
-    private static boolean isGpuOnlyKernel(String kernel) {
-        for (String gpuKernel : Constants.GPU_ONLY_KERNELS) {
-            if (gpuKernel.equals(kernel)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    
-    /**
-     * Get the default optical flow method based on execution mode.
-     * Returns DIS for CPU mode (OpenCV-based, works on CPU).
-     * Returns RAFT for GPU mode (requires CUDA).
-     */
-    private static String getDefaultFlowMethod() {
-        return isCpuOnly ? Constants.FLOW_METHOD_DIS : Constants.FLOW_METHOD_RAFT;
-    }
-    
-    /**
-     * Get the current flow method from config, ensuring it's normalized to internal name.
-     * Handles legacy display names like "DIS (Fast)" by converting to "dis".
+     * The configured flow method as an internal name ("dis" or "dis_fast"). Display
+     * names such as "DIS (Fast)" and methods RIPPLE no longer has map to these.
      */
     private String getConfiguredFlowMethod() {
-        String method = config.getProperty("flow.method", getDefaultFlowMethod());
-        return mapDisplayToMethod(method);
+        return mapDisplayToMethod(config.getProperty("flow.method", Constants.FLOW_METHOD_DIS));
     }
     
     /**
@@ -451,7 +376,6 @@ public class VideoAnnotationTool {
     private File lastExportVideoDirectory = null;   // Export Video with tracks
     private File lastExportAnnotationsDirectory = null;  // Export annotations
     private File lastImportAnnotationsDirectory = null;  // Import annotations
-    private File lastSaveWeightsDirectory = null;   // Save fine-tuned weights
     private final List<String> recentVideoPaths = new ArrayList<>();
     private boolean annotationsDirty = false;
     private boolean followTrackDuringPlayback = true;
@@ -479,40 +403,18 @@ public class VideoAnnotationTool {
     private boolean batchSwitchInProgress;
     private final AtomicBoolean batchFillCancelled = new AtomicBoolean(false);
     
-    // Detection preview overlay state (shared by DoG and Trackpy)
-    private boolean previewModeActive = false;      // True when in preview mode (UI locked)
-    private String previewType = null;              // "dog" or "trackpy" or "trackpy_trajectories"
-    private List<double[]> previewSpots = null;     // Each spot: {x, y, quality}
-    private int previewSpotCount = 0;
-    private double previewRadius = 2.5;             // Store radius/diameter for circle sizing
-    private int previewFrame = 1;                   // Frame (1-indexed) where preview was generated
-    private JDialog savedConfigDialog = null;       // Saved reference to config dialog
-    
-    // Trackpy trajectory preview state (allows free frame navigation)
-    private boolean trajectoryPreviewActive = false;  // True when in trajectory preview mode
-    private List<Map<String, Object>> previewTrajectories = null;  // List of trajectories with positions per frame
-    private Map<Integer, List<double[]>> previewDetectionsPerFrame = null;  // Frame -> list of {x, y, mass}
-    private int previewTrajCount = 0;  // Number of trajectories
-    private int previewStartFrame = 0;  // Start frame of preview data
-    private int previewEndFrame = -1;   // End frame of preview data
-    
-    // UI components that need to be disabled during preview mode
-    private JPanel previewModeToolbar = null;       // Replacement toolbar during preview
-    private Container normalToolbarParent = null;   // Parent container of normal toolbar
-    private Component normalToolbarComponent = null; // Reference to normal toolbar for restore
-    private JTextField gotoFrameField = null;       // Frame input field (disable in preview)
-    private JButton gotoFrameButton = null;         // Go To button (disable in preview)
-    private JButton playButton = null;              // Play button (disable in preview)
-    private JTextField fpsField = null;             // FPS input (disable in preview)
-    private JButton openButton = null;              // Open File button (disable in preview)
-    private JButton exportVideoButton = null;       // Export Video button (disable in preview)
-    private JButton importButton = null;            // Import button (disable in preview)
-    private JButton exportButton = null;            // Export button (disable in preview)
-    private JButton helpButton = null;              // Help button (disable in preview)
+    // Toolbar components used outside initUI
+    private JTextField gotoFrameField = null;       // Frame input field
+    private JButton gotoFrameButton = null;         // Go To button
+    private JButton playButton = null;              // Play button
+    private JTextField fpsField = null;             // FPS input
+    private JButton openButton = null;              // Open File button
+    private JButton exportVideoButton = null;       // Export Video button
+    private JButton importButton = null;            // Import button
+    private JButton exportButton = null;            // Export button
+    private JButton helpButton = null;              // Help button
     private JButton updateButton = null;            // Check GitHub for software updates
-    private JButton flowVizToggle = null;           // Flow Viz button (disable in preview)
-    private JButton fineTuneButton = null;          // Fine-Tune LocoTrack button (GPU only, disable in preview)
-    private boolean hideTracksInPreview = false;    // Flag to hide tracks during preview
+    private JButton flowVizToggle = null;           // Flow Viz button
     
     // Video pane overlay controls (positioned on top of the video area)
     private JPanel videoOverlayPanel = null;        // Container for overlay controls using JLayeredPane
@@ -548,22 +450,7 @@ public class VideoAnnotationTool {
     
     // Configuration panel UI components (need to be accessible for save/load)
     private JComboBox<String> cfgFlowMethodCombo = null;
-    private JComboBox<String> cfgRaftModelCombo = null;
     private JSpinner cfgDisDownsampleSpinner = null;
-    private JSpinner cfgRadiusSpinner = null;
-    private JSpinner cfgDogThresholdSpinner = null;
-    private JCheckBox cfgMedianFilterCheckbox = null;
-    private JCheckBox cfgSubpixelCheckbox = null;
-    private JSpinner cfgOcclusionSpinner = null;
-    private JComboBox<String> cfgLocotrackKernelCombo = null;
-    private JSpinner cfgTpDiameterSpinner = null;
-    private JSpinner cfgTpMinmassSpinner = null;
-    private JSpinner cfgSearchRangeSpinner = null;
-    private JSpinner cfgMemorySpinner = null;
-    private JCheckBox cfgRequirePersistentCheck = null;
-    private JSpinner cfgSmoothFactorSpinner = null;
-    private JSpinner cfgFlowSmoothingSpinner = null;
-    private JComboBox<String> cfgKernelCombo = null;
     private JCheckBox cfgAutoComputeCheck = null;
     private JComboBox<String> cfgTrackingModeCombo = null;
     private JCheckBox cfgLocalCorrectionCheckbox = null;
@@ -572,7 +459,7 @@ public class VideoAnnotationTool {
     private JSpinner cfgBlobSearchRadiusSpinner = null;
     private JSpinner cfgBlobRadiusSpinner = null;
     private JPanel cfgBlobParamsPanel = null;
-    private JComboBox<String> cfgCorrectionMethodCombo = null;  // Correction method: full_blend, corridor_dp, blob_assisted or anchortrack
+    private JComboBox<String> cfgCorrectionMethodCombo = null;  // Correction method: full_blend, blob_assisted or anchortrack
     private JSpinner cfgObjectRadiusSpinner = null;              // AnchorTrack object radius (px)
     private JCheckBox cfgCropDetectionCheckbox = null;           // AnchorTrack: blob search in window only
     private String lastStatusMessage = "";                      // Plain text of the last setStatus call
@@ -588,168 +475,8 @@ public class VideoAnnotationTool {
             this.frame = frame;
         }
     }
-    private JSpinner cfgLinearInterpThresholdSpinner = null;  // Min frames threshold for using linear interpolation
     private boolean isUpdatingConfigPanel = false;  // Flag to prevent recursive config updates
     
-    // Segmentation-Assisted Tracking (SAT) module configuration and state
-    private boolean satEnabled = false;
-    private int satVolumeFrames = 0;
-    private int satVolumeOffset = 0;
-    private double satThresholdMin = 0.0;
-    private double satThresholdMax = 255.0;
-    private int satMaskOpacity = 70; // Segmentation overlay opacity (range: 0-255, where 255 is fully opaque)
-    private BufferedImage segmentationMask = null;
-    private boolean showRegionBoundaries = false; // Controls visibility of segmented region boundary visualization (default: disabled)
-    private boolean showMask = false; // Controls visibility of segmentation mask overlay (default: disabled)
-    private JCheckBox satCheckbox; // UI component for toggling SAT functionality
-    private JCheckBox showMaskCheckbox; // UI component for mask overlay visibility
-    private JCheckBox showRegionsCheckbox; // UI component for region boundary visibility
-    private JButton satAdjustButton; // UI component for threshold adjustment interface
-    // Spatial-temporal connectivity structure dimensions (height × width × temporal depth)
-    private int connectivityWidth = 3;   // Spatial connectivity kernel width (X-axis dimension)
-    private int connectivityHeight = 3;  // Spatial connectivity kernel height (Y-axis dimension)
-    private int connectivityDepth = 1;   // Temporal connectivity kernel depth (T-axis dimension)
-    
-    // Segmentation region tracking data structures
-    private Map<Integer, Map<Integer, SegmentedRegion>> frameRegions = new HashMap<>(); // Maps frame index → region ID → region descriptor
-    private Map<String, Integer> trackToRegion = new HashMap<>(); // Maps trajectory ID → associated region ID (established at frame 1)
-    
-    // Efficient pixel-to-region lookup structure for real-time hover feedback (frame index → Y-coordinate → X-coordinate → region ID)
-    private Map<Integer, int[][]> framePixelToRegion = new HashMap<>();
-    
-    /**
-     * Encapsulates properties and operations for individual segmented regions.
-     * Each region represents a connected component in the binary segmentation mask.
-     * Optimized: Uses primitive int arrays instead of Point objects to reduce GC pressure.
-     */
-    private static class SegmentedRegion {
-        int id;
-        double centroidX;
-        double centroidY;
-        // Use primitive arrays instead of List<Point> for better memory efficiency
-        private int[] pixelX;
-        private int[] pixelY;
-        private int pixelCount = 0;
-        private int capacity;
-        int minX, maxX, minY, maxY; // Axis-aligned bounding box coordinates
-        // HashSet for O(1) contains() checks - key = y * 65536 + x
-        private Set<Long> pixelSet;
-        
-        SegmentedRegion(int id) {
-            this(id, 256); // Default initial capacity
-        }
-        
-        SegmentedRegion(int id, int initialCapacity) {
-            this.id = id;
-            this.capacity = initialCapacity;
-            this.pixelX = new int[capacity];
-            this.pixelY = new int[capacity];
-            this.pixelSet = new HashSet<>(capacity);
-            this.minX = Integer.MAX_VALUE;
-            this.maxX = Integer.MIN_VALUE;
-            this.minY = Integer.MAX_VALUE;
-            this.maxY = Integer.MIN_VALUE;
-        }
-        
-        void addPixel(int x, int y) {
-            // Grow arrays if needed
-            if (pixelCount >= capacity) {
-                capacity = capacity * 2;
-                pixelX = Arrays.copyOf(pixelX, capacity);
-                pixelY = Arrays.copyOf(pixelY, capacity);
-            }
-            pixelX[pixelCount] = x;
-            pixelY[pixelCount] = y;
-            pixelCount++;
-            pixelSet.add(((long)y << 16) | (x & 0xFFFFL));
-            minX = Math.min(minX, x);
-            maxX = Math.max(maxX, x);
-            minY = Math.min(minY, y);
-            maxY = Math.max(maxY, y);
-        }
-        
-        int getPixelCount() { return pixelCount; }
-        int getPixelX(int index) { return pixelX[index]; }
-        int getPixelY(int index) { return pixelY[index]; }
-        
-        void computeCentroid() {
-            if (pixelCount == 0) {
-                centroidX = centroidY = 0;
-                return;
-            }
-            long sumX = 0, sumY = 0;
-            for (int i = 0; i < pixelCount; i++) {
-                sumX += pixelX[i];
-                sumY += pixelY[i];
-            }
-            centroidX = (double) sumX / pixelCount;
-            centroidY = (double) sumY / pixelCount;
-        }
-        
-        boolean contains(int x, int y) {
-            // Quick bounding box check first
-            if (x < minX || x > maxX || y < minY || y > maxY) return false;
-            // O(1) HashSet lookup instead of O(n) linear scan
-            return pixelSet.contains(((long)y << 16) | (x & 0xFFFFL));
-        }
-        
-        /**
-         * Identifies the spatial point within this region nearest to the specified target coordinates.
-         * Optimized: Uses squared distance to avoid sqrt() calls, returns reusable Point.
-         * @param targetX Target X-coordinate
-         * @param targetY Target Y-coordinate
-         * @return The closest pixel within the region boundary
-         */
-        Point findClosestPoint(int targetX, int targetY) {
-            if (pixelCount == 0) return new Point(targetX, targetY);
-            
-            int closestX = pixelX[0];
-            int closestY = pixelY[0];
-            int minDistSq = distanceSquared(targetX, targetY, closestX, closestY);
-            
-            for (int i = 1; i < pixelCount; i++) {
-                int distSq = distanceSquared(targetX, targetY, pixelX[i], pixelY[i]);
-                if (distSq < minDistSq) {
-                    minDistSq = distSq;
-                    closestX = pixelX[i];
-                    closestY = pixelY[i];
-                }
-            }
-            return new Point(closestX, closestY);
-        }
-        
-        // Use squared distance to avoid expensive sqrt() call
-        private static int distanceSquared(int x1, int y1, int x2, int y2) {
-            int dx = x2 - x1;
-            int dy = y2 - y1;
-            return dx * dx + dy * dy;
-        }
-        
-        /**
-         * Determines the pixel with maximum intensity within this segmented region.
-         * Optimized: Uses primitive arrays for iteration.
-         * @param ip Image processor containing pixel intensity values
-         * @return The coordinates of the brightest pixel, or null if region is empty
-         */
-        Point findBrightestPixel(ImageProcessor ip) {
-            if (pixelCount == 0) return null;
-            
-            int brightestX = pixelX[0];
-            int brightestY = pixelY[0];
-            float maxValue = ip.getf(brightestX, brightestY);
-            
-            for (int i = 1; i < pixelCount; i++) {
-                float value = ip.getf(pixelX[i], pixelY[i]);
-                if (value > maxValue) {
-                    maxValue = value;
-                    brightestX = pixelX[i];
-                    brightestY = pixelY[i];
-                }
-            }
-            
-            return new Point(brightestX, brightestY);
-        }
-    }
     
     // Video format metadata for coordinate system transformations
     private boolean isAviDownsampled = false;
@@ -760,9 +487,6 @@ public class VideoAnnotationTool {
     private Properties config = new Properties();
     private static final String CONFIG_FILE = "config.properties";
     
-    // GPU information (detected at startup)
-    private List<String[]> availableGpus = new ArrayList<>();  // List of [index, name, memory] for each GPU
-
     private final Map<String, List<Anchor>> trackAnchors = new LinkedHashMap<>();
     private boolean correctionMode = false;
     
@@ -783,7 +507,7 @@ public class VideoAnnotationTool {
     private final Map<String, List<Anchor>> trackUntrimmedAnchors = new HashMap<>();  // Original anchors before trim
     private final Map<String, int[]> trackTrimRange = new HashMap<>();  // [startFrame, endFrame] inclusive (0-indexed)
     
-    // Occlusion segments state (for LocoTrack fine-tuning)
+    // Occlusion segments state (stretches where the object is hidden)
     // Stores OCCLUSION segments (frames where object is NOT visible)
     // Each segment is an int[3] array: [startFrame, endFrame, type] inclusive (0-indexed)
     // type: 0 = OCCLUSION_OUT_OF_PLANE, 1 = OCCLUSION_OBJECT, 2 = OCCLUSION_LOW_QUALITY
@@ -825,11 +549,6 @@ public class VideoAnnotationTool {
     private JPanel trimModeControlPanel = null;       // Control panel shown during trim mode
     private JLabel trimModeInfoLabel = null;          // Label showing trim info
     private int frameBeforeTrimMode = 1;              // Frame that was shown before entering trim mode
-    
-    // Trajectory smoothing state
-    // Enables per-track smoothing to reduce jitter in noisy microscopy data
-    private final Map<String, Boolean> trackSmoothing = new HashMap<>();  // Whether smoothing is enabled for each track
-    private final Map<String, Map<Integer, Point>> trackOriginalAnnotations = new HashMap<>();  // Original (unsmoothed) coordinates
     
     // Server management
     private boolean serverWasRunningOnStart = false;
@@ -956,11 +675,8 @@ public class VideoAnnotationTool {
         Map<String, Map<Integer, Point>> trackUntrimmedAnnotations;  // Original annotations before trim
         Map<String, List<Anchor>> trackUntrimmedAnchors;  // Original anchors before trim
         Map<String, int[]> trackTrimRange;  // Trim range per track
-        // Occlusion segments state (for LocoTrack fine-tuning)
+        // Occlusion segments state
         Map<String, List<int[]>> trackVisibleSegments;  // Visible segments per track
-        // Trajectory smoothing state
-        Map<String, Boolean> trackSmoothing;  // Whether smoothing is enabled for each track
-        Map<String, Map<Integer, Point>> trackOriginalAnnotations;  // Original (unsmoothed) coordinates
         int trackCounter;
         int colorIndex;
         boolean correctionMode;
@@ -977,8 +693,6 @@ public class VideoAnnotationTool {
                        Map<String, List<Anchor>> untrimmedAnchors,
                        Map<String, int[]> trimRange,
                        Map<String, List<int[]>> visibleSegments,
-                       Map<String, Boolean> smoothing,
-                       Map<String, Map<Integer, Point>> originalAnnotations,
                        int counter,
                        int colorIdx, 
                        boolean corrMode,
@@ -994,8 +708,6 @@ public class VideoAnnotationTool {
             this.trackUntrimmedAnchors = deepCopyAnchors(untrimmedAnchors);
             this.trackTrimRange = deepCopyTrimRange(trimRange);
             this.trackVisibleSegments = deepCopyVisibleSegments(visibleSegments);
-            this.trackSmoothing = new HashMap<>(smoothing);
-            this.trackOriginalAnnotations = deepCopyTracks(originalAnnotations);
             this.trackCounter = counter;
             this.colorIndex = colorIdx;
             this.correctionMode = corrMode;
@@ -1062,7 +774,6 @@ public class VideoAnnotationTool {
                                            trackTotalTime, trackStartTime, trackCompleted,
                                            trackUntrimmedAnnotations, trackUntrimmedAnchors, trackTrimRange,
                                            trackVisibleSegments,
-                                           trackSmoothing, trackOriginalAnnotations,
                                            trackCounter, colorIndex, correctionMode, description));
         while (undoStack.size() > MAX_UNDO_LEVELS) {
             undoStack.remove(0);
@@ -1100,7 +811,6 @@ public class VideoAnnotationTool {
                                            trackTotalTime, trackStartTime, trackCompleted,
                                            trackUntrimmedAnnotations, trackUntrimmedAnchors, trackTrimRange,
                                            trackVisibleSegments,
-                                           trackSmoothing, trackOriginalAnnotations,
                                            trackCounter, colorIndex, correctionMode, "Redo point"));
         
         AnnotationState state = undoStack.pop();
@@ -1129,10 +839,6 @@ public class VideoAnnotationTool {
         trackTrimRange.putAll(state.trackTrimRange);
         trackVisibleSegments.clear();
         trackVisibleSegments.putAll(state.trackVisibleSegments);
-        trackSmoothing.clear();
-        trackSmoothing.putAll(state.trackSmoothing);
-        trackOriginalAnnotations.clear();
-        trackOriginalAnnotations.putAll(state.trackOriginalAnnotations);
         // NOTE: selectedTrackId is NOT restored - selection is not undoable
         // But if the selected track was deleted, we need to clear selection
         if (selectedTrackId != null && !trackAnnotations.containsKey(selectedTrackId)) {
@@ -1176,7 +882,6 @@ public class VideoAnnotationTool {
                                            trackTotalTime, trackStartTime, trackCompleted,
                                            trackUntrimmedAnnotations, trackUntrimmedAnchors, trackTrimRange,
                                            trackVisibleSegments,
-                                           trackSmoothing, trackOriginalAnnotations,
                                            trackCounter, colorIndex, correctionMode, "Undo point"));
         
         AnnotationState state = redoStack.pop();
@@ -1205,10 +910,6 @@ public class VideoAnnotationTool {
         trackTrimRange.putAll(state.trackTrimRange);
         trackVisibleSegments.clear();
         trackVisibleSegments.putAll(state.trackVisibleSegments);
-        trackSmoothing.clear();
-        trackSmoothing.putAll(state.trackSmoothing);
-        trackOriginalAnnotations.clear();
-        trackOriginalAnnotations.putAll(state.trackOriginalAnnotations);
         // NOTE: selectedTrackId is NOT restored - selection is not undoable
         // But if the selected track was deleted, we need to handle it
         if (selectedTrackId != null && !trackAnnotations.containsKey(selectedTrackId)) {
@@ -1469,7 +1170,7 @@ public class VideoAnnotationTool {
     }
 
     private void togglePlayback() {
-        if (playButton == null || trimModeActive || previewModeActive || imp == null) {
+        if (playButton == null || trimModeActive || imp == null) {
             return;
         }
         for (ActionListener listener : playButton.getActionListeners()) {
@@ -1652,736 +1353,18 @@ public class VideoAnnotationTool {
         return trackColors.getOrDefault(trackId, new Color(255, 0, 0, 200)); // Default to red if not found
     }
     
-    /**
-     * Apply trajectory smoothing using a combination of methods.
-     * Primary method: Butterworth low-pass filter (best for removing high-frequency jitter)
-     * Fallback: Gaussian smoothing for short segments
-     * 
-     * The Butterworth filter is a frequency-domain low-pass filter that effectively
-     * removes high-frequency noise while preserving the overall trajectory shape.
-     * Tested extensively against ground truth data from microscopy tracking.
-     * 
-     * Edge cases handled:
-     * - Tracks with fewer than 3 points: Returns original data unchanged
-     * - Tracks with gaps (missing frames): Only smooths contiguous segments
-     * - Single-frame segments: Preserved unchanged
-     * - Very short segments (<10 points): Uses Gaussian smoothing instead
-     * - Anchor points: Preserved exactly if present
-     * 
-     * @param trackId The track to smooth
-     * @return Map of frame index to smoothed Point coordinates
-     */
-    private Map<Integer, Point> smoothTrajectory(String trackId) {
-        Map<Integer, Point> original = trackAnnotations.get(trackId);
-        if (original == null || original.isEmpty()) {
-            return new HashMap<>();
-        }
-        
-        // For very short tracks, return original data
-        if (original.size() < 3) {
-            return new HashMap<>(original);
-        }
-        
-        Map<Integer, Point> smoothed = new HashMap<>();
-        
-        // Get sorted frame indices
-        List<Integer> frames = new ArrayList<>(original.keySet());
-        Collections.sort(frames);
-        
-        // Find contiguous segments (handle gaps in trajectory)
-        List<List<Integer>> segments = findContiguousSegments(frames);
-        
-        // Get anchor points for this track (to preserve them exactly)
-        List<Anchor> anchors = trackAnchors.get(trackId);
-        Set<Integer> anchorFrames = new HashSet<>();
-        if (anchors != null) {
-            for (Anchor a : anchors) {
-                anchorFrames.add(a.frame);
-            }
-        }
-        
-        for (List<Integer> segment : segments) {
-            if (segment.size() < 3) {
-                // Too short to smooth - keep original
-                for (int frame : segment) {
-                    smoothed.put(frame, new Point(original.get(frame)));
-                }
-            } else {
-                // Apply smoothing to this segment
-                Map<Integer, Point> segmentSmoothed = smoothSegment(original, segment, anchorFrames);
-                smoothed.putAll(segmentSmoothed);
-            }
-        }
-        
-        return smoothed;
-    }
     
-    /**
-     * Find contiguous segments in a list of frame indices.
-     * A gap is defined as a frame index difference > 1.
-     */
-    private List<List<Integer>> findContiguousSegments(List<Integer> frames) {
-        List<List<Integer>> segments = new ArrayList<>();
-        if (frames.isEmpty()) return segments;
-        
-        List<Integer> currentSegment = new ArrayList<>();
-        currentSegment.add(frames.get(0));
-        
-        for (int i = 1; i < frames.size(); i++) {
-            if (frames.get(i) - frames.get(i - 1) == 1) {
-                // Contiguous
-                currentSegment.add(frames.get(i));
-            } else {
-                // Gap found - start new segment
-                segments.add(currentSegment);
-                currentSegment = new ArrayList<>();
-                currentSegment.add(frames.get(i));
-            }
-        }
-        segments.add(currentSegment);
-        
-        return segments;
-    }
     
-    /**
-     * Smooth a contiguous segment using the best available method.
-     * Uses Butterworth filter for longer segments, Gaussian for shorter ones.
-     */
-    private Map<Integer, Point> smoothSegment(Map<Integer, Point> original, 
-                                               List<Integer> segment, 
-                                               Set<Integer> anchorFrames) {
-        Map<Integer, Point> smoothed = new HashMap<>();
-        int n = segment.size();
-        
-        // Extract x and y coordinates
-        double[] xCoords = new double[n];
-        double[] yCoords = new double[n];
-        for (int i = 0; i < n; i++) {
-            Point p = original.get(segment.get(i));
-            xCoords[i] = p.x;
-            yCoords[i] = p.y;
-        }
-        
-        double[] smoothedX;
-        double[] smoothedY;
-        
-        if (n >= 12) {
-            // Use Butterworth low-pass filter for longer segments
-            // Cutoff frequency 0.05 works best based on experiments
-            smoothedX = butterworthLowPass(xCoords, 0.05, 2);
-            smoothedY = butterworthLowPass(yCoords, 0.05, 2);
-        } else {
-            // Use Gaussian smoothing for shorter segments
-            double sigma = Math.max(1.0, n / 5.0);
-            smoothedX = gaussianSmooth1D(xCoords, sigma);
-            smoothedY = gaussianSmooth1D(yCoords, sigma);
-        }
-        
-        // Convert back to Points, preserving anchor points exactly
-        for (int i = 0; i < n; i++) {
-            int frame = segment.get(i);
-            
-            if (anchorFrames.contains(frame)) {
-                // Preserve anchor point exactly
-                smoothed.put(frame, new Point(original.get(frame)));
-            } else {
-                // Use smoothed coordinates
-                int x = (int) Math.round(smoothedX[i]);
-                int y = (int) Math.round(smoothedY[i]);
-                smoothed.put(frame, new Point(x, y));
-            }
-        }
-        
-        return smoothed;
-    }
     
-    /**
-     * Apply Butterworth low-pass filter to a 1D signal.
-     * This is implemented using a second-order recursive filter
-     * applied in both forward and reverse directions (zero-phase filtering).
-     * 
-     * Uses mirror padding to handle edge effects (similar to scipy's filtfilt).
-     * 
-     * @param data Input signal
-     * @param cutoffFreq Normalized cutoff frequency (0 to 0.5, where 0.5 is Nyquist)
-     * @param order Filter order (typically 2)
-     * @return Filtered signal
-     */
-    private double[] butterworthLowPass(double[] data, double cutoffFreq, int order) {
-        int n = data.length;
-        if (n < 6) {
-            // Too short for Butterworth, use simple averaging
-            return gaussianSmooth1D(data, 1.5);
-        }
-        
-        // Compute Butterworth filter coefficients
-        // For a 2nd order Butterworth low-pass filter:
-        // H(s) = 1 / (s^2 + sqrt(2)*s + 1)
-        // Using bilinear transform to convert to digital filter
-        
-        double wc = Math.tan(Math.PI * cutoffFreq);
-        double k1 = Math.sqrt(2) * wc;
-        double k2 = wc * wc;
-        double norm = 1 + k1 + k2;
-        
-        // Numerator coefficients (feedforward)
-        double b0 = k2 / norm;
-        double b1 = 2 * b0;
-        double b2 = b0;
-        
-        // Denominator coefficients (feedback)
-        double a1 = 2 * (k2 - 1) / norm;
-        double a2 = (1 - k1 + k2) / norm;
-        
-        // Pad the signal to reduce edge effects (mirror padding)
-        int padLen = Math.min(3 * Math.max(1, (int)(1.0 / cutoffFreq)), n - 1);
-        double[] padded = new double[n + 2 * padLen];
-        
-        // Mirror padding at start
-        for (int i = 0; i < padLen; i++) {
-            padded[i] = 2 * data[0] - data[padLen - i];
-        }
-        // Copy original data
-        System.arraycopy(data, 0, padded, padLen, n);
-        // Mirror padding at end
-        for (int i = 0; i < padLen; i++) {
-            padded[n + padLen + i] = 2 * data[n-1] - data[n - 2 - i];
-        }
-        
-        int paddedLen = padded.length;
-        
-        // Forward pass with proper initial conditions
-        double[] forward = new double[paddedLen];
-        
-        // Initialize with DC gain assumption
-        double dcGain = (b0 + b1 + b2) / (1 + a1 + a2);
-        forward[0] = padded[0] * dcGain;
-        forward[1] = padded[1] * dcGain;
-        
-        for (int i = 2; i < paddedLen; i++) {
-            forward[i] = b0 * padded[i] + b1 * padded[i-1] + b2 * padded[i-2] 
-                        - a1 * forward[i-1] - a2 * forward[i-2];
-        }
-        
-        // Backward pass (for zero-phase filtering)
-        double[] backward = new double[paddedLen];
-        backward[paddedLen-1] = forward[paddedLen-1] * dcGain;
-        backward[paddedLen-2] = forward[paddedLen-2] * dcGain;
-        
-        for (int i = paddedLen - 3; i >= 0; i--) {
-            backward[i] = b0 * forward[i] + b1 * forward[i+1] + b2 * forward[i+2]
-                         - a1 * backward[i+1] - a2 * backward[i+2];
-        }
-        
-        // Extract the result (remove padding)
-        double[] result = new double[n];
-        System.arraycopy(backward, padLen, result, 0, n);
-        
-        return result;
-    }
     
-    /**
-     * Apply Gaussian smoothing to a 1D signal.
-     * Uses a Gaussian kernel with specified sigma.
-     */
-    private double[] gaussianSmooth1D(double[] data, double sigma) {
-        int n = data.length;
-        double[] result = new double[n];
-        
-        // Compute kernel size (3*sigma on each side)
-        int kernelHalf = (int) Math.ceil(3 * sigma);
-        
-        for (int i = 0; i < n; i++) {
-            double sum = 0;
-            double weightSum = 0;
-            
-            for (int j = -kernelHalf; j <= kernelHalf; j++) {
-                int idx = i + j;
-                if (idx >= 0 && idx < n) {
-                    double weight = Math.exp(-0.5 * j * j / (sigma * sigma));
-                    sum += weight * data[idx];
-                    weightSum += weight;
-                }
-            }
-            
-            result[i] = sum / weightSum;
-        }
-        
-        return result;
-    }
     
-    /**
-     * Enable trajectory smoothing for a track.
-     * Stores the original data and applies smoothing.
-     * 
-     * @param trackId The track to enable smoothing for
-     */
-    private void enableTrackSmoothing(String trackId) {
-        Map<Integer, Point> original = trackAnnotations.get(trackId);
-        if (original == null || original.isEmpty()) {
-            return;
-        }
-        
-        // Store original data for later restoration
-        Map<Integer, Point> originalCopy = new HashMap<>();
-        for (Map.Entry<Integer, Point> entry : original.entrySet()) {
-            originalCopy.put(entry.getKey(), new Point(entry.getValue()));
-        }
-        trackOriginalAnnotations.put(trackId, originalCopy);
-        
-        // Apply smoothing
-        Map<Integer, Point> smoothed = smoothTrajectory(trackId);
-        
-        // Replace track data with smoothed version
-        original.clear();
-        original.putAll(smoothed);
-        
-        trackSmoothing.put(trackId, true);
-    }
     
-    /**
-     * Disable trajectory smoothing for a track.
-     * Restores the original (unsmoothed) data.
-     * 
-     * @param trackId The track to disable smoothing for
-     */
-    private void disableTrackSmoothing(String trackId) {
-        Map<Integer, Point> originalData = trackOriginalAnnotations.get(trackId);
-        if (originalData == null) {
-            // No original data stored - shouldn't happen but handle gracefully
-            trackSmoothing.put(trackId, false);
-            return;
-        }
-        
-        // Restore original data
-        Map<Integer, Point> current = trackAnnotations.get(trackId);
-        if (current != null) {
-            current.clear();
-            current.putAll(originalData);
-        }
-        
-        // Clean up stored original data
-        trackOriginalAnnotations.remove(trackId);
-        trackSmoothing.put(trackId, false);
-    }
     
-    /**
-     * Re-apply smoothing to a track if it was already enabled.
-     * Called when track data changes (optimization, new anchors, etc.)
-     * to maintain smoothing while incorporating the new data.
-     * 
-     * This provides a better user experience - smoothing stays on
-     * until the user explicitly disables it.
-     * 
-     * @param trackId The track to re-smooth if smoothing is enabled
-     */
-    private void reapplyTrackSmoothingIfEnabled(String trackId) {
-        if (!trackSmoothing.getOrDefault(trackId, false)) {
-            // Smoothing wasn't enabled, nothing to do
-            return;
-        }
-        
-        // Get the current track data (this is the new data after modification)
-        Map<Integer, Point> current = trackAnnotations.get(trackId);
-        if (current == null || current.isEmpty()) {
-            return;
-        }
-        
-        // Store the new data as the "original" (unsmoothed) data
-        Map<Integer, Point> newOriginal = new HashMap<>();
-        for (Map.Entry<Integer, Point> entry : current.entrySet()) {
-            newOriginal.put(entry.getKey(), new Point(entry.getValue()));
-        }
-        trackOriginalAnnotations.put(trackId, newOriginal);
-        
-        // Re-apply smoothing to the new data
-        Map<Integer, Point> smoothed = smoothTrajectory(trackId);
-        
-        // Update the track with smoothed data
-        current.clear();
-        current.putAll(smoothed);
-    }
     
-    /**
-     * Invalidate smoothing for a track completely.
-     * Only used when importing tracks or in special cases where
-     * we want to completely reset smoothing state.
-     * 
-     * @param trackId The track whose smoothing should be invalidated
-     */
-    private void invalidateTrackSmoothing(String trackId) {
-        trackSmoothing.remove(trackId);
-        trackOriginalAnnotations.remove(trackId);
-    }
     
-    // Smoothing comparison mode state
-    private boolean smoothingComparisonMode = false;
-    private String smoothingComparisonTrackId = null;
-    private Map<Integer, Point> smoothingComparisonOriginal = null;
-    private Map<Integer, Point> smoothingComparisonSmoothed = null;
     
-    /**
-     * Toggle smoothing comparison mode - splits the main view horizontally
-     * to show original vs smoothed trajectory side by side.
-     * Uses the main frame slider for navigation.
-     * 
-     * @param trackId The track to compare
-     */
-    private void toggleSmoothingComparisonMode(String trackId) {
-        if (smoothingComparisonMode && trackId.equals(smoothingComparisonTrackId)) {
-            // Exit comparison mode
-            exitSmoothingComparisonMode();
-            return;
-        }
-        
-        Map<Integer, Point> currentTrack = trackAnnotations.get(trackId);
-        if (currentTrack == null || currentTrack.isEmpty()) {
-            setStatus("Track has no data to compare");
-            return;
-        }
-        
-        // Get original (unsmoothed) data and smoothed data
-        Map<Integer, Point> originalData;
-        Map<Integer, Point> smoothedData;
-        
-        if (trackSmoothing.getOrDefault(trackId, false)) {
-            // Smoothing is enabled - original is stored, current is smoothed
-            originalData = trackOriginalAnnotations.get(trackId);
-            smoothedData = currentTrack;
-            if (originalData == null) {
-                originalData = currentTrack;
-            }
-        } else {
-            // Smoothing is disabled - current is original, compute smoothed preview
-            originalData = currentTrack;
-            smoothedData = smoothTrajectory(trackId);
-        }
-        
-        // Store comparison data
-        smoothingComparisonMode = true;
-        smoothingComparisonTrackId = trackId;
-        smoothingComparisonOriginal = new HashMap<>(originalData);
-        smoothingComparisonSmoothed = new HashMap<>(smoothedData);
-        
-        // Center view on the current track point
-        Point currentPoint = currentTrack.get(currentSlice - 1);
-        if (currentPoint != null && currentImage != null) {
-            int imgW = currentImage.getWidth();
-            int imgH = currentImage.getHeight();
-            int panelW = imageLabel.getWidth();
-            int panelH = imageLabel.getHeight();
-            
-            // Calculate scale to fit image in half width (same as paintComparisonView)
-            int halfW = panelW / 2;
-            double scaleX = (double)(halfW - 10) / imgW;
-            double scaleY = (double)(panelH - 60) / imgH;
-            double scale = Math.min(scaleX, scaleY) * zoomFactor;
-            
-            int scaledW = (int)(imgW * scale);
-            int scaledH = (int)(imgH * scale);
-            
-            // Calculate pixel dimensions
-            double pixelW = (double) scaledW / imgW;
-            double pixelH = (double) scaledH / imgH;
-            
-            // Target: center of left half (where we want the track point)
-            int targetCenterX = halfW / 2;
-            int targetCenterY = panelH / 2;
-            
-            // Base position of image in left half (without offset)
-            int baseX = (halfW - scaledW) / 2;
-            int baseY = (panelH - scaledH) / 2 + 20;
-            
-            // Where the track point would be without offset
-            int trackScreenX = baseX + (int)(currentPoint.x * pixelW);
-            int trackScreenY = baseY + (int)(currentPoint.y * pixelH);
-            
-            // Calculate offset to center the track point
-            imageOffsetX = targetCenterX - trackScreenX;
-            imageOffsetY = targetCenterY - trackScreenY;
-        }
-        
-        // Refresh display
-        imageLabel.repaint();
-        setStatus("Comparison mode: Original (left) vs Smoothed (right) - Right-click smoothing button or press ESC to exit");
-    }
     
-    /**
-     * Exit smoothing comparison mode and return to normal view.
-     * Refocuses the view on the track point.
-     */
-    private void exitSmoothingComparisonMode() {
-        String trackId = smoothingComparisonTrackId;
-        
-        smoothingComparisonMode = false;
-        smoothingComparisonTrackId = null;
-        smoothingComparisonOriginal = null;
-        smoothingComparisonSmoothed = null;
-        
-        // Refocus on the track point
-        if (trackId != null && trackAnnotations.containsKey(trackId)) {
-            Map<Integer, Point> track = trackAnnotations.get(trackId);
-            Point currentPoint = track.get(currentSlice - 1);
-            if (currentPoint != null && currentImage != null) {
-                int imgW = currentImage.getWidth();
-                int imgH = currentImage.getHeight();
-                int panelW = imageLabel.getWidth();
-                int panelH = imageLabel.getHeight();
-                
-                // Calculate where the track point is in screen coordinates
-                int dstW = (int) Math.ceil(imgW * zoomFactor);
-                int dstH = (int) Math.ceil(imgH * zoomFactor);
-                int dstX = (int) Math.floor(imageOffsetX);
-                int dstY = (int) Math.floor(imageOffsetY);
-                
-                double pixelWidth = (double) dstW / imgW;
-                double pixelHeight = (double) dstH / imgH;
-                
-                int trackScreenX = dstX + (int) Math.floor(currentPoint.x * pixelWidth);
-                int trackScreenY = dstY + (int) Math.floor(currentPoint.y * pixelHeight);
-                
-                // Center of viewport
-                int viewportCenterX = panelW / 2;
-                int viewportCenterY = panelH / 2;
-                
-                // Adjust offset to center the track point
-                imageOffsetX = imageOffsetX + (viewportCenterX - trackScreenX);
-                imageOffsetY = imageOffsetY + (viewportCenterY - trackScreenY);
-            }
-        }
-        
-        imageLabel.repaint();
-        setStatus("Exited comparison mode");
-    }
     
-    /**
-     * Paint the split comparison view showing original vs smoothed trajectory.
-     * Called from paintComponentImpl when comparison mode is active.
-     */
-    private void paintComparisonView(Graphics g) {
-        Graphics2D g2d = (Graphics2D) g;
-        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        
-        int imgW = currentImage.getWidth();
-        int imgH = currentImage.getHeight();
-        int panelW = imageLabel.getWidth();
-        int panelH = imageLabel.getHeight();
-        
-        // Split panel horizontally (left/right) - left half for original, right half for smoothed
-        int halfW = panelW / 2;
-        int dividerWidth = 4;
-        
-        // Calculate scaled image size to fit in each half (width-wise)
-        double scaleX = (double)(halfW - 10) / imgW;
-        double scaleY = (double)(panelH - 60) / imgH;  // Leave room for labels
-        double scale = Math.min(scaleX, scaleY) * zoomFactor;
-        
-        int scaledW = (int)(imgW * scale);
-        int scaledH = (int)(imgH * scale);
-        
-        // Apply pan offset (shared between both views)
-        int offsetX = (int) imageOffsetX;
-        int offsetY = (int) imageOffsetY;
-        
-        // Left panel position (original) - centered in left half
-        int leftX = (halfW - scaledW) / 2 + offsetX;
-        int leftY = (panelH - scaledH) / 2 + 20 + offsetY;
-        
-        // Right panel position (smoothed) - centered in right half
-        int rightX = halfW + dividerWidth/2 + (halfW - scaledW) / 2 + offsetX;
-        int rightY = (panelH - scaledH) / 2 + 20 + offsetY;  // Same Y as left (side by side)
-        
-        // Rendering hint for image
-        if (scale >= 1.0) {
-            g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, 
-                                 RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-        } else {
-            g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, 
-                                 RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        }
-        
-        // Draw left image (original view) - left half of screen
-        g2d.setClip(0, 0, halfW - dividerWidth/2, panelH);
-        g2d.drawImage(currentImage, leftX, leftY, leftX + scaledW, leftY + scaledH,
-                      0, 0, imgW, imgH, null);
-        
-        // Draw right image (smoothed view) - right half of screen
-        g2d.setClip(halfW + dividerWidth/2, 0, panelW - (halfW + dividerWidth/2), panelH);
-        g2d.drawImage(currentImage, rightX, rightY, rightX + scaledW, rightY + scaledH,
-                      0, 0, imgW, imgH, null);
-        
-        // Reset clip
-        g2d.setClip(null);
-        
-        // Get track color
-        Color trackColor = getTrackColor(smoothingComparisonTrackId);
-        int frameIdx = currentSlice - 1;
-        double pixelW = (double) scaledW / imgW;
-        double pixelH = (double) scaledH / imgH;
-        
-        // Draw original track point (left side)
-        if (smoothingComparisonOriginal != null) {
-            g2d.setClip(0, 0, halfW - dividerWidth/2, panelH);
-            drawComparisonTrackPoint(g2d, smoothingComparisonOriginal, frameIdx, 
-                                     leftX, leftY, pixelW, pixelH, trackColor, new Color(255, 100, 100));
-        }
-        
-        // Draw smoothed track point (right side)
-        if (smoothingComparisonSmoothed != null) {
-            g2d.setClip(halfW + dividerWidth/2, 0, halfW - dividerWidth/2, panelH);
-            drawComparisonTrackPoint(g2d, smoothingComparisonSmoothed, frameIdx,
-                                     rightX, rightY, pixelW, pixelH, trackColor, new Color(100, 255, 255));
-        }
-        
-        // Reset clip for labels and divider
-        g2d.setClip(null);
-        
-        // Draw divider line
-        g2d.setColor(new Color(80, 80, 80));
-        g2d.fillRect(halfW - dividerWidth/2, 0, dividerWidth, panelH);
-        g2d.setColor(ACCENT_BLUE);
-        g2d.fillRect(halfW - 1, 0, 2, panelH);
-        
-        // Draw labels at top
-        g2d.setFont(new Font("Segoe UI", Font.BOLD, 14));
-        FontMetrics fm = g2d.getFontMetrics();
-        
-        // Original label (left)
-        String origLabel = "ORIGINAL";
-        int origLabelW = fm.stringWidth(origLabel);
-        g2d.setColor(new Color(40, 40, 40, 220));
-        g2d.fillRoundRect(halfW/2 - origLabelW/2 - 12, 8, origLabelW + 24, 26, 8, 8);
-        g2d.setColor(new Color(255, 150, 150));
-        g2d.drawString(origLabel, halfW/2 - origLabelW/2, 26);
-        
-        // Smoothed label (right)
-        String smoothLabel = "SMOOTHED";
-        int smoothLabelW = fm.stringWidth(smoothLabel);
-        g2d.setColor(new Color(40, 40, 40, 220));
-        g2d.fillRoundRect(halfW + halfW/2 - smoothLabelW/2 - 12, 8, smoothLabelW + 24, 26, 8, 8);
-        g2d.setColor(new Color(100, 255, 255));
-        g2d.drawString(smoothLabel, halfW + halfW/2 - smoothLabelW/2, 26);
-        
-        // Draw coordinate comparison at bottom
-        Point origPoint = smoothingComparisonOriginal != null ? smoothingComparisonOriginal.get(frameIdx) : null;
-        Point smoothPoint = smoothingComparisonSmoothed != null ? smoothingComparisonSmoothed.get(frameIdx) : null;
-        
-        g2d.setFont(new Font("Monospaced", Font.BOLD, 12));
-        fm = g2d.getFontMetrics();
-        
-        if (origPoint != null) {
-            String origCoord = String.format("(%d, %d)", origPoint.x, origPoint.y);
-            g2d.setColor(new Color(0, 0, 0, 180));
-            g2d.fillRoundRect(10, panelH - 30, fm.stringWidth(origCoord) + 10, 22, 5, 5);
-            g2d.setColor(new Color(255, 150, 150));
-            g2d.drawString(origCoord, 15, panelH - 13);
-        }
-        
-        if (smoothPoint != null) {
-            String smoothCoord = String.format("(%d, %d)", smoothPoint.x, smoothPoint.y);
-            g2d.setColor(new Color(0, 0, 0, 180));
-            g2d.fillRoundRect(halfW + 10, panelH - 30, fm.stringWidth(smoothCoord) + 10, 22, 5, 5);
-            g2d.setColor(new Color(100, 255, 255));
-            g2d.drawString(smoothCoord, halfW + 15, panelH - 13);
-        }
-        
-        // Draw difference indicator if both points exist
-        if (origPoint != null && smoothPoint != null) {
-            double dist = Math.sqrt(Math.pow(origPoint.x - smoothPoint.x, 2) + 
-                                    Math.pow(origPoint.y - smoothPoint.y, 2));
-            String diffStr = String.format("Δ: %.1f px", dist);
-            int diffW = fm.stringWidth(diffStr);
-            g2d.setColor(new Color(0, 0, 0, 200));
-            g2d.fillRoundRect(halfW - diffW/2 - 8, panelH - 30, diffW + 16, 22, 5, 5);
-            g2d.setColor(Color.WHITE);
-            g2d.drawString(diffStr, halfW - diffW/2, panelH - 13);
-        }
-        
-        // Draw exit hint
-        g2d.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-        String hint = "Right-click smoothing button or press ESC to exit comparison";
-        int hintW = g2d.getFontMetrics().stringWidth(hint);
-        g2d.setColor(new Color(0, 0, 0, 150));
-        g2d.fillRoundRect(panelW/2 - hintW/2 - 10, panelH - 55, hintW + 20, 20, 5, 5);
-        g2d.setColor(TEXT_SECONDARY);
-        g2d.drawString(hint, panelW/2 - hintW/2, panelH - 40);
-    }
-    
-    /**
-     * Helper method to draw a track point with trail in comparison view.
-     * Uses the same cursor styling as the main view.
-     */
-    private void drawComparisonTrackPoint(Graphics2D g2d, Map<Integer, Point> trackData, 
-                                           int frameIdx, int baseX, int baseY,
-                                           double pixelW, double pixelH, 
-                                           Color trackColor, Color accentColor) {
-        // Draw trail (last 15 frames)
-        g2d.setStroke(new BasicStroke(Math.max(1.5f, (float)(pixelW * 0.4))));
-        int trailStart = Math.max(0, frameIdx - 15);
-        Point prevPoint = null;
-        for (int i = trailStart; i <= frameIdx; i++) {
-            Point p = trackData.get(i);
-            if (p != null) {
-                int sx = baseX + (int)(p.x * pixelW);
-                int sy = baseY + (int)(p.y * pixelH);
-                
-                if (prevPoint != null) {
-                    float alpha = 0.2f + 0.6f * (i - trailStart) / Math.max(1, frameIdx - trailStart);
-                    g2d.setColor(new Color(trackColor.getRed(), trackColor.getGreen(),
-                                           trackColor.getBlue(), (int)(alpha * 200)));
-                    g2d.drawLine(prevPoint.x, prevPoint.y, sx, sy);
-                }
-                prevPoint = new Point(sx, sy);
-            }
-        }
-        
-        // Draw current point using the same cursor styling as main view
-        Point p = trackData.get(frameIdx);
-        if (p != null) {
-            int screenX = baseX + (int) Math.floor(p.x * pixelW);
-            int screenY = baseY + (int) Math.floor(p.y * pixelH);
-            int screenPixelW = (int) Math.ceil(pixelW);
-            int screenPixelH = (int) Math.ceil(pixelH);
-            
-            // Calculate cursor bounds in image coordinates (same as main view)
-            int halfB = (hoverCursorSize - 1) / 2;
-            int halfA = hoverCursorSize / 2;
-            int px1 = p.x - halfB;
-            int py1 = p.y - halfB;
-            int px2 = p.x + halfA + 1;
-            int py2 = p.y + halfA + 1;
-            
-            int sx1 = baseX + (int) Math.floor(px1 * pixelW);
-            int sy1 = baseY + (int) Math.floor(py1 * pixelH);
-            int sx2 = baseX + (int) Math.floor(px2 * pixelW);
-            int sy2 = baseY + (int) Math.floor(py2 * pixelH);
-            int sw = sx2 - sx1;
-            int sh = sy2 - sy1;
-            
-            g2d.setStroke(new BasicStroke(Math.max(1.0f, (float)(pixelW / 3.0))));
-            g2d.setColor(trackColor);
-            
-            if (cursorCircleMode) {
-                // Draw circle/ellipse
-                if (cursorOpaqueMode) {
-                    g2d.fillOval(sx1, sy1, sw, sh);
-                } else {
-                    // Draw center pixel filled + circle outline
-                    g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
-                    g2d.drawOval(sx1, sy1, sw, sh);
-                }
-            } else {
-                // Draw square/rectangle
-                if (cursorOpaqueMode) {
-                    g2d.fillRect(sx1, sy1, sw, sh);
-                } else {
-                    // Draw center pixel filled + square outline
-                    g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
-                    g2d.drawRect(sx1, sy1, sw, sh);
-                }
-            }
-        }
-    }
 
     /** config.properties in the RIPPLE folder, wherever RIPPLE was started from. */
     private static File configFile() {
@@ -2407,11 +1390,9 @@ public class VideoAnnotationTool {
         config.setProperty("bash.script.path", "scripts/run_persistent_tracking.sh");
         config.setProperty("local.conda.env", "ripple-env");
         config.setProperty("local.socket.path", "/tmp/ripple-env.sock");
-        config.setProperty("raft.model.size", "large");
         config.setProperty("output.directory", "{VIDEO_DIR}");
         config.setProperty("auto.compute.optical.flow", "true");
         config.setProperty("cache.flow.to.disk", "true");  // Cache optical flow files to disk by default (reuse across sessions)
-        // Note: corridor.width removed - Full Blend method is now used by default
         config.setProperty("tracking.mode", "single-seed");  // "single-seed" or "multi-seed"
         config.setProperty("correction.local.mode", "false");  // Local correction mode (affects only nearby frames)
         config.setProperty("correction.local.window", "11");  // Window size for local corrections (±5 frames)
@@ -3230,14 +2211,13 @@ public class VideoAnnotationTool {
         refreshAnnotationList();
     }
     
-    // ====== OCCLUSION MODE FOR LOCOTRACK FINE-TUNING ======
+    // ====== OCCLUSION MODE ======
     // Unlike trim mode which specifies a single contiguous range, occlusion mode
     // allows marking multiple visible segments (object visible between frames X-Y, then again Z-W, etc.)
     // Frames outside visible segments are considered occluded (object not visible in frame)
     
     /**
      * Enter occlusion mode for a track - allows marking multiple visible segments.
-     * This is required for LocoTrack fine-tuning which needs occlusion ground truth.
      * 
      * @param trackId The track ID to edit occlusions for
      * @param minFrame The minimum frame of the track (0-indexed)
@@ -3829,509 +2809,7 @@ public class VideoAnnotationTool {
         }
     }
 
-    /**
-     * Start LocoTrack fine-tuning on the current annotations.
-     * Requires all tracks to be marked as complete and GPU mode.
-     */
-    private void startLocoTrackFineTuning() {
-        // Show mode selection dialog
-        String[] options = {"\u26A1 Turbo (~30 sec)", "\uD83D\uDD27 Standard (slower)", "Cancel"};
-        int choice = JOptionPane.showOptionDialog(frame,
-            "<html><b>Select Fine-tuning Mode:</b><br><br>" +
-            "\u26A1 <b>Turbo</b> - Fast LoRA-based adaptation (~30 seconds)<br>" +
-            "&nbsp;&nbsp;&nbsp;Uses lightweight adapters for quick iterations<br><br>" +
-            "\uD83D\uDD27 <b>Standard</b> - Full fine-tuning (5-60+ minutes)<br>" +
-            "&nbsp;&nbsp;&nbsp;Trains all model weights for maximum accuracy<br></html>",
-            "Fine-tune LocoTrack",
-            JOptionPane.YES_NO_CANCEL_OPTION,
-            JOptionPane.QUESTION_MESSAGE,
-            null,
-            options,
-            options[0]);
-        
-        if (choice == 2 || choice == JOptionPane.CLOSED_OPTION) {
-            return;  // Cancelled
-        }
-        
-        boolean useTurbo = (choice == 0);
-        startLocoTrackFineTuningImpl(useTurbo);
-    }
     
-    /**
-     * Implementation of LocoTrack fine-tuning.
-     * @param useTurbo If true, use fast LoRA-based turbo fine-tuning
-     */
-    private void startLocoTrackFineTuningImpl(boolean useTurbo) {
-        if (batchCoordinator.isEnabled()) {
-            JOptionPane.showMessageDialog(frame,
-                "Fine-tuning needs a single merged annotation file for the entire video.\n\n" +
-                "Export merged annotations first, then open the video without clip batching\n" +
-                "or import the merged file after choosing Keep as one clip.",
-                "Merge required",
-                JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
-        if (!isGpuAvailable) {
-            JOptionPane.showMessageDialog(frame,
-                "Fine-tuning requires GPU mode.\n\n" +
-                "Please restart RIPPLE in GPU mode to use this feature.",
-                "GPU Required",
-                JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        
-        if (currentVideoPath == null || imp == null) {
-            JOptionPane.showMessageDialog(frame,
-                "No video loaded.",
-                "Error",
-                JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        
-        if (trackAnnotations.isEmpty()) {
-            JOptionPane.showMessageDialog(frame,
-                "No tracks to fine-tune on.\n\n" +
-                "Please create and complete some track annotations first.",
-                "No Tracks",
-                JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        
-        // Check that we have enough tracks (minimum 4 for train/test split)
-        int minTracks = Integer.parseInt(config.getProperty("finetune.min.tracks", 
-            String.valueOf(Constants.MIN_TRACKS_FOR_FINETUNING)));
-        if (trackAnnotations.size() < minTracks) {
-            JOptionPane.showMessageDialog(frame,
-                "Need at least " + minTracks + " tracks for fine-tuning.\n\n" +
-                "Current tracks: " + trackAnnotations.size() + "\n\n" +
-                "Please annotate more tracks before fine-tuning.",
-                "Not Enough Tracks",
-                JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        
-        // Check that ALL tracks are marked as complete
-        List<String> incompleteTracks = new ArrayList<>();
-        for (String trackId : trackAnnotations.keySet()) {
-            if (!trackCompleted.getOrDefault(trackId, false)) {
-                incompleteTracks.add(trackId);
-            }
-        }
-        
-        if (!incompleteTracks.isEmpty()) {
-            String trackList = incompleteTracks.size() <= 5 ?
-                String.join(", ", incompleteTracks) :
-                String.join(", ", incompleteTracks.subList(0, 5)) + 
-                    " ... and " + (incompleteTracks.size() - 5) + " more";
-            
-            JOptionPane.showMessageDialog(frame,
-                "All tracks must be marked as complete for fine-tuning.\n\n" +
-                "Incomplete tracks (" + incompleteTracks.size() + "): " + trackList + "\n\n" +
-                "Please mark all tracks as complete (✓ button) before fine-tuning.",
-                "Incomplete Tracks",
-                JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        
-        if (blockIfServerBusy("Fine-tune LocoTrack")) {
-            return;
-        }
-        
-        // Show weight file selection dialog
-        String weightsDir = config.getProperty("locotrack.weights.dir", Constants.DEFAULT_WEIGHTS_DIR);
-        File baseWeightsDir = new File(weightsDir);
-        if (!baseWeightsDir.exists()) {
-            baseWeightsDir.mkdirs();
-        }
-        
-        // Determine base weights path (use existing or default)
-        String modelType = config.getProperty("locotrack.model.type", "base");
-        File baseWeightsFile = new File(weightsDir, "locotrack_" + modelType + ".ckpt");
-        
-        if (!baseWeightsFile.exists()) {
-            // Check in locotrack_pytorch/weights directory as fallback
-            baseWeightsFile = new File("locotrack_pytorch/weights/locotrack_" + modelType + ".ckpt");
-        }
-        
-        if (!baseWeightsFile.exists()) {
-            JOptionPane.showMessageDialog(frame,
-                "Base LocoTrack weights not found.\n\n" +
-                "Expected: " + baseWeightsFile.getAbsolutePath() + "\n\n" +
-                "Please ensure LocoTrack model weights are installed.",
-                "Weights Not Found",
-                JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        
-        final File finalBaseWeights = baseWeightsFile;
-        
-        // Ask user where to save fine-tuned weights
-        // Turbo mode uses .pth (adapter), standard mode uses .ckpt (full weights)
-        final String fileExtension = useTurbo ? ".pth" : ".ckpt";
-        final String fileDescription = useTurbo ? "LoRA Adapter (*.pth)" : "PyTorch Checkpoint (*.ckpt)";
-        
-        // Use last save weights directory if available, otherwise use weightsDir
-        File startDir = (lastSaveWeightsDirectory != null && lastSaveWeightsDirectory.exists()) 
-            ? lastSaveWeightsDirectory : baseWeightsDir;
-        
-        JFileChooser fileChooser = new JFileChooser(startDir);
-        fileChooser.setDialogTitle(useTurbo ? "Save LoRA Adapter" : "Save Fine-Tuned Weights");
-        fileChooser.setFileFilter(new javax.swing.filechooser.FileFilter() {
-            @Override
-            public boolean accept(File f) {
-                return f.isDirectory() || f.getName().endsWith(fileExtension);
-            }
-            @Override
-            public String getDescription() {
-                return fileDescription;
-            }
-        });
-        
-        // Suggest a default name based on video
-        String videoName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
-        String suggestedName = useTurbo 
-            ? "locotrack_" + modelType + "_adapter_" + videoName + ".pth"
-            : "locotrack_" + modelType + "_finetuned_" + videoName + ".ckpt";
-        fileChooser.setSelectedFile(new File(startDir, suggestedName));
-        
-        int result = fileChooser.showSaveDialog(frame);
-        if (result != JFileChooser.APPROVE_OPTION) {
-            setStatus("Fine-tuning cancelled");
-            return;
-        }
-        
-        File outputWeightsFile = fileChooser.getSelectedFile();
-        // Remember this directory for next save weights operation
-        if (outputWeightsFile.getParentFile() != null && outputWeightsFile.getParentFile().exists()) {
-            lastSaveWeightsDirectory = outputWeightsFile.getParentFile();
-        }
-        if (!outputWeightsFile.getName().endsWith(fileExtension)) {
-            outputWeightsFile = new File(outputWeightsFile.getAbsolutePath() + fileExtension);
-        }
-        
-        // Check if file already exists
-        if (outputWeightsFile.exists()) {
-            int overwrite = JOptionPane.showConfirmDialog(frame,
-                "File already exists:\n" + outputWeightsFile.getName() + "\n\n" +
-                "Overwrite?",
-                "Confirm Overwrite",
-                JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE);
-            if (overwrite != JOptionPane.YES_OPTION) {
-                return;
-            }
-        }
-        
-        final File finalOutputWeights = outputWeightsFile;
-        
-        // Get training parameters
-        int epochs = Integer.parseInt(config.getProperty("finetune.epochs", 
-            String.valueOf(Constants.DEFAULT_FINETUNE_EPOCHS)));
-        int batchSize = Integer.parseInt(config.getProperty("finetune.batch.size", 
-            String.valueOf(Constants.DEFAULT_FINETUNE_BATCH_SIZE)));
-        double learningRate = Double.parseDouble(config.getProperty("finetune.learning.rate", 
-            String.valueOf(Constants.DEFAULT_FINETUNE_LR)));
-        double trainSplit = Double.parseDouble(config.getProperty("finetune.train.split", 
-            String.valueOf(Constants.DEFAULT_TRAIN_TEST_SPLIT)));
-        String resolution = config.getProperty("finetune.resolution", "native");
-        
-        // Build annotations JSON with visible segments
-        JSONObject annotationsJson = new JSONObject();
-        annotationsJson.put("video_path", currentVideoPath);
-        annotationsJson.put("video_width", imp.getWidth());
-        annotationsJson.put("video_height", imp.getHeight());
-        annotationsJson.put("total_frames", imp.getNSlices());
-        
-        JSONArray tracksArray = new JSONArray();
-        for (Map.Entry<String, Map<Integer, Point>> entry : trackAnnotations.entrySet()) {
-            String trackId = entry.getKey();
-            Map<Integer, Point> positions = entry.getValue();
-            
-            JSONObject trackObj = new JSONObject();
-            trackObj.put("track_id", trackId);
-            trackObj.put("completed", trackCompleted.getOrDefault(trackId, false));
-            
-            // Add positions
-            JSONArray positionsArray = new JSONArray();
-            for (Map.Entry<Integer, Point> posEntry : positions.entrySet()) {
-                JSONObject posObj = new JSONObject();
-                posObj.put("frame", posEntry.getKey());
-                posObj.put("x", posEntry.getValue().x);
-                posObj.put("y", posEntry.getValue().y);
-                positionsArray.put(posObj);
-            }
-            trackObj.put("positions", positionsArray);
-            
-            // Add occlusion segments (frames where object is NOT visible)
-            List<int[]> segments = trackOcclusionSegments.get(trackId);
-            if (segments != null && !segments.isEmpty()) {
-                JSONArray segmentsArray = new JSONArray();
-                for (int[] seg : segments) {
-                    JSONObject segObj = new JSONObject();
-                    segObj.put("start", seg[0]);
-                    segObj.put("end", seg[1]);
-                    int type = seg.length >= 3 ? seg[2] : OCCLUSION_OUT_OF_PLANE;
-                    segObj.put("type", occlusionTypeToJson(type));
-                    segmentsArray.put(segObj);
-                }
-                trackObj.put("occlusion_segments", segmentsArray);
-            }
-            
-            tracksArray.put(trackObj);
-        }
-        annotationsJson.put("tracks", tracksArray);
-        
-        final String annotationsJsonStr = annotationsJson.toString();
-        final int finalEpochs = useTurbo ? Constants.DEFAULT_TURBO_ITERATIONS : epochs;
-        final int finalBatchSize = useTurbo ? Constants.DEFAULT_TURBO_BATCH_SIZE : batchSize;
-        final double finalLearningRate = useTurbo ? Constants.DEFAULT_TURBO_LR : learningRate;
-        final double finalTrainSplit = trainSplit;
-        final String finalModelType = modelType;
-        final String finalResolution = resolution;
-        final boolean finalUseTurbo = useTurbo;
-        
-        setStatus(useTurbo ? "Starting Turbo fine-tuning..." : "Starting LocoTrack fine-tuning...");
-        
-        // Cancellation flag
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
-        
-        // Create modal progress dialog
-        String dialogTitle = useTurbo ? "Turbo Fine-Tuning LocoTrack" : "Fine-Tuning LocoTrack";
-        final JDialog progressDialog = new JDialog(frame, dialogTitle, true);
-        progressDialog.setUndecorated(true);
-        progressDialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
-        progressDialog.setLayout(new BorderLayout(10, 10));
-        
-        // Style the dialog with dark theme
-        JPanel contentPanel = new JPanel(new BorderLayout(10, 10));
-        contentPanel.setBackground(DARK_PANEL);
-        contentPanel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(useTurbo ? ACCENT_GREEN : ACCENT_YELLOW, 2),
-            BorderFactory.createEmptyBorder(15, 20, 15, 20)
-        ));
-        
-        String titleText = useTurbo ? "\\u26A1 Turbo Fine-Tuning (~30 sec)..." : "Fine-Tuning LocoTrack Model...";
-        JLabel titleLabel = new JLabel(titleText);
-        titleLabel.setForeground(useTurbo ? ACCENT_GREEN : ACCENT_YELLOW);
-        titleLabel.setFont(new Font("SansSerif", Font.BOLD, 14));
-        titleLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        contentPanel.add(titleLabel, BorderLayout.NORTH);
-        
-        // Center panel with progress info
-        JPanel centerPanel = new JPanel();
-        centerPanel.setLayout(new BoxLayout(centerPanel, BoxLayout.Y_AXIS));
-        centerPanel.setOpaque(false);
-        
-        String modeInfo = useTurbo ? 
-            "<html><center>Turbo LoRA Adaptation<br>" + trackAnnotations.size() + 
-            " tracks | " + finalEpochs + " iterations</center></html>" :
-            "<html><center>Training on " + trackAnnotations.size() + 
-            " tracks<br>Epochs: " + finalEpochs + " | Batch: " + finalBatchSize + "</center></html>";
-        JLabel infoLabel = new JLabel(modeInfo);
-        infoLabel.setForeground(TEXT_PRIMARY_COLOR);
-        infoLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
-        infoLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        centerPanel.add(infoLabel);
-        centerPanel.add(Box.createVerticalStrut(10));
-        
-        // Progress bar for epoch progress (indeterminate while training)
-        JProgressBar epochProgressBar = new JProgressBar();
-        epochProgressBar.setIndeterminate(true);
-        epochProgressBar.setStringPainted(true);
-        epochProgressBar.setString(useTurbo ? "Turbo training..." : "Training in progress...");
-        epochProgressBar.setForeground(useTurbo ? ACCENT_GREEN : ACCENT_YELLOW);
-        epochProgressBar.setBackground(DARK_PANEL);
-        epochProgressBar.setAlignmentX(Component.CENTER_ALIGNMENT);
-        epochProgressBar.setMaximumSize(new Dimension(300, 25));
-        centerPanel.add(epochProgressBar);
-        centerPanel.add(Box.createVerticalStrut(5));
-        
-        // Status label for detailed progress (animated messages)
-        JLabel statusDetailLabel = new JLabel("Loading model weights...");
-        statusDetailLabel.setForeground(TEXT_SECONDARY_COLOR);
-        statusDetailLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
-        statusDetailLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        centerPanel.add(statusDetailLabel);
-        centerPanel.add(Box.createVerticalStrut(5));
-        
-        // Loss display (will be updated when training completes)
-        JLabel lossLabel = new JLabel("Training on GPU...");
-        lossLabel.setForeground(TEXT_PRIMARY_COLOR);
-        lossLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
-        lossLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        lossLabel.setFont(new Font("Monospaced", Font.PLAIN, 11));
-        centerPanel.add(lossLabel);
-        
-        contentPanel.add(centerPanel, BorderLayout.CENTER);
-        
-        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
-        buttonPanel.setOpaque(false);
-        JButton cancelButton = new JButton("Cancel");
-        cancelButton.addActionListener(e -> {
-            cancelled.set(true);
-            sendCancelToServer();
-            progressDialog.dispose();
-            setStatus("Fine-tuning cancelled");
-        });
-        buttonPanel.add(cancelButton);
-        
-        JLabel elapsedLabel = new JLabel("Elapsed: 0s");
-        elapsedLabel.setForeground(TEXT_PRIMARY_COLOR);
-        elapsedLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        
-        JPanel southPanel = new JPanel(new BorderLayout());
-        southPanel.setOpaque(false);
-        southPanel.add(buttonPanel, BorderLayout.CENTER);
-        southPanel.add(elapsedLabel, BorderLayout.SOUTH);
-        contentPanel.add(southPanel, BorderLayout.SOUTH);
-        
-        progressDialog.add(contentPanel, BorderLayout.CENTER);
-        progressDialog.pack();
-        progressDialog.setSize(380, 240);
-        progressDialog.setLocationRelativeTo(frame);
-        
-        // Elapsed time timer with rotating status messages
-        final long startTime = System.currentTimeMillis();
-        final String[] statusMessages = {
-            "Loading model weights...",
-            "Preparing training data...",
-            "Running forward pass...",
-            "Computing gradients...",
-            "Optimizing parameters...",
-            "Validating predictions...",
-            "Checking for improvement..."
-        };
-        final int[] messageIndex = {0};
-        
-        Timer elapsedTimer = new Timer(1000, e -> {
-            long elapsed = (System.currentTimeMillis() - startTime) / 1000;
-            long mins = elapsed / 60;
-            long secs = elapsed % 60;
-            if (mins > 0) {
-                elapsedLabel.setText(String.format("Elapsed: %dm %02ds", mins, secs));
-            } else {
-                elapsedLabel.setText("Elapsed: " + secs + "s");
-            }
-            
-            // Rotate status message every 3 seconds (after initial 5 seconds)
-            if (elapsed > 5 && elapsed % 3 == 0) {
-                messageIndex[0] = (messageIndex[0] + 1) % statusMessages.length;
-                statusDetailLabel.setText(statusMessages[messageIndex[0]]);
-            }
-        });
-        elapsedTimer.start();
-        
-        // Run fine-tuning in background with progress animation
-        SwingWorker<JSONObject, Void> worker = new SwingWorker<JSONObject, Void>() {
-            @Override
-            protected JSONObject doInBackground() throws Exception {
-                JSONObject req = new JSONObject();
-                req.put("command", Constants.CMD_FINETUNE_LOCOTRACK);
-                req.put("video_path", workingVideoPath);
-                putBatchFrameRange(req);
-                req.put("annotations_json", annotationsJsonStr);
-                req.put("base_weights", finalBaseWeights.getAbsolutePath());
-                req.put("output_weights", finalOutputWeights.getAbsolutePath());
-                req.put("epochs", finalEpochs);
-                req.put("batch_size", finalBatchSize);
-                req.put("learning_rate", finalLearningRate);
-                req.put("train_split", finalTrainSplit);
-                req.put("model_type", finalModelType);
-                req.put("resolution", finalResolution);
-                req.put("use_turbo", finalUseTurbo);  // Turbo mode flag
-                
-                // Send request and get response - training runs on server
-                return sendTrackingServerRequest(req);
-            }
-            
-            @Override
-            protected void done() {
-                elapsedTimer.stop();
-                progressDialog.dispose();
-                
-                if (cancelled.get() || isCancelled()) {
-                    setStatus("Fine-tuning cancelled");
-                    return;
-                }
-                
-                try {
-                    JSONObject resp = get();
-                    ensureOkResponse(resp);
-                    
-                    // Extract results
-                    JSONObject testAccuracy = resp.optJSONObject("test_accuracy");
-                    double trainLoss = resp.optDouble("train_loss", 0.0);
-                    int epochsTrained = resp.optInt("epochs_trained", finalEpochs);
-                    double elapsed = resp.optDouble("elapsed_seconds", 0.0);
-                    
-                    // Get actual output path (may differ for turbo mode)
-                    String actualOutputPath = resp.optString("output_weights", finalOutputWeights.getAbsolutePath());
-                    String mode = resp.optString("mode", finalUseTurbo ? "turbo" : "standard");
-                    boolean isTurboMode = "turbo".equals(mode);
-                    
-                    // Format accuracy results
-                    StringBuilder accuracyStr = new StringBuilder();
-                    if (testAccuracy != null) {
-                        // Turbo mode uses position_error and improvement
-                        if (testAccuracy.has("position_error")) {
-                            accuracyStr.append(String.format("Position Error: %.2f px\n", 
-                                testAccuracy.getDouble("position_error")));
-                        }
-                        if (testAccuracy.has("improvement")) {
-                            double improvement = testAccuracy.getDouble("improvement");
-                            if (improvement > 0) {
-                                accuracyStr.append(String.format("Improvement: +%.1f%%\n", improvement));
-                            }
-                        }
-                        // Standard mode uses occlusion_accuracy and threshold metrics
-                        if (testAccuracy.has("occlusion_accuracy")) {
-                            accuracyStr.append(String.format("Occlusion Accuracy: %.1f%%\n", 
-                                testAccuracy.getDouble("occlusion_accuracy") * 100));
-                        }
-                        if (testAccuracy.has("average_pts_within_thresh")) {
-                            accuracyStr.append(String.format("Avg Points Within Threshold: %.1f%%\n", 
-                                testAccuracy.getDouble("average_pts_within_thresh") * 100));
-                        }
-                        // Individual thresholds (optional detail)
-                        if (testAccuracy.has("pts_within_4")) {
-                            accuracyStr.append(String.format("Points within 4px: %.1f%%\n", 
-                                testAccuracy.getDouble("pts_within_4") * 100));
-                        }
-                    }
-                    
-                    File actualOutputFile = new File(actualOutputPath);
-                    setStatus("Fine-tuning complete! " + (isTurboMode ? "Adapter" : "Weights") + " saved to " + actualOutputFile.getName());
-                    
-                    String usageInstructions = isTurboMode
-                        ? "To use this adapter for tracking, update\n" +
-                          "'locotrack.adapter' in config.properties."
-                        : "To use these weights for tracking, update\n" +
-                          "'locotrack.weights' in config.properties.";
-                    
-                    JOptionPane.showMessageDialog(frame,
-                        (isTurboMode ? "\u26A1 Turbo Fine-Tuning Complete!\n\n" : "LocoTrack Fine-Tuning Complete!\n\n") +
-                        "Trained for " + epochsTrained + (isTurboMode ? " iterations" : " epochs") + " in " + String.format("%.1f", elapsed) + "s\n" +
-                        (isTurboMode ? "" : "Final training loss: " + String.format("%.4f", trainLoss) + "\n") + "\n" +
-                        (accuracyStr.length() > 0 ? "Test Results:\n" + accuracyStr.toString() + "\n" : "") +
-                        (isTurboMode ? "Adapter" : "Weights") + " saved to:\n" + actualOutputPath + "\n\n" +
-                        usageInstructions,
-                        isTurboMode ? "Turbo Fine-Tuning Complete" : "Fine-Tuning Complete",
-                        JOptionPane.INFORMATION_MESSAGE);
-                    
-                } catch (Exception ex) {
-                    setStatus("Fine-tuning failed: " + ex.getMessage());
-                    JOptionPane.showMessageDialog(frame,
-                        "Fine-tuning failed:\n\n" + ex.getMessage(),
-                        "Fine-Tuning Error",
-                        JOptionPane.ERROR_MESSAGE);
-                    ex.printStackTrace();
-                }
-            }
-        };
-        
-        worker.execute();
-        progressDialog.setVisible(true);
-    }
 
     private void setStatus(String message) {
         lastStatusMessage = message;
@@ -4356,361 +2834,10 @@ public class VideoAnnotationTool {
         System.out.println("[STATUS] " + message);
     }
     
-    /**
-     * Enter preview mode - locks UI on current frame and shows a simplified toolbar.
-     * Disables all frame navigation (slider, scroll wheel, keyboard shortcuts).
-     * @param type "dog" or "trackpy"
-     * @param spots List of detected spots
-     * @param radius The radius/size used for detection (for circle drawing)
-     * @param configDialog Reference to config dialog to restore later
-     */
-    private void enterPreviewMode(String type, List<double[]> spots, double radius, JDialog configDialog) {
-        previewModeActive = true;
-        previewType = type;
-        previewSpots = spots;
-        previewSpotCount = spots.size();
-        previewRadius = radius;
-        previewFrame = currentSlice;  // Remember which frame preview was generated for
-        savedConfigDialog = configDialog;
-        hideTracksInPreview = true;  // Hide existing tracks during preview
-        
-        // Stay on current frame (no longer force to frame 1)
-        // Frame navigation will be disabled below
-        
-        // Disable frame navigation controls
-        if (frameSlider != null) frameSlider.setEnabled(false);
-        if (gotoFrameField != null) gotoFrameField.setEnabled(false);
-        if (gotoFrameButton != null) gotoFrameButton.setEnabled(false);
-        if (playButton != null) playButton.setEnabled(false);
-        if (fpsField != null) fpsField.setEnabled(false);
-        
-        // Disable toolbar buttons (except Adjust Brightness)
-        if (openButton != null) openButton.setEnabled(false);
-        if (exportVideoButton != null) exportVideoButton.setEnabled(false);
-        if (importButton != null) importButton.setEnabled(false);
-        if (exportButton != null) exportButton.setEnabled(false);
-        if (helpButton != null) helpButton.setEnabled(false);
-        if (updateButton != null) updateButton.setEnabled(false);
-        if (flowVizToggle != null) flowVizToggle.setEnabled(false);
-        if (satCheckbox != null) satCheckbox.setEnabled(false);
-        if (satAdjustButton != null) satAdjustButton.setEnabled(false);
-        if (showMaskCheckbox != null) showMaskCheckbox.setEnabled(false);
-        if (showRegionsCheckbox != null) showRegionsCheckbox.setEnabled(false);
-        
-        // Always recreate preview mode toolbar to avoid stale references
-        if (previewModeToolbar != null) {
-            frame.getContentPane().remove(previewModeToolbar);
-        }
-        previewModeToolbar = new JPanel(new FlowLayout(FlowLayout.CENTER, 20, 10));
-        previewModeToolbar.setBackground(new Color(40, 80, 40));
-        previewModeToolbar.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 2, 0, ACCENT_GREEN),
-            BorderFactory.createEmptyBorder(8, 20, 8, 20)
-        ));
-        
-        String typeLabel = "dog".equals(type) ? "DoG" : "Trackpy";
-        JLabel previewLabel = new JLabel(String.format("● %s PREVIEW MODE - %d spots detected on Frame %d  |  Frame navigation disabled", 
-                                                       typeLabel, previewSpotCount, previewFrame));
-        previewLabel.setFont(new Font("Segoe UI", Font.BOLD, 14));
-        previewLabel.setForeground(new Color(150, 255, 150));
-        previewModeToolbar.add(previewLabel);
-        
-        JButton editConfigButton = new JButton("◀ Return to Configuration");
-        editConfigButton.setFont(new Font("Segoe UI", Font.BOLD, 13));
-        editConfigButton.setBackground(ACCENT_BLUE);
-        editConfigButton.setForeground(Color.WHITE);
-        editConfigButton.setFocusPainted(false);
-        editConfigButton.setBorder(BorderFactory.createEmptyBorder(10, 20, 10, 20));
-        editConfigButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        editConfigButton.addActionListener(e -> exitPreviewMode(true));
-        previewModeToolbar.add(editConfigButton);
-        
-        // Add preview toolbar at top of frame
-        frame.getContentPane().add(previewModeToolbar, BorderLayout.NORTH);
-        frame.revalidate();
-        
-        // Repaint to show overlay (without tracks)
-        imageLabel.repaint();
-        setStatus("Preview mode active - showing " + previewSpotCount + " detected spots (scroll/navigation disabled)");
-    }
     
-    /**
-     * Exit preview mode - restores normal UI.
-     * @param returnToConfig If true, reopen the config dialog
-     */
-    private void exitPreviewMode(boolean returnToConfig) {
-        previewModeActive = false;
-        previewSpots = null;
-        previewSpotCount = 0;
-        hideTracksInPreview = false;  // Show tracks again
-        
-        // Re-enable frame navigation controls
-        if (frameSlider != null) frameSlider.setEnabled(true);
-        if (gotoFrameField != null) gotoFrameField.setEnabled(true);
-        if (gotoFrameButton != null) gotoFrameButton.setEnabled(true);
-        if (playButton != null) playButton.setEnabled(true);
-        if (fpsField != null) fpsField.setEnabled(true);
-        
-        // Re-enable toolbar buttons
-        if (openButton != null) openButton.setEnabled(true);
-        if (exportVideoButton != null) exportVideoButton.setEnabled(true);
-        if (importButton != null) importButton.setEnabled(true);
-        if (exportButton != null) exportButton.setEnabled(true);
-        if (helpButton != null) helpButton.setEnabled(true);
-        if (updateButton != null) updateButton.setEnabled(true);
-        // flowVizToggle state depends on whether flow is computed
-        if (flowVizToggle != null) flowVizToggle.setEnabled(opticalFlowComputed);
-        // SAT controls depend on satEnabled state
-        if (satCheckbox != null) satCheckbox.setEnabled(true);
-        if (satAdjustButton != null) satAdjustButton.setEnabled(satEnabled);
-        if (showMaskCheckbox != null) showMaskCheckbox.setEnabled(satEnabled);
-        if (showRegionsCheckbox != null) showRegionsCheckbox.setEnabled(satEnabled);
-        
-        // Remove preview toolbar
-        if (previewModeToolbar != null) {
-            frame.getContentPane().remove(previewModeToolbar);
-            previewModeToolbar = null;  // Clear reference so it gets recreated next time
-            frame.revalidate();
-            frame.repaint();
-        }
-        
-        // Repaint to clear overlay and show tracks again
-        imageLabel.repaint();
-        setStatus("Ready");
-        
-        // Optionally reopen config dialog (keep reference for future previews)
-        if (returnToConfig && savedConfigDialog != null) {
-            savedConfigDialog.setVisible(true);
-            // DON'T clear savedConfigDialog here - keep it for subsequent preview/return cycles
-        } else {
-            savedConfigDialog = null;  // Only clear if not returning to config
-        }
-    }
     
-    /**
-     * Enter trajectory preview mode for trackpy - allows free frame navigation with trajectory overlay.
-     * Unlike regular preview mode, this allows slider/wheel navigation while showing trajectories.
-     * @param trajectories List of trajectory data (each has id, positions per frame, etc.)
-     * @param detectionsPerFrame Map of frame -> list of detections {x, y, mass}
-     * @param trajCount Number of trajectories
-     * @param radius The radius used for detection (for circle drawing)
-     * @param startFrame Start frame of preview data
-     * @param endFrame End frame of preview data
-     * @param configDialog Reference to config dialog to restore later
-     */
-    @SuppressWarnings("unchecked")
-    private void enterTrajectoryPreviewMode(List<Map<String, Object>> trajectories, 
-                                             Map<Integer, List<double[]>> detectionsPerFrame,
-                                             int trajCount, double radius, int startFrame, int endFrame,
-                                             JDialog configDialog) {
-        trajectoryPreviewActive = true;
-        previewType = "trackpy_trajectories";
-        previewTrajectories = trajectories;
-        previewDetectionsPerFrame = detectionsPerFrame;
-        previewTrajCount = trajCount;
-        previewRadius = radius;
-        previewStartFrame = startFrame;
-        previewEndFrame = endFrame;
-        savedConfigDialog = configDialog;
-        hideTracksInPreview = true;  // Hide existing tracks during preview
-        
-        // Keep frame navigation enabled for trajectory preview!
-        // Only disable certain toolbar buttons
-        if (openButton != null) openButton.setEnabled(false);
-        if (importButton != null) importButton.setEnabled(false);
-        if (exportButton != null) exportButton.setEnabled(false);
-        if (helpButton != null) helpButton.setEnabled(false);
-        if (updateButton != null) updateButton.setEnabled(false);
-        if (flowVizToggle != null) flowVizToggle.setEnabled(false);
-        if (satCheckbox != null) satCheckbox.setEnabled(false);
-        if (satAdjustButton != null) satAdjustButton.setEnabled(false);
-        if (showMaskCheckbox != null) showMaskCheckbox.setEnabled(false);
-        if (showRegionsCheckbox != null) showRegionsCheckbox.setEnabled(false);
-        
-        // Always recreate preview mode toolbar
-        if (previewModeToolbar != null) {
-            frame.getContentPane().remove(previewModeToolbar);
-        }
-        previewModeToolbar = new JPanel(new FlowLayout(FlowLayout.CENTER, 20, 10));
-        previewModeToolbar.setBackground(new Color(40, 60, 90));  // Blueish for trajectory mode
-        previewModeToolbar.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 2, 0, new Color(100, 150, 220)),
-            BorderFactory.createEmptyBorder(8, 20, 8, 20)
-        ));
-        
-        JLabel previewLabel = new JLabel(String.format("● TRACKPY PREVIEW - %d trajectories tracked  |  Navigate freely with slider or scroll", 
-                                                       previewTrajCount));
-        previewLabel.setFont(new Font("Segoe UI", Font.BOLD, 14));
-        previewLabel.setForeground(new Color(180, 210, 255));
-        previewModeToolbar.add(previewLabel);
-        
-        JButton acceptTracksButton = new JButton("Accept as Tracks");
-        acceptTracksButton.setFont(new Font("Segoe UI", Font.BOLD, 13));
-        acceptTracksButton.setBackground(ACCENT_GREEN);
-        acceptTracksButton.setForeground(Color.WHITE);
-        acceptTracksButton.setFocusPainted(false);
-        acceptTracksButton.setBorder(BorderFactory.createEmptyBorder(10, 20, 10, 20));
-        acceptTracksButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        acceptTracksButton.setToolTipText("Turn these Trackpy trajectories into RIPPLE tracks");
-        acceptTracksButton.addActionListener(e -> acceptPreviewTrajectoriesAsTracks());
-        previewModeToolbar.add(acceptTracksButton);
+    
 
-        JButton editConfigButton = new JButton("◀ Return to Configuration");
-        editConfigButton.setFont(new Font("Segoe UI", Font.BOLD, 13));
-        editConfigButton.setBackground(ACCENT_BLUE);
-        editConfigButton.setForeground(Color.WHITE);
-        editConfigButton.setFocusPainted(false);
-        editConfigButton.setBorder(BorderFactory.createEmptyBorder(10, 20, 10, 20));
-        editConfigButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        editConfigButton.addActionListener(e -> exitTrajectoryPreviewMode(true));
-        previewModeToolbar.add(editConfigButton);
-        
-        // Add preview toolbar at top of frame
-        frame.getContentPane().add(previewModeToolbar, BorderLayout.NORTH);
-        frame.revalidate();
-        
-        // Repaint to show trajectory overlay
-        imageLabel.repaint();
-        setStatus("Trajectory preview active - showing " + previewTrajCount + " trajectories (navigation enabled)");
-    }
-    
-    /**
-     * Exit trajectory preview mode - restores normal UI.
-     * @param returnToConfig If true, reopen the config dialog
-     */
-    private void exitTrajectoryPreviewMode(boolean returnToConfig) {
-        trajectoryPreviewActive = false;
-        previewTrajectories = null;
-        previewDetectionsPerFrame = null;
-        previewTrajCount = 0;
-        hideTracksInPreview = false;  // Show tracks again
-        
-        // Re-enable toolbar buttons
-        if (openButton != null) openButton.setEnabled(true);
-        if (exportVideoButton != null) exportVideoButton.setEnabled(true);
-        if (importButton != null) importButton.setEnabled(true);
-        if (exportButton != null) exportButton.setEnabled(true);
-        if (helpButton != null) helpButton.setEnabled(true);
-        if (updateButton != null) updateButton.setEnabled(true);
-        if (flowVizToggle != null) flowVizToggle.setEnabled(opticalFlowComputed);
-        if (satCheckbox != null) satCheckbox.setEnabled(true);
-        if (satAdjustButton != null) satAdjustButton.setEnabled(satEnabled);
-        if (showMaskCheckbox != null) showMaskCheckbox.setEnabled(satEnabled);
-        if (showRegionsCheckbox != null) showRegionsCheckbox.setEnabled(satEnabled);
-        
-        // Remove preview toolbar
-        if (previewModeToolbar != null) {
-            frame.getContentPane().remove(previewModeToolbar);
-            previewModeToolbar = null;
-            frame.revalidate();
-            frame.repaint();
-        }
-        
-        // Repaint to clear overlay
-        imageLabel.repaint();
-        setStatus("Ready");
-        
-        if (returnToConfig && savedConfigDialog != null) {
-            savedConfigDialog.setVisible(true);
-        } else {
-            savedConfigDialog = null;
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private void acceptPreviewTrajectoriesAsTracks() {
-        if (previewTrajectories == null || previewTrajectories.isEmpty()) {
-            setStatus("No Trackpy trajectories to accept");
-            return;
-        }
-        int count = previewTrajectories.size();
-        if (count > 40) {
-            int confirm = JOptionPane.showConfirmDialog(
-                frame,
-                "This will create " + count + " tracks. Continue?",
-                "Accept trajectories",
-                JOptionPane.YES_NO_OPTION,
-                JOptionPane.WARNING_MESSAGE);
-            if (confirm != JOptionPane.YES_OPTION) {
-                return;
-            }
-        }
-        if (!trackAnnotations.isEmpty()) {
-            int confirm = JOptionPane.showOptionDialog(
-                frame,
-                "Add " + count + " trajectories as new tracks alongside the "
-                    + trackAnnotations.size() + " existing track(s)?",
-                "Existing tracks",
-                JOptionPane.YES_NO_OPTION,
-                JOptionPane.QUESTION_MESSAGE,
-                null,
-                new String[]{"Add", "Cancel"},
-                "Add");
-            if (confirm != 0) {
-                return;
-            }
-        }
-        if (!allowBatchAnnotation("accept trajectories as tracks")) {
-            return;
-        }
-        saveState("Accept Trackpy trajectories");
-        int created = 0;
-        for (Map<String, Object> traj : previewTrajectories) {
-            Map<Integer, double[]> positions = (Map<Integer, double[]>) traj.get("positions");
-            if (positions == null || positions.isEmpty()) {
-                continue;
-            }
-            List<Integer> frames = new ArrayList<>(positions.keySet());
-            Collections.sort(frames);
-            int nextNum = findNextAvailableTrackNumber();
-            String trackId = "Track" + nextNum;
-            Map<Integer, Point> points = new HashMap<>();
-            for (Integer frame : frames) {
-                double[] pos = positions.get(frame);
-                if (frame == null || pos == null || pos.length < 2) {
-                    continue;
-                }
-                points.put(frame, new Point((int) Math.round(pos[0]), (int) Math.round(pos[1])));
-            }
-            if (points.isEmpty()) {
-                continue;
-            }
-            List<Anchor> anchors = new ArrayList<>();
-            Integer first = frames.get(0);
-            Integer last = frames.get(frames.size() - 1);
-            Point firstPoint = points.get(first);
-            Point lastPoint = points.get(last);
-            if (firstPoint != null) {
-                anchors.add(new Anchor(first, firstPoint.x, firstPoint.y));
-            }
-            if (last != null && !last.equals(first) && lastPoint != null) {
-                anchors.add(new Anchor(last, lastPoint.x, lastPoint.y));
-            }
-            trackAnnotations.put(trackId, points);
-            trackColors.put(trackId, generateRandomColor());
-            trackAnchors.put(trackId, anchors);
-            trackOptimized.put(trackId, false);
-            trackSelected.put(trackId, false);
-            trackTotalTime.put(trackId, 0L);
-            trackStartTime.put(trackId, 0L);
-            trackCompleted.put(trackId, false);
-            trackSmoothing.put(trackId, false);
-            if (nextNum >= trackCounter) {
-                trackCounter = nextNum + 1;
-            }
-            selectedTrackId = trackId;
-            created++;
-        }
-        if (batchCoordinator.getManifest() != null) {
-            batchCoordinator.getManifest().trackCounter = Math.max(
-                batchCoordinator.getManifest().trackCounter, trackCounter);
-        }
-        exitTrajectoryPreviewMode(false);
-        refreshAnnotationList();
-        imageLabel.repaint();
-        frameSlider.repaint();
-        setStatus("Accepted " + created + " Trackpy trajectories as tracks");
-    }
     
     private boolean isMultiSeedMode() {
         return "multi-seed".equalsIgnoreCase(config.getProperty("tracking.mode", "single-seed"));
@@ -4759,8 +2886,6 @@ public class VideoAnnotationTool {
                 trackUntrimmedAnnotations.remove(trackId);
                 trackUntrimmedAnchors.remove(trackId);
                 trackTrimRange.remove(trackId);
-                trackSmoothing.remove(trackId);
-                trackOriginalAnnotations.remove(trackId);
                 trackOcclusionSegments.remove(trackId);
             }
             
@@ -4819,9 +2944,6 @@ public class VideoAnnotationTool {
                         trackUntrimmedAnnotations.remove(trackId);
                         trackUntrimmedAnchors.remove(trackId);
                         trackTrimRange.remove(trackId);
-                        // Clean up smoothing data
-                        trackSmoothing.remove(trackId);
-                        trackOriginalAnnotations.remove(trackId);
                         // Clean up occlusion data
                         trackOcclusionSegments.remove(trackId);
                     }
@@ -5268,16 +3390,6 @@ public class VideoAnnotationTool {
         toolsMenu.setForeground(TEXT_PRIMARY);
         toolsMenu.setOpaque(false);
         
-        // Physics-informed optimization
-        JMenuItem physicsOptItem = new JMenuItem("  🔬 Physics Optimization...  ");
-        physicsOptItem.setFont(new Font("Segoe UI", Font.PLAIN, 13));
-        physicsOptItem.setBackground(PANEL_DARK);
-        physicsOptItem.setForeground(TEXT_PRIMARY);
-        physicsOptItem.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
-        physicsOptItem.setToolTipText("Use completed tracks to correct drift in incomplete tracks");
-        physicsOptItem.addActionListener(e -> runPhysicsInformedOptimization());
-        toolsMenu.add(physicsOptItem);
-
         splitClipsMenuItem = new JMenuItem("  Split video into clips...");
         splitClipsMenuItem.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         splitClipsMenuItem.setBackground(PANEL_DARK);
@@ -5350,12 +3462,6 @@ public class VideoAnnotationTool {
                 
                 if (currentImage == null) return;
                 
-                // Handle smoothing comparison mode - split view
-                if (smoothingComparisonMode && smoothingComparisonTrackId != null) {
-                    paintComparisonView(g);
-                    return;
-                }
-                
                 int imgW = currentImage.getWidth();
                 int imgH = currentImage.getHeight();
                 int panelW = getWidth();
@@ -5392,12 +3498,6 @@ public class VideoAnnotationTool {
                                   0, 0, imgW, imgH, null);
                 }
                 
-                // Draw segmentation mask overlay if SAT is enabled and Mask checkbox is ON
-                if (satEnabled && segmentationMask != null && showMask) {
-                    g2d.drawImage(segmentationMask, dstX, dstY, dstX + dstW, dstY + dstH,
-                                  0, 0, imgW, imgH, null);
-                }
-                
                 // ====== OVERLAY COORDINATE CALCULATION ======
                 // To match drawImage exactly, we use the same destination rectangle.
                 // For an image pixel at (imgX, imgY), its screen position is:
@@ -5408,80 +3508,6 @@ public class VideoAnnotationTool {
                 double pixelWidth = (double) dstW / imgW;
                 double pixelHeight = (double) dstH / imgH;
                 
-                // Draw region boundaries and IDs if SAT enabled and Regions checkbox is ON
-                if (satEnabled && showRegionBoundaries) {
-                    int frameIndex = currentSlice - 1;
-                    if (frameRegions.containsKey(frameIndex)) {
-                        Map<Integer, SegmentedRegion> regions = frameRegions.get(frameIndex);
-                        g2d.setStroke(new BasicStroke(Math.max(1, (int)(2 * zoomFactor))));
-                        
-                        int fontSize = 11;
-                        g2d.setFont(new Font("SansSerif", Font.BOLD, fontSize));
-                        FontMetrics fm = g2d.getFontMetrics();
-                        
-                        for (SegmentedRegion region : regions.values()) {
-                            g2d.setColor(new Color(0, 200, 0, 180));
-                            int bx = dstX + (int) Math.floor(region.minX * pixelWidth);
-                            int by = dstY + (int) Math.floor(region.minY * pixelHeight);
-                            int bx2 = dstX + (int) Math.floor((region.maxX + 1) * pixelWidth);
-                            int by2 = dstY + (int) Math.floor((region.maxY + 1) * pixelHeight);
-                            g2d.drawRect(bx, by, bx2 - bx, by2 - by);
-                            
-                            int cx = dstX + (int) Math.floor((region.centroidX + 0.5) * pixelWidth);
-                            int cy = dstY + (int) Math.floor((region.centroidY + 0.5) * pixelHeight);
-                            
-                            String idText = String.valueOf(region.id);
-                            int textWidth = fm.stringWidth(idText);
-                            int circleDiameter = Math.max(20, textWidth + 8);
-                            int circleRadius = circleDiameter / 2;
-                            
-                            g2d.setColor(new Color(0, 100, 0, 200));
-                            g2d.fillOval(cx - circleRadius, cy - circleRadius, circleDiameter, circleDiameter);
-                            g2d.setColor(new Color(0, 255, 0, 255));
-                            g2d.setStroke(new BasicStroke(2));
-                            g2d.drawOval(cx - circleRadius, cy - circleRadius, circleDiameter, circleDiameter);
-                            g2d.setColor(Color.WHITE);
-                            g2d.drawString(idText, cx - textWidth/2, cy + (fm.getAscent() - fm.getDescent())/2);
-                        }
-                    }
-                }
-                
-                // Show hover preview of region bounding box (always when SAT is enabled)
-                if (satEnabled && hoverPoint != null) {
-                    int frameIndex = currentSlice - 1;
-                    if (framePixelToRegion.containsKey(frameIndex)) {
-                        int[][] pixelMap = framePixelToRegion.get(frameIndex);
-                        int imgX = hoverPoint.x;
-                        int imgY = hoverPoint.y;
-                        
-                        if (imgY >= 0 && imgY < pixelMap.length && 
-                            imgX >= 0 && imgX < pixelMap[0].length) {
-                            
-                            int hoveredRegionId = pixelMap[imgY][imgX];
-                            
-                            if (hoveredRegionId > 0 && frameRegions.containsKey(frameIndex)) {
-                                Map<Integer, SegmentedRegion> regions = frameRegions.get(frameIndex);
-                                SegmentedRegion hoveredRegion = regions.get(hoveredRegionId);
-                                
-                                if (hoveredRegion != null) {
-                                    Color boxColor = (selectedTrackId != null) ? 
-                                        getTrackColor(selectedTrackId) : new Color(255, 255, 0);
-                                    
-                                    g2d.setColor(new Color(boxColor.getRed(), boxColor.getGreen(), 
-                                                         boxColor.getBlue(), 80));
-                                    g2d.setStroke(new BasicStroke(Math.max(2, (int)(3 * zoomFactor))));
-                                    
-                                    int bx = dstX + (int) Math.floor(hoveredRegion.minX * pixelWidth);
-                                    int by = dstY + (int) Math.floor(hoveredRegion.minY * pixelHeight);
-                                    int bx2 = dstX + (int) Math.floor((hoveredRegion.maxX + 1) * pixelWidth);
-                                    int by2 = dstY + (int) Math.floor((hoveredRegion.maxY + 1) * pixelHeight);
-                                    g2d.drawRect(bx, by, bx2 - bx, by2 - by);
-                                }
-                            }
-                        }
-                    }
-                }
-
                 // Draw hover preview (on all frames) - pixel-aligned cursor (square or circle)
                 if (hoverPoint != null && selectedTrackId != null) {
                     Color trackColor = getTrackColor(selectedTrackId);
@@ -5533,411 +3559,298 @@ public class VideoAnnotationTool {
                     }
                 }
 
-                // Draw annotations (hide during preview mode)
-                if (!hideTracksInPreview) {
-                    int screenPixelW = (int) Math.ceil(pixelWidth);
-                    int screenPixelH = (int) Math.ceil(pixelHeight);
-                    
-                    for (Map.Entry<String, Map<Integer, Point>> trackEntry : annotationMapsForDisplay().entrySet()) {
-                        String trackId = trackEntry.getKey();
-                        Point p = trackEntry.getValue().get(currentSlice - 1);
-                        if (p != null) {
-                            Color color = getTrackColor(trackId);
-                            g2d.setColor(color);
+                // Draw annotations
+                int screenPixelW = (int) Math.ceil(pixelWidth);
+                int screenPixelH = (int) Math.ceil(pixelHeight);
+                
+                for (Map.Entry<String, Map<Integer, Point>> trackEntry : annotationMapsForDisplay().entrySet()) {
+                    String trackId = trackEntry.getKey();
+                    Point p = trackEntry.getValue().get(currentSlice - 1);
+                    if (p != null) {
+                        Color color = getTrackColor(trackId);
+                        g2d.setColor(color);
+                        
+                        int screenX = dstX + (int) Math.floor(p.x * pixelWidth);
+                        int screenY = dstY + (int) Math.floor(p.y * pixelHeight);
+                        
+                        // Determine if this track should use cursor shape styling
+                        boolean useShape = cursorPersistentMode || trackId.equals(selectedTrackId);
+                        
+                        // Check if this track is being trimmed
+                        boolean isBeingTrimmed = trimModeActive && trackId.equals(trimModeTrackId);
+                        
+                        // Check if this track is being hovered in switch mode (Shift held)
+                        boolean isHoveredForSwitch = trackSwitchModeActive && trackId.equals(hoveredTrackId);
+                        
+                        // Check if this is the currently selected track in switch mode (to show which track user is on)
+                        boolean isCurrentTrackInSwitchMode = trackSwitchModeActive && trackId.equals(selectedTrackId);
+                        
+                        // Check if this track is being hovered in multi-select mode (Ctrl held)
+                        boolean isHoveredForMultiSelect = multiSelectModeActive && trackId.equals(hoveredTrackId);
+                        
+                        // Check if this track is multi-selected for batch operations (Ctrl+click)
+                        // Only show persistent ring when Ctrl is held (to avoid obstructing view)
+                        boolean isMultiSelected = multiSelectModeActive && trackSelected.getOrDefault(trackId, false);
+                        
+                        if (useShape) {
+                            // Calculate cursor bounds in image coordinates
+                            int halfB = (hoverCursorSize - 1) / 2;
+                            int halfA = hoverCursorSize / 2;
+                            int px1 = p.x - halfB;
+                            int py1 = p.y - halfB;
+                            int px2 = p.x + halfA + 1;
+                            int py2 = p.y + halfA + 1;
                             
-                            int screenX = dstX + (int) Math.floor(p.x * pixelWidth);
-                            int screenY = dstY + (int) Math.floor(p.y * pixelHeight);
+                            int sx1 = dstX + (int) Math.floor(px1 * pixelWidth);
+                            int sy1 = dstY + (int) Math.floor(py1 * pixelHeight);
+                            int sx2 = dstX + (int) Math.floor(px2 * pixelWidth);
+                            int sy2 = dstY + (int) Math.floor(py2 * pixelHeight);
+                            int sw = sx2 - sx1;
+                            int sh = sy2 - sy1;
                             
-                            // Determine if this track should use cursor shape styling
-                            boolean useShape = cursorPersistentMode || trackId.equals(selectedTrackId);
+                            g2d.setStroke(new BasicStroke(Math.max(1.0f, (float)(pixelWidth / 3.0))));
                             
-                            // Check if this track is being trimmed
-                            boolean isBeingTrimmed = trimModeActive && trackId.equals(trimModeTrackId);
-                            
-                            // Check if this track is being hovered in switch mode (Shift held)
-                            boolean isHoveredForSwitch = trackSwitchModeActive && trackId.equals(hoveredTrackId);
-                            
-                            // Check if this is the currently selected track in switch mode (to show which track user is on)
-                            boolean isCurrentTrackInSwitchMode = trackSwitchModeActive && trackId.equals(selectedTrackId);
-                            
-                            // Check if this track is being hovered in multi-select mode (Ctrl held)
-                            boolean isHoveredForMultiSelect = multiSelectModeActive && trackId.equals(hoveredTrackId);
-                            
-                            // Check if this track is multi-selected for batch operations (Ctrl+click)
-                            // Only show persistent ring when Ctrl is held (to avoid obstructing view)
-                            boolean isMultiSelected = multiSelectModeActive && trackSelected.getOrDefault(trackId, false);
-                            
-                            if (useShape) {
-                                // Calculate cursor bounds in image coordinates
-                                int halfB = (hoverCursorSize - 1) / 2;
-                                int halfA = hoverCursorSize / 2;
-                                int px1 = p.x - halfB;
-                                int py1 = p.y - halfB;
-                                int px2 = p.x + halfA + 1;
-                                int py2 = p.y + halfA + 1;
-                                
-                                int sx1 = dstX + (int) Math.floor(px1 * pixelWidth);
-                                int sy1 = dstY + (int) Math.floor(py1 * pixelHeight);
-                                int sx2 = dstX + (int) Math.floor(px2 * pixelWidth);
-                                int sy2 = dstY + (int) Math.floor(py2 * pixelHeight);
-                                int sw = sx2 - sx1;
-                                int sh = sy2 - sy1;
-                                
-                                g2d.setStroke(new BasicStroke(Math.max(1.0f, (float)(pixelWidth / 3.0))));
-                                
-                                if (cursorCircleMode) {
-                                    // Draw circle/ellipse
-                                    if (cursorOpaqueMode) {
-                                        g2d.fillOval(sx1, sy1, sw, sh);
-                                    } else {
-                                        // Draw center pixel + circle outline
-                                        g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
-                                        g2d.drawOval(sx1, sy1, sw, sh);
-                                    }
+                            if (cursorCircleMode) {
+                                // Draw circle/ellipse
+                                if (cursorOpaqueMode) {
+                                    g2d.fillOval(sx1, sy1, sw, sh);
                                 } else {
-                                    // Draw square/rectangle
-                                    if (cursorOpaqueMode) {
-                                        g2d.fillRect(sx1, sy1, sw, sh);
-                                    } else {
-                                        // Draw center pixel + square outline
-                                        g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
-                                        g2d.drawRect(sx1, sy1, sw, sh);
-                                    }
-                                }
-                                
-                                // Draw occlusion marker for occluded frames
-                                // X = out-of-plane, + = object occlusion, circle = low-quality tracking
-                                {
-                                    int occMarkerType = getOcclusionType(trackId, currentSlice - 1);
-                                    if (occMarkerType >= 0) {
-                                        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                                        int xInset = Math.max(2, (int)(sw * 0.15));
-                                        int xLeft = sx1 + xInset;
-                                        int xRight = sx1 + sw - xInset;
-                                        int xTop = sy1 + xInset;
-                                        int xBottom = sy1 + sh - xInset;
-                                        int xMidX = sx1 + sw / 2;
-                                        int xMidY = sy1 + sh / 2;
-                                        // Draw dark outline first for contrast
-                                        g2d.setColor(new Color(0, 0, 0, 180));
-                                        g2d.setStroke(new BasicStroke(Math.max(4.0f, (float)(pixelWidth / 1.5)), 
-                                                                       BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                                        drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
-                                        // Draw marker in track color on top
-                                        g2d.setColor(color);
-                                        g2d.setStroke(new BasicStroke(Math.max(2.0f, (float)(pixelWidth / 2.0)), 
-                                                                       BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                                        drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
-                                    }
+                                    // Draw center pixel + circle outline
+                                    g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
+                                    g2d.drawOval(sx1, sy1, sw, sh);
                                 }
                             } else {
-                                // Non-selected track without persistent mode: just draw single pixel point
-                                g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
-                                
-                                // Draw occlusion marker for non-selected tracks (scaled to cursor size)
-                                // X = out-of-plane, + = object occlusion, circle = low-quality tracking
-                                {
-                                    int occMarkerType = getOcclusionType(trackId, currentSlice - 1);
-                                    if (occMarkerType >= 0) {
-                                        g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                                        // Calculate marker size based on cursor size setting (for consistency)
-                                        int halfB = (hoverCursorSize - 1) / 2;
-                                        int halfA = hoverCursorSize / 2;
-                                        int px1 = p.x - halfB;
-                                        int py1 = p.y - halfB;
-                                        int px2 = p.x + halfA + 1;
-                                        int py2 = p.y + halfA + 1;
-                                        
-                                        int sx1 = dstX + (int) Math.floor(px1 * pixelWidth);
-                                        int sy1 = dstY + (int) Math.floor(py1 * pixelHeight);
-                                        int sx2 = dstX + (int) Math.floor(px2 * pixelWidth);
-                                        int sy2 = dstY + (int) Math.floor(py2 * pixelHeight);
-                                        int sw = sx2 - sx1;
-                                        int sh = sy2 - sy1;
-                                        
-                                        int xInset = Math.max(2, (int)(sw * 0.15));
-                                        int xLeft = sx1 + xInset;
-                                        int xRight = sx1 + sw - xInset;
-                                        int xTop = sy1 + xInset;
-                                        int xBottom = sy1 + sh - xInset;
-                                        int xMidX = sx1 + sw / 2;
-                                        int xMidY = sy1 + sh / 2;
-                                        // Draw dark outline first
-                                        g2d.setColor(new Color(0, 0, 0, 180));
-                                        g2d.setStroke(new BasicStroke(Math.max(3.0f, (float)(pixelWidth / 2.0)), 
-                                                                       BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                                        drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
-                                        // Draw marker in track color
-                                        g2d.setColor(color);
-                                        g2d.setStroke(new BasicStroke(Math.max(1.5f, (float)(pixelWidth / 3.0)), 
-                                                                       BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                                        drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
-                                    }
+                                // Draw square/rectangle
+                                if (cursorOpaqueMode) {
+                                    g2d.fillRect(sx1, sy1, sw, sh);
+                                } else {
+                                    // Draw center pixel + square outline
+                                    g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
+                                    g2d.drawRect(sx1, sy1, sw, sh);
                                 }
                             }
                             
-                            // Draw switch mode highlight ring (Shift held):
-                            // 1. Hovered track - white ring for track user is about to switch to
-                            // 2. Current track - shows which track user is currently on
-                            if (isHoveredForSwitch || isCurrentTrackInSwitchMode) {
-                                g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                                
-                                // Calculate highlight ring size (larger than cursor)
-                                int highlightRadius = Math.max(8, hoverCursorSize + 4);
-                                int halfB = (highlightRadius - 1) / 2;
-                                int halfA = highlightRadius / 2;
-                                int px1 = p.x - halfB;
-                                int py1 = p.y - halfB;
-                                int px2 = p.x + halfA + 1;
-                                int py2 = p.y + halfA + 1;
-                                
-                                int hx1 = dstX + (int) Math.floor(px1 * pixelWidth);
-                                int hy1 = dstY + (int) Math.floor(py1 * pixelHeight);
-                                int hx2 = dstX + (int) Math.floor(px2 * pixelWidth);
-                                int hy2 = dstY + (int) Math.floor(py2 * pixelHeight);
-                                int hw = hx2 - hx1;
-                                int hh = hy2 - hy1;
-                                
-                                // Draw pulsing white highlight ring with track color glow
-                                g2d.setStroke(new BasicStroke(Math.max(3.0f, (float)(pixelWidth / 2.0))));
-                                g2d.setColor(new Color(255, 255, 255, 200));
-                                g2d.drawOval(hx1 - 2, hy1 - 2, hw + 4, hh + 4);
-                                
-                                // Draw track color inner ring
-                                g2d.setStroke(new BasicStroke(Math.max(2.0f, (float)(pixelWidth / 3.0))));
-                                g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 255));
-                                g2d.drawOval(hx1, hy1, hw, hh);
-                                
-                                // Draw track name label near the point
-                                g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
-                                FontMetrics fm = g2d.getFontMetrics();
-                                String label = trackId;
-                                int labelWidth = fm.stringWidth(label);
-                                int labelX = screenX + screenPixelW + 5;
-                                int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
-                                
-                                // Background for label
-                                g2d.setColor(new Color(0, 0, 0, 180));
-                                g2d.fillRoundRect(labelX - 3, labelY - fm.getAscent(), labelWidth + 6, fm.getHeight(), 4, 4);
-                                
-                                // Label text
-                                g2d.setColor(Color.WHITE);
-                                g2d.drawString(label, labelX, labelY);
+                            // Draw occlusion marker for occluded frames
+                            // X = out-of-plane, + = object occlusion, circle = low-quality tracking
+                            {
+                                int occMarkerType = getOcclusionType(trackId, currentSlice - 1);
+                                if (occMarkerType >= 0) {
+                                    g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                                    int xInset = Math.max(2, (int)(sw * 0.15));
+                                    int xLeft = sx1 + xInset;
+                                    int xRight = sx1 + sw - xInset;
+                                    int xTop = sy1 + xInset;
+                                    int xBottom = sy1 + sh - xInset;
+                                    int xMidX = sx1 + sw / 2;
+                                    int xMidY = sy1 + sh / 2;
+                                    // Draw dark outline first for contrast
+                                    g2d.setColor(new Color(0, 0, 0, 180));
+                                    g2d.setStroke(new BasicStroke(Math.max(4.0f, (float)(pixelWidth / 1.5)), 
+                                                                   BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                                    drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
+                                    // Draw marker in track color on top
+                                    g2d.setColor(color);
+                                    g2d.setStroke(new BasicStroke(Math.max(2.0f, (float)(pixelWidth / 2.0)), 
+                                                                   BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                                    drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
+                                }
                             }
+                        } else {
+                            // Non-selected track without persistent mode: just draw single pixel point
+                            g2d.fillRect(screenX, screenY, screenPixelW, screenPixelH);
                             
-                            // Draw highlight ring for multi-select mode:
-                            // 1. Hovering over a track in multi-select mode (Ctrl held) - preview ring
-                            // 2. Already multi-selected tracks (when Ctrl is held) - persistent ring
-                            // Only draw if not already showing switch mode highlight (avoid duplicate rings)
-                            if ((isHoveredForMultiSelect || isMultiSelected) && !isHoveredForSwitch && !isCurrentTrackInSwitchMode) {
-                                g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                                
-                                // Calculate highlight ring size (larger than cursor)
-                                int highlightRadius = Math.max(8, hoverCursorSize + 4);
-                                int halfB = (highlightRadius - 1) / 2;
-                                int halfA = highlightRadius / 2;
-                                int px1 = p.x - halfB;
-                                int py1 = p.y - halfB;
-                                int px2 = p.x + halfA + 1;
-                                int py2 = p.y + halfA + 1;
-                                
-                                int hx1 = dstX + (int) Math.floor(px1 * pixelWidth);
-                                int hy1 = dstY + (int) Math.floor(py1 * pixelHeight);
-                                int hx2 = dstX + (int) Math.floor(px2 * pixelWidth);
-                                int hy2 = dstY + (int) Math.floor(py2 * pixelHeight);
-                                int hw = hx2 - hx1;
-                                int hh = hy2 - hy1;
-                                
-                                // Draw cyan/teal highlight ring to distinguish from shift-hover (white ring)
-                                // Using a distinct color helps users differentiate multi-select from track-switch
-                                g2d.setStroke(new BasicStroke(Math.max(2.5f, (float)(pixelWidth / 2.5))));
-                                g2d.setColor(new Color(0, 220, 220, 200));  // Cyan for multi-select
-                                g2d.drawOval(hx1 - 2, hy1 - 2, hw + 4, hh + 4);
-                                
-                                // Draw track color inner ring
-                                g2d.setStroke(new BasicStroke(Math.max(1.5f, (float)(pixelWidth / 4.0))));
-                                g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 230));
-                                g2d.drawOval(hx1, hy1, hw, hh);
-                                
-                                // Draw track name label near the point
-                                g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
-                                FontMetrics fm = g2d.getFontMetrics();
-                                String label = trackId;
-                                int labelWidth = fm.stringWidth(label);
-                                int labelX = screenX + screenPixelW + 5;
-                                int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
-                                
-                                // Background for label (cyan tint to match selection ring)
-                                g2d.setColor(new Color(0, 60, 60, 200));
-                                g2d.fillRoundRect(labelX - 3, labelY - fm.getAscent(), labelWidth + 6, fm.getHeight(), 4, 4);
-                                
-                                // Label text (cyan tint)
-                                g2d.setColor(new Color(180, 255, 255));
-                                g2d.drawString(label, labelX, labelY);
-                            }
-                            
-                            // Draw highlight ring for track being trimmed
-                            if (isBeingTrimmed) {
-                                g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                                
-                                // Calculate highlight ring size (larger than cursor)
-                                int highlightRadius = Math.max(10, hoverCursorSize + 6);
-                                int halfB = (highlightRadius - 1) / 2;
-                                int halfA = highlightRadius / 2;
-                                int px1 = p.x - halfB;
-                                int py1 = p.y - halfB;
-                                int px2 = p.x + halfA + 1;
-                                int py2 = p.y + halfA + 1;
-                                
-                                int hx1 = dstX + (int) Math.floor(px1 * pixelWidth);
-                                int hy1 = dstY + (int) Math.floor(py1 * pixelHeight);
-                                int hx2 = dstX + (int) Math.floor(px2 * pixelWidth);
-                                int hy2 = dstY + (int) Math.floor(py2 * pixelHeight);
-                                int hw = hx2 - hx1;
-                                int hh = hy2 - hy1;
-                                
-                                // Draw animated trim indicator - alternating green/red for start/end
-                                g2d.setStroke(new BasicStroke(Math.max(3.0f, (float)(pixelWidth / 2.0)), 
-                                    BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 0f, new float[]{8f, 4f}, 0f));
-                                g2d.setColor(new Color(ACCENT_GREEN.getRed(), ACCENT_GREEN.getGreen(), ACCENT_GREEN.getBlue(), 220));
-                                g2d.drawOval(hx1 - 3, hy1 - 3, hw + 6, hh + 6);
-                                
-                                // Draw inner track color ring
-                                g2d.setStroke(new BasicStroke(Math.max(2.0f, (float)(pixelWidth / 3.0))));
-                                g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 255));
-                                g2d.drawOval(hx1, hy1, hw, hh);
-                                
-                                // Draw "TRIMMING" label
-                                g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
-                                FontMetrics fm = g2d.getFontMetrics();
-                                String label = "✂ " + trackId;
-                                int labelWidth = fm.stringWidth(label);
-                                int labelX = screenX + screenPixelW + 5;
-                                int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
-                                
-                                // Background for label (green tint)
-                                g2d.setColor(new Color(30, 80, 30, 200));
-                                g2d.fillRoundRect(labelX - 3, labelY - fm.getAscent(), labelWidth + 6, fm.getHeight(), 4, 4);
-                                
-                                // Label text
-                                g2d.setColor(new Color(150, 255, 150));
-                                g2d.drawString(label, labelX, labelY);
+                            // Draw occlusion marker for non-selected tracks (scaled to cursor size)
+                            // X = out-of-plane, + = object occlusion, circle = low-quality tracking
+                            {
+                                int occMarkerType = getOcclusionType(trackId, currentSlice - 1);
+                                if (occMarkerType >= 0) {
+                                    g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                                    // Calculate marker size based on cursor size setting (for consistency)
+                                    int halfB = (hoverCursorSize - 1) / 2;
+                                    int halfA = hoverCursorSize / 2;
+                                    int px1 = p.x - halfB;
+                                    int py1 = p.y - halfB;
+                                    int px2 = p.x + halfA + 1;
+                                    int py2 = p.y + halfA + 1;
+                                    
+                                    int sx1 = dstX + (int) Math.floor(px1 * pixelWidth);
+                                    int sy1 = dstY + (int) Math.floor(py1 * pixelHeight);
+                                    int sx2 = dstX + (int) Math.floor(px2 * pixelWidth);
+                                    int sy2 = dstY + (int) Math.floor(py2 * pixelHeight);
+                                    int sw = sx2 - sx1;
+                                    int sh = sy2 - sy1;
+                                    
+                                    int xInset = Math.max(2, (int)(sw * 0.15));
+                                    int xLeft = sx1 + xInset;
+                                    int xRight = sx1 + sw - xInset;
+                                    int xTop = sy1 + xInset;
+                                    int xBottom = sy1 + sh - xInset;
+                                    int xMidX = sx1 + sw / 2;
+                                    int xMidY = sy1 + sh / 2;
+                                    // Draw dark outline first
+                                    g2d.setColor(new Color(0, 0, 0, 180));
+                                    g2d.setStroke(new BasicStroke(Math.max(3.0f, (float)(pixelWidth / 2.0)), 
+                                                                   BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                                    drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
+                                    // Draw marker in track color
+                                    g2d.setColor(color);
+                                    g2d.setStroke(new BasicStroke(Math.max(1.5f, (float)(pixelWidth / 3.0)), 
+                                                                   BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                                    drawOcclusionMarkerShape(g2d, occMarkerType, xLeft, xRight, xTop, xBottom, xMidX, xMidY);
+                                }
                             }
                         }
-                    }
-                }
-                
-                // Draw detection preview overlay (DoG or Trackpy)
-                if (previewModeActive && previewSpots != null && currentSlice == previewFrame) {
-                    g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    g2d.setStroke(new BasicStroke(1.0f));
-                    
-                    int spotIndex = 0;
-                    for (double[] spot : previewSpots) {
-                        double spotX = spot[0];
-                        double spotY = spot[1];
                         
-                        float hue = ((spotIndex * 37) % 180) / 180.0f;
-                        Color spotColor = Color.getHSBColor(hue, 1.0f, 1.0f);
-                        g2d.setColor(spotColor);
-                        
-                        // Center of the pixel
-                        int screenX = dstX + (int) Math.floor((spotX + 0.5) * pixelWidth);
-                        int screenY = dstY + (int) Math.floor((spotY + 0.5) * pixelHeight);
-                        
-                        int circleRadius = Math.max(2, (int) Math.round(previewRadius * zoomFactor));
-                        g2d.drawOval(screenX - circleRadius, screenY - circleRadius, 
-                                    circleRadius * 2, circleRadius * 2);
-                        
-                        spotIndex++;
-                    }
-                    
-                    g2d.setFont(new Font("SansSerif", Font.BOLD, 12));
-                    String typeLabel = "dog".equals(previewType) ? "DoG" : "Trackpy";
-                    String infoText = String.format("%s Preview: %d spots (radius=%.1f px)", 
-                                                    typeLabel, previewSpotCount, previewRadius);
-                    g2d.setColor(new Color(0, 0, 0, 180));
-                    g2d.fillRoundRect(8, 8, g2d.getFontMetrics().stringWidth(infoText) + 16, 24, 8, 8);
-                    g2d.setColor(new Color(100, 255, 100));
-                    g2d.drawString(infoText, 16, 24);
-                }
-                
-                // Draw trajectory preview overlay (Trackpy with free navigation)
-                if (trajectoryPreviewActive && previewTrajectories != null) {
-                    g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    int currentFrame = currentSlice - 1;
-                    
-                    int trajIndex = 0;
-                    for (Map<String, Object> traj : previewTrajectories) {
-                        @SuppressWarnings("unchecked")
-                        Map<Integer, double[]> positions = (Map<Integer, double[]>) traj.get("positions");
-                        if (positions == null || positions.isEmpty()) continue;
-                        
-                        float hue = ((trajIndex * 37) % 180) / 180.0f;
-                        Color trajColor = Color.getHSBColor(hue, 0.8f, 0.9f);
-                        
-                        List<Integer> sortedFrames = new ArrayList<>(positions.keySet());
-                        java.util.Collections.sort(sortedFrames);
-                        
-                        g2d.setColor(new Color(trajColor.getRed(), trajColor.getGreen(), trajColor.getBlue(), 150));
-                        g2d.setStroke(new BasicStroke(Math.max(1.0f, 1.5f * (float)zoomFactor)));
-                        
-                        double[] prevPos = null;
-                        for (int frameIdx : sortedFrames) {
-                            if (frameIdx > currentFrame) break;
-                            double[] pos = positions.get(frameIdx);
-                            if (prevPos != null) {
-                                int x1 = dstX + (int) Math.floor((prevPos[0] + 0.5) * pixelWidth);
-                                int y1 = dstY + (int) Math.floor((prevPos[1] + 0.5) * pixelHeight);
-                                int x2 = dstX + (int) Math.floor((pos[0] + 0.5) * pixelWidth);
-                                int y2 = dstY + (int) Math.floor((pos[1] + 0.5) * pixelHeight);
-                                g2d.drawLine(x1, y1, x2, y2);
-                            }
-                            prevPos = pos;
-                        }
-                        
-                        if (positions.containsKey(currentFrame)) {
-                            double[] pos = positions.get(currentFrame);
-                            int screenX = dstX + (int) Math.floor((pos[0] + 0.5) * pixelWidth);
-                            int screenY = dstY + (int) Math.floor((pos[1] + 0.5) * pixelHeight);
-                            int circleRadius = Math.max(3, (int) Math.round(previewRadius * zoomFactor * 0.7));
+                        // Draw switch mode highlight ring (Shift held):
+                        // 1. Hovered track - white ring for track user is about to switch to
+                        // 2. Current track - shows which track user is currently on
+                        if (isHoveredForSwitch || isCurrentTrackInSwitchMode) {
+                            g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                             
-                            g2d.setColor(trajColor);
-                            g2d.fillOval(screenX - circleRadius, screenY - circleRadius, 
-                                        circleRadius * 2, circleRadius * 2);
+                            // Calculate highlight ring size (larger than cursor)
+                            int highlightRadius = Math.max(8, hoverCursorSize + 4);
+                            int halfB = (highlightRadius - 1) / 2;
+                            int halfA = highlightRadius / 2;
+                            int px1 = p.x - halfB;
+                            int py1 = p.y - halfB;
+                            int px2 = p.x + halfA + 1;
+                            int py2 = p.y + halfA + 1;
+                            
+                            int hx1 = dstX + (int) Math.floor(px1 * pixelWidth);
+                            int hy1 = dstY + (int) Math.floor(py1 * pixelHeight);
+                            int hx2 = dstX + (int) Math.floor(px2 * pixelWidth);
+                            int hy2 = dstY + (int) Math.floor(py2 * pixelHeight);
+                            int hw = hx2 - hx1;
+                            int hh = hy2 - hy1;
+                            
+                            // Draw pulsing white highlight ring with track color glow
+                            g2d.setStroke(new BasicStroke(Math.max(3.0f, (float)(pixelWidth / 2.0))));
+                            g2d.setColor(new Color(255, 255, 255, 200));
+                            g2d.drawOval(hx1 - 2, hy1 - 2, hw + 4, hh + 4);
+                            
+                            // Draw track color inner ring
+                            g2d.setStroke(new BasicStroke(Math.max(2.0f, (float)(pixelWidth / 3.0))));
+                            g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 255));
+                            g2d.drawOval(hx1, hy1, hw, hh);
+                            
+                            // Draw track name label near the point
+                            g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
+                            FontMetrics fm = g2d.getFontMetrics();
+                            String label = trackId;
+                            int labelWidth = fm.stringWidth(label);
+                            int labelX = screenX + screenPixelW + 5;
+                            int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
+                            
+                            // Background for label
+                            g2d.setColor(new Color(0, 0, 0, 180));
+                            g2d.fillRoundRect(labelX - 3, labelY - fm.getAscent(), labelWidth + 6, fm.getHeight(), 4, 4);
+                            
+                            // Label text
                             g2d.setColor(Color.WHITE);
-                            g2d.setStroke(new BasicStroke(1.0f));
-                            g2d.drawOval(screenX - circleRadius, screenY - circleRadius, 
-                                        circleRadius * 2, circleRadius * 2);
+                            g2d.drawString(label, labelX, labelY);
                         }
                         
-                        trajIndex++;
-                    }
-                    
-                    if (previewDetectionsPerFrame != null && previewDetectionsPerFrame.containsKey(currentFrame)) {
-                        List<double[]> detections = previewDetectionsPerFrame.get(currentFrame);
-                        g2d.setStroke(new BasicStroke(1.0f));
-                        for (double[] det : detections) {
-                            int screenX = dstX + (int) Math.floor((det[0] + 0.5) * pixelWidth);
-                            int screenY = dstY + (int) Math.floor((det[1] + 0.5) * pixelHeight);
-                            int circleRadius = Math.max(2, (int) Math.round(previewRadius * zoomFactor * 0.5));
+                        // Draw highlight ring for multi-select mode:
+                        // 1. Hovering over a track in multi-select mode (Ctrl held) - preview ring
+                        // 2. Already multi-selected tracks (when Ctrl is held) - persistent ring
+                        // Only draw if not already showing switch mode highlight (avoid duplicate rings)
+                        if ((isHoveredForMultiSelect || isMultiSelected) && !isHoveredForSwitch && !isCurrentTrackInSwitchMode) {
+                            g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                             
-                            g2d.setColor(new Color(255, 255, 255, 80));
-                            g2d.drawOval(screenX - circleRadius, screenY - circleRadius, 
-                                        circleRadius * 2, circleRadius * 2);
+                            // Calculate highlight ring size (larger than cursor)
+                            int highlightRadius = Math.max(8, hoverCursorSize + 4);
+                            int halfB = (highlightRadius - 1) / 2;
+                            int halfA = highlightRadius / 2;
+                            int px1 = p.x - halfB;
+                            int py1 = p.y - halfB;
+                            int px2 = p.x + halfA + 1;
+                            int py2 = p.y + halfA + 1;
+                            
+                            int hx1 = dstX + (int) Math.floor(px1 * pixelWidth);
+                            int hy1 = dstY + (int) Math.floor(py1 * pixelHeight);
+                            int hx2 = dstX + (int) Math.floor(px2 * pixelWidth);
+                            int hy2 = dstY + (int) Math.floor(py2 * pixelHeight);
+                            int hw = hx2 - hx1;
+                            int hh = hy2 - hy1;
+                            
+                            // Draw cyan/teal highlight ring to distinguish from shift-hover (white ring)
+                            // Using a distinct color helps users differentiate multi-select from track-switch
+                            g2d.setStroke(new BasicStroke(Math.max(2.5f, (float)(pixelWidth / 2.5))));
+                            g2d.setColor(new Color(0, 220, 220, 200));  // Cyan for multi-select
+                            g2d.drawOval(hx1 - 2, hy1 - 2, hw + 4, hh + 4);
+                            
+                            // Draw track color inner ring
+                            g2d.setStroke(new BasicStroke(Math.max(1.5f, (float)(pixelWidth / 4.0))));
+                            g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 230));
+                            g2d.drawOval(hx1, hy1, hw, hh);
+                            
+                            // Draw track name label near the point
+                            g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
+                            FontMetrics fm = g2d.getFontMetrics();
+                            String label = trackId;
+                            int labelWidth = fm.stringWidth(label);
+                            int labelX = screenX + screenPixelW + 5;
+                            int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
+                            
+                            // Background for label (cyan tint to match selection ring)
+                            g2d.setColor(new Color(0, 60, 60, 200));
+                            g2d.fillRoundRect(labelX - 3, labelY - fm.getAscent(), labelWidth + 6, fm.getHeight(), 4, 4);
+                            
+                            // Label text (cyan tint)
+                            g2d.setColor(new Color(180, 255, 255));
+                            g2d.drawString(label, labelX, labelY);
+                        }
+                        
+                        // Draw highlight ring for track being trimmed
+                        if (isBeingTrimmed) {
+                            g2d.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                            
+                            // Calculate highlight ring size (larger than cursor)
+                            int highlightRadius = Math.max(10, hoverCursorSize + 6);
+                            int halfB = (highlightRadius - 1) / 2;
+                            int halfA = highlightRadius / 2;
+                            int px1 = p.x - halfB;
+                            int py1 = p.y - halfB;
+                            int px2 = p.x + halfA + 1;
+                            int py2 = p.y + halfA + 1;
+                            
+                            int hx1 = dstX + (int) Math.floor(px1 * pixelWidth);
+                            int hy1 = dstY + (int) Math.floor(py1 * pixelHeight);
+                            int hx2 = dstX + (int) Math.floor(px2 * pixelWidth);
+                            int hy2 = dstY + (int) Math.floor(py2 * pixelHeight);
+                            int hw = hx2 - hx1;
+                            int hh = hy2 - hy1;
+                            
+                            // Draw animated trim indicator - alternating green/red for start/end
+                            g2d.setStroke(new BasicStroke(Math.max(3.0f, (float)(pixelWidth / 2.0)), 
+                                BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 0f, new float[]{8f, 4f}, 0f));
+                            g2d.setColor(new Color(ACCENT_GREEN.getRed(), ACCENT_GREEN.getGreen(), ACCENT_GREEN.getBlue(), 220));
+                            g2d.drawOval(hx1 - 3, hy1 - 3, hw + 6, hh + 6);
+                            
+                            // Draw inner track color ring
+                            g2d.setStroke(new BasicStroke(Math.max(2.0f, (float)(pixelWidth / 3.0))));
+                            g2d.setColor(new Color(color.getRed(), color.getGreen(), color.getBlue(), 255));
+                            g2d.drawOval(hx1, hy1, hw, hh);
+                            
+                            // Draw "TRIMMING" label
+                            g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
+                            FontMetrics fm = g2d.getFontMetrics();
+                            String label = "✂ " + trackId;
+                            int labelWidth = fm.stringWidth(label);
+                            int labelX = screenX + screenPixelW + 5;
+                            int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
+                            
+                            // Background for label (green tint)
+                            g2d.setColor(new Color(30, 80, 30, 200));
+                            g2d.fillRoundRect(labelX - 3, labelY - fm.getAscent(), labelWidth + 6, fm.getHeight(), 4, 4);
+                            
+                            // Label text
+                            g2d.setColor(new Color(150, 255, 150));
+                            g2d.drawString(label, labelX, labelY);
                         }
                     }
-                    
-                    g2d.setFont(new Font("SansSerif", Font.BOLD, 12));
-                    int detCount = (previewDetectionsPerFrame != null && previewDetectionsPerFrame.containsKey(currentFrame)) 
-                        ? previewDetectionsPerFrame.get(currentFrame).size() : 0;
-                    String infoText = String.format("Trackpy Trajectories: %d tracks | Frame %d: %d detections", 
-                                                    previewTrajCount, currentSlice, detCount);
-                    g2d.setColor(new Color(0, 0, 0, 180));
-                    g2d.fillRoundRect(8, 8, g2d.getFontMetrics().stringWidth(infoText) + 16, 24, 8, 8);
-                    g2d.setColor(new Color(150, 200, 255));
-                    g2d.drawString(infoText, 16, 24);
                 }
+                
             }
         };
         imageLabel.setHorizontalAlignment(JLabel.LEFT);
@@ -6437,25 +4350,6 @@ public class VideoAnnotationTool {
         southStack.add(frameNavPanel, BorderLayout.CENTER);
         centerPanel.add(southStack, BorderLayout.SOUTH);
         
-        // Create SAT controls (needed by configuration panel)
-        satCheckbox = createStyledCheckbox("SAT");
-        satCheckbox.setToolTipText("Segmentation-Assisted-Tracking: Overlay threshold mask");
-        
-        satAdjustButton = createStyledButton("Adjust");
-        satAdjustButton.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-        satAdjustButton.setToolTipText("Adjust segmentation threshold");
-        satAdjustButton.setEnabled(false); // Enable when SAT is checked
-        
-        showMaskCheckbox = createStyledCheckbox("Mask");
-        showMaskCheckbox.setToolTipText("Show/Hide segmentation mask overlay");
-        showMaskCheckbox.setSelected(false); // Default to NOT showing mask
-        showMaskCheckbox.setEnabled(false); // Enable when SAT is enabled
-        
-        showRegionsCheckbox = createStyledCheckbox("Regions");
-        showRegionsCheckbox.setToolTipText("Show/Hide region boundaries and IDs");
-        showRegionsCheckbox.setSelected(false); // Default to NOT showing regions
-        showRegionsCheckbox.setEnabled(false); // Enable when SAT is enabled
-        
         // Create left configuration panel
         JPanel leftConfigPanel = createConfigurationPanel();
         
@@ -6629,9 +4523,9 @@ public class VideoAnnotationTool {
                     }
                 }
                 
-                // Normal hover feedback (SAT mode or track selected)
+                // Normal hover feedback (track selected)
                 // This avoids constant repaints during simple mouse movement
-                if (satEnabled || selectedTrackId != null || trackSwitchModeActive || multiSelectModeActive) {
+                if (selectedTrackId != null || trackSwitchModeActive || multiSelectModeActive) {
                     boolean needsRepaint = (oldHoverPoint == null) != (hoverPoint == null);
                     if (!needsRepaint && oldHoverPoint != null && hoverPoint != null) {
                         needsRepaint = oldHoverPoint.x != hoverPoint.x || oldHoverPoint.y != hoverPoint.y;
@@ -6647,37 +4541,10 @@ public class VideoAnnotationTool {
         imageLabel.addMouseWheelListener(e -> {
             if (currentImage == null) return;
             
-            // Handle comparison mode zoom
-            if (smoothingComparisonMode) {
+            // Block frame navigation in trim mode (only allow zoom)
+            if (trimModeActive) {
                 if (e.isControlDown()) {
-                    Point mousePos = e.getPoint();
-                    if (e.getWheelRotation() < 0) {
-                        zoomCenteredAtComparison(mousePos, 1.25);
-                    } else {
-                        zoomCenteredAtComparison(mousePos, 0.8);
-                    }
-                    updateZoomLabel();
-                } else if (e.isAltDown()) {
-                    if (e.getWheelRotation() < 0) {
-                        changeSlice(FRAME_JUMP_AMOUNT, pageLabel);
-                    } else {
-                        changeSlice(-FRAME_JUMP_AMOUNT, pageLabel);
-                    }
-                    imageLabel.requestFocusInWindow();
-                } else {
-                    if (e.getWheelRotation() < 0) {
-                        changeSlice(1, pageLabel);
-                    } else {
-                        changeSlice(-1, pageLabel);
-                    }
-                }
-                return;
-            }
-            
-            // Block frame navigation in preview mode or trim mode (only allow zoom)
-            if (previewModeActive || trimModeActive) {
-                if (e.isControlDown()) {
-                    // Zoom is still allowed in preview/trim mode
+                    // Zoom is still allowed in trim mode
                     Point mousePos = e.getPoint();
                     if (e.getWheelRotation() < 0) {
                         zoomCenteredAt(mousePos, 1.25);
@@ -6792,12 +4659,6 @@ public class VideoAnnotationTool {
             // Handle ESC key to cancel trim mode
             if (e.getKeyCode() == KeyEvent.VK_ESCAPE && trimModeActive) {
                 cancelTrimMode();
-                return true;
-            }
-            
-            // Handle ESC key to exit smoothing comparison mode
-            if (e.getKeyCode() == KeyEvent.VK_ESCAPE && smoothingComparisonMode) {
-                exitSmoothingComparisonMode();
                 return true;
             }
             
@@ -6999,15 +4860,6 @@ public class VideoAnnotationTool {
         JPanel analysisGroup = createToolbarGroup("ANALYSIS");
         analysisGroup.add(flowVizToggle);
         
-        // Fine-Tune button (GPU only)
-        if (isGpuAvailable) {
-            fineTuneButton = createToolbarButton("Train", "train", "Fine-tune LocoTrack model (GPU)");
-            fineTuneButton.setBackground(new Color(60, 45, 30));
-            fineTuneButton.setEnabled(false);
-            fineTuneButton.addActionListener(e -> startLocoTrackFineTuning());
-            analysisGroup.add(Box.createHorizontalStrut(2));
-            analysisGroup.add(fineTuneButton);
-        }
         controlPanel.add(analysisGroup);
         
         // Spacer to push help to the right
@@ -7054,50 +4906,6 @@ public class VideoAnnotationTool {
         updateButton.addActionListener(e -> startSoftwareUpdate());
         
         flowVizToggle.addActionListener(e -> toggleFlowVisualization(flowVizToggle));
-        
-        satCheckbox.addActionListener(e -> {
-            satEnabled = satCheckbox.isSelected();
-            satAdjustButton.setEnabled(satEnabled);
-            showMaskCheckbox.setEnabled(satEnabled);
-            showRegionsCheckbox.setEnabled(satEnabled);
-            if (satEnabled && imp != null) {
-                if (!allowBatchSat()) {
-                    satCheckbox.setSelected(false);
-                    satEnabled = false;
-                    return;
-                }
-                // Open threshold adjustment dialog when enabling SAT
-                adjustSegmentationThreshold();
-                // Precompute regions for all frames
-                precomputeAllRegions();
-            } else {
-                // Clear mask and region data
-                showMask = false;
-                showRegionBoundaries = false;
-                showMaskCheckbox.setSelected(false);
-                showRegionsCheckbox.setSelected(false);
-                segmentationMask = null;
-                frameRegions.clear();
-                trackToRegion.clear();
-                imageLabel.repaint();
-            }
-        });
-        
-        satAdjustButton.addActionListener(e -> {
-            if (imp != null && satEnabled) {
-                adjustSegmentationThreshold();
-            }
-        });
-        
-        showMaskCheckbox.addActionListener(e -> {
-            showMask = showMaskCheckbox.isSelected();
-            imageLabel.repaint();
-        });
-        
-        showRegionsCheckbox.addActionListener(e -> {
-            showRegionBoundaries = showRegionsCheckbox.isSelected();
-            imageLabel.repaint();
-        });
         
         gotoFrameButton.addActionListener(e -> {
             // Block frame navigation during trim mode
@@ -7244,11 +5052,6 @@ public class VideoAnnotationTool {
             checkServerOnStartup();
         });
         
-        // Detect available GPUs in background (for GPU selector in config)
-        SwingUtilities.invokeLater(() -> {
-            detectAvailableGpus();
-        });
-        
         SwingUtilities.invokeLater(() -> {
             if (currentImage != null) {
                 fitImageToPanel(scrollPane);
@@ -7366,18 +5169,8 @@ public class VideoAnnotationTool {
         searchPanel.add(searchField, BorderLayout.CENTER);
         searchPanel.add(searchStatus, BorderLayout.EAST);
 
-        String modeText = isGpuAvailable ? "GPU Mode" : "CPU Mode";
-        JLabel modeLabel = new JLabel(modeText);
-        modeLabel.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        modeLabel.setForeground(isGpuAvailable ? ACCENT_GREEN : new Color(255, 180, 100));
-        modeLabel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(modeLabel.getForeground().darker(), 1),
-            BorderFactory.createEmptyBorder(4, 10, 4, 10)));
-        modeLabel.setToolTipText("See the GPU vs CPU page");
-
         headerPanel.add(titleLabel, BorderLayout.WEST);
         headerPanel.add(searchPanel, BorderLayout.CENTER);
-        headerPanel.add(modeLabel, BorderLayout.EAST);
         mainPanel.add(headerPanel, BorderLayout.NORTH);
 
         // Side tabs + pages
@@ -7752,9 +5545,12 @@ public class VideoAnnotationTool {
         
         String prefix = baseName + "_" + method;
         String suffix = "_optical_flow.npz";
+        // "video_dis" is also how DIS Ultrafast files ("video_dis_fast_...") start.
+        String ultrafastPrefix = baseName + "_dis_fast";
         
         File[] matchingFiles = dir.listFiles((d, name) -> 
-            name.startsWith(prefix) && name.endsWith(suffix));
+            name.startsWith(prefix) && name.endsWith(suffix)
+                && ("dis_fast".equals(method) || !name.startsWith(ultrafastPrefix)));
         
         if (matchingFiles != null) {
             result = new java.util.ArrayList<>(java.util.Arrays.asList(matchingFiles));
@@ -7885,78 +5681,7 @@ public class VideoAnnotationTool {
      * IMPORTANT: Must match _build_flow_filename in Python's tracking_server.py
      */
     private String buildExpectedFlowFileSuffix(String method) {
-        if ("raft".equals(method)) {
-            return "_raft"; // RAFT files may have optional size suffix
-        } else if ("locotrack".equals(method)) {
-            String radius = config.getProperty("locotrack.dog.radius", "2.5");
-            String threshold = config.getProperty("locotrack.dog.threshold", "0.0");
-            String kernel = config.getProperty("locotrack.kernel", "gaussian_rbf");
-            String flowSmooth = config.getProperty("locotrack.flow.smoothing", "15.0");
-            String temporal = config.getProperty("locotrack.temporal.smooth", "0.1");
-            boolean medianFilter = Boolean.parseBoolean(config.getProperty("locotrack.dog.median.filter", "false"));
-            boolean subpixel = Boolean.parseBoolean(config.getProperty("locotrack.dog.subpixel", "true"));
-            
-            // Build expected pattern (matching _build_flow_filename in Python)
-            // Format: _locotrack_r{R}_t{T}_k{K}_fs{FS}_ts{TS}_seed{N}[_med][_nosp]
-            // Note: currentSlice is 1-indexed, Python uses 0-indexed
-            int seedFrame = (currentSlice > 0) ? (currentSlice - 1) : 0;
-            StringBuilder suffix = new StringBuilder();
-            suffix.append(String.format("_locotrack_r%.1f_t%.2f_k%s_fs%.0f_ts%.2f_seed%d",
-                Double.parseDouble(radius),
-                Double.parseDouble(threshold),
-                kernel.length() >= 3 ? kernel.substring(0, 3) : kernel,
-                Double.parseDouble(flowSmooth),
-                Double.parseDouble(temporal),
-                seedFrame));
-            if (medianFilter) {
-                suffix.append("_med");
-            }
-            if (!subpixel) {
-                suffix.append("_nosp");
-            }
-            return suffix.toString();
-        } else if ("trackpy".equals(method)) {
-            // Trackpy uses DoG detection with Python defaults since Java doesn't send radius/threshold
-            // Format: _trackpy_r{R}_t{T}_sr{SR}_m{M}_k{K}_fs{FS}_sf{SF}[_med][_nosp]
-            // IMPORTANT: Python uses defaults radius=2.5, threshold=0.0 when Java only sends diameter
-            String searchRange = config.getProperty("trackpy.search.range", "15");
-            String memory = config.getProperty("trackpy.memory", "5");
-            String kernel = config.getProperty("trackpy.kernel", "gaussian_rbf");
-            String flowSmooth = config.getProperty("trackpy.flow.smoothing", "15");
-            String smoothFactor = config.getProperty("trackpy.smooth.factor", "0.1");
-            
-            // Use Python's default values since Java doesn't send radius/threshold to Python
-            double radius = 2.5;  // Python default
-            double threshold = 0.0;  // Python default
-            
-            // Format search_range to match Python's output:
-            // If config has "15.0", Python receives float 15.0 and prints "15.0"
-            // If config has "15", Python receives int 15 and prints "15"
-            String searchRangeFmt = searchRange;
-            try {
-                // If it's a clean integer like "15", keep as "15"
-                // If it's "15.0", Python would print "15.0"
-                double srVal = Double.parseDouble(searchRange);
-                if (srVal == Math.floor(srVal) && !searchRange.contains(".")) {
-                    searchRangeFmt = String.valueOf((int) srVal);
-                } else {
-                    // Keep as-is, Python will use float format
-                    searchRangeFmt = searchRange;
-                }
-            } catch (NumberFormatException e) {
-                // Keep as string
-            }
-            
-            // Build DoG-style suffix (matching Python's actual output)
-            return String.format("_trackpy_r%.1f_t%.2f_sr%s_m%s_k%s_fs%.0f_sf%.2f",
-                radius,
-                threshold,
-                searchRangeFmt,
-                memory,
-                kernel.length() >= 3 ? kernel.substring(0, 3) : kernel,
-                Double.parseDouble(flowSmooth),
-                Double.parseDouble(smoothFactor));
-        } else if ("dis".equals(method)) {
+        if ("dis".equals(method)) {
             String dsFactor = config.getProperty("dis.downsample.factor", "2");
             return "_dis_ds" + dsFactor;
         } else if ("dis_fast".equals(method)) {
@@ -7967,79 +5692,9 @@ public class VideoAnnotationTool {
     
     /**
      * Check if a cached file matches the current configuration settings.
-     * For LocoTrack, we ignore the seed frame since users may want to use
-     * flow computed from any seed frame.
      */
     private boolean flowFileMatchesCurrentSettings(File flowFile, String method) {
         String filename = flowFile.getName();
-        
-        // For RAFT, any file with the method is considered a match
-        if ("raft".equals(method)) {
-            return filename.contains("_raft");
-        }
-        
-        if ("locotrack".equals(method)) {
-            // Check core parameters (ignoring seed frame which varies)
-            String radius = config.getProperty("locotrack.dog.radius", "2.5");
-            String threshold = config.getProperty("locotrack.dog.threshold", "0.0");
-            String kernel = config.getProperty("locotrack.kernel", "gaussian_rbf");
-            String flowSmooth = config.getProperty("locotrack.flow.smoothing", "15.0");
-            String temporal = config.getProperty("locotrack.temporal.smooth", "0.1");
-            boolean medianFilter = Boolean.parseBoolean(config.getProperty("locotrack.dog.median.filter", "false"));
-            boolean subpixel = Boolean.parseBoolean(config.getProperty("locotrack.dog.subpixel", "true"));
-            
-            // Build pattern WITHOUT seed frame (so any seed frame matches)
-            String corePattern = String.format("_locotrack_r%.1f_t%.2f_k%s_fs%.0f_ts%.2f",
-                Double.parseDouble(radius),
-                Double.parseDouble(threshold),
-                kernel.length() >= 3 ? kernel.substring(0, 3) : kernel,
-                Double.parseDouble(flowSmooth),
-                Double.parseDouble(temporal));
-            
-            if (!filename.contains(corePattern)) {
-                return false;
-            }
-            
-            // Check optional flags
-            boolean fileHasMed = filename.contains("_med");
-            boolean fileHasNosp = filename.contains("_nosp");
-            
-            if (medianFilter != fileHasMed) return false;
-            if (!subpixel != fileHasNosp) return false;
-            
-            return true;
-        }
-        
-        if ("trackpy".equals(method)) {
-            // Trackpy can have either DoG format or legacy format
-            // Check if file is DoG format (has _r and _t patterns)
-            boolean isDoGFile = filename.matches(".*_trackpy_.*_r[\\d.]+_t[\\d.]+.*");
-            boolean isLegacyFile = filename.matches(".*_trackpy_.*_d\\d+_mm\\d+.*");
-            
-            // For search_range matching, need to handle both int and float formats
-            // Config may have "15" or "15.0", and Python preserves that format in filename
-            String searchRange = config.getProperty("trackpy.search.range", "15");
-            String memory = config.getProperty("trackpy.memory", "5");
-            String kernel = config.getProperty("trackpy.kernel", "gaussian_rbf");
-            String kernelAbbrev = kernel.length() >= 3 ? kernel.substring(0, 3) : kernel;
-            
-            // Check common parameters - use regex for search_range to handle both 15 and 15.0
-            java.util.regex.Pattern srPattern = java.util.regex.Pattern.compile("_sr([\\d.]+)_");
-            java.util.regex.Matcher srMatcher = srPattern.matcher(filename);
-            if (!srMatcher.find()) return false;
-            try {
-                double fileSr = Double.parseDouble(srMatcher.group(1));
-                double configSr = Double.parseDouble(searchRange);
-                if (Math.abs(fileSr - configSr) > 0.1) return false;
-            } catch (NumberFormatException e) {
-                return false;
-            }
-            
-            if (!filename.contains("_m" + memory + "_")) return false;
-            if (!filename.contains("_k" + kernelAbbrev + "_")) return false;
-            
-            return true; // If common params match, consider it a match
-        }
         
         if ("dis".equals(method)) {
             String dsFactor = config.getProperty("dis.downsample.factor", "2");
@@ -8060,7 +5715,7 @@ public class VideoAnnotationTool {
      * Displays detailed parameter information for each file to help the user choose.
      * 
      * @param cachedFiles List of compatible cached flow files (must not be empty)
-     * @param flowMethod The current flow method (e.g., "locotrack", "trackpy", "raft")
+     * @param flowMethod The current flow method ("dis" or "dis_fast")
      * @param matchingFile The file that matches current settings (may be null)
      * @return The selected file, or null if the user cancelled
      */
@@ -8206,72 +5861,7 @@ public class VideoAnnotationTool {
         }
         
         // Extract and format parameters based on method
-        if ("locotrack".equals(method)) {
-            // Pattern: _locotrack[_WxH]_r{radius}_t{threshold}_k{kernel}_fs{flowSmooth}_ts{temporal}_seed{N}[_med][_nosp]
-            java.util.regex.Pattern pattern = java.util.regex.Pattern.compile(
-                "_locotrack(?:_\\d+x\\d+)?_r([\\d.]+)_t([\\d.]+)_k(\\w+)_fs([\\d.]+)_ts([\\d.]+)(?:_seed(\\d+)|_seeds([\\d_]+))?");
-            java.util.regex.Matcher matcher = pattern.matcher(filename);
-            if (matcher.find()) {
-                desc.append("radius=").append(matcher.group(1));
-                desc.append(", threshold=").append(matcher.group(2));
-                desc.append(", kernel=").append(expandKernelName(matcher.group(3)));
-                desc.append(", flow_smooth=").append(matcher.group(4));
-                desc.append(", temporal=").append(matcher.group(5));
-                if (matcher.group(6) != null) {
-                    desc.append(", seed=").append(matcher.group(6));
-                } else if (matcher.group(7) != null) {
-                    desc.append(", seeds=").append(matcher.group(7).replace("_", ","));
-                }
-                // Check optional flags
-                if (filename.contains("_med")) desc.append(", median");
-                if (filename.contains("_nosp")) desc.append(", no-subpixel");
-                if (filename.contains("_inv")) desc.append(", inverted");
-            } else {
-                desc.append("(default parameters)");
-            }
-        } else if ("trackpy".equals(method)) {
-            // Try DoG format first: _trackpy[_WxH]_r{R}_t{T}_sr{SR}_m{M}_k{K}_fs{FS}_sf{SF}
-            // Note: sr can be int or float (e.g., _sr15_ or _sr15.0_)
-            java.util.regex.Pattern dogPattern = java.util.regex.Pattern.compile(
-                "_trackpy(?:_\\d+x\\d+)?_r([\\d.]+)_t([\\d.]+)_sr([\\d.]+)_m(\\d+)_k(\\w+)_fs([\\d.]+)(?:_sf([\\d.]+))?");
-            java.util.regex.Matcher dogMatcher = dogPattern.matcher(filename);
-            
-            // Try legacy format: _trackpy[_WxH]_d{D}_mm{MM}_sr{SR}_m{M}_k{K}_fs{FS}
-            java.util.regex.Pattern legacyPattern = java.util.regex.Pattern.compile(
-                "_trackpy(?:_\\d+x\\d+)?_d(\\d+)_mm(\\d+)_sr([\\d.]+)_m(\\d+)_k(\\w+)_fs([\\d.]+)");
-            java.util.regex.Matcher legacyMatcher = legacyPattern.matcher(filename);
-            
-            if (dogMatcher.find()) {
-                desc.append("radius=").append(dogMatcher.group(1));
-                desc.append(", threshold=").append(dogMatcher.group(2));
-                desc.append(", search_range=").append(dogMatcher.group(3));
-                desc.append(", memory=").append(dogMatcher.group(4));
-                desc.append(", kernel=").append(expandKernelName(dogMatcher.group(5)));
-                desc.append(", flow_smooth=").append(dogMatcher.group(6));
-                if (dogMatcher.group(7) != null) {
-                    desc.append(", smooth_factor=").append(dogMatcher.group(7));
-                }
-                if (filename.contains("_med")) desc.append(", median");
-                if (filename.contains("_nosp")) desc.append(", no-subpixel");
-                if (filename.contains("_inv")) desc.append(", inverted");
-            } else if (legacyMatcher.find()) {
-                desc.append("diameter=").append(legacyMatcher.group(1));
-                desc.append(", minmass=").append(legacyMatcher.group(2));
-                desc.append(", search_range=").append(legacyMatcher.group(3));
-                desc.append(", memory=").append(legacyMatcher.group(4));
-                desc.append(", kernel=").append(expandKernelName(legacyMatcher.group(5)));
-                desc.append(", flow_smooth=").append(legacyMatcher.group(6));
-            } else {
-                desc.append("(default parameters)");
-            }
-        } else if ("raft".equals(method)) {
-            // RAFT has fewer parameters encoded in filename
-            if (filename.contains("_small")) {
-                desc.append("model=small");
-            } else {
-                desc.append("model=standard");
-            }
-        } else if ("dis".equals(method)) {
+        if ("dis".equals(method)) {
             java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("_dis_ds(\\d+)");
             java.util.regex.Matcher matcher = pattern.matcher(filename);
             if (matcher.find()) {
@@ -8294,21 +5884,6 @@ public class VideoAnnotationTool {
         return desc.toString();
     }
     
-    /**
-     * Expand abbreviated kernel names to full names for display.
-     */
-    private String expandKernelName(String abbrev) {
-        if (abbrev == null) return "unknown";
-        switch (abbrev.toLowerCase()) {
-            case "gau": return "gaussian_rbf";
-            case "lin": return "linear";
-            case "mul": return "multiquadric";
-            case "inv": return "inverse_mq";
-            case "thi": return "thin_plate";
-            case "cub": return "cubic";
-            default: return abbrev;
-        }
-    }
     
     /**
      * Extract a human-readable description of settings from a flow filename.
@@ -8338,8 +5913,6 @@ public class VideoAnnotationTool {
             paramPart = paramPart.replaceFirst("_?\\d+x\\d+_?", "");
             
             if (paramPart.isEmpty()) {
-                desc.append("(default settings)");
-            } else if ("raft".equals(method)) {
                 desc.append("(default settings)");
             } else {
                 // Show abbreviated params
@@ -8623,7 +6196,6 @@ public class VideoAnnotationTool {
      * Edge cases handled:
      * - No track at clicked location: Shows informative message
      * - Clicking on already selected track: Shows confirmation but no action needed
-     * - Preview mode active: Blocks switching (tracks may be hidden)
      * - Multiple overlapping tracks: Switches to the topmost (highest track number)
      * - Track is completed/locked: Still allows switching for viewing
      * 
@@ -8631,12 +6203,6 @@ public class VideoAnnotationTool {
      */
     private void handleTrackSwitchClick(MouseEvent e) {
         if (currentImage == null) {
-            return;
-        }
-        
-        // Block in preview mode - tracks may be hidden
-        if (previewModeActive || trajectoryPreviewActive) {
-            setStatus("Track switching disabled in preview mode");
             return;
         }
         
@@ -8712,19 +6278,12 @@ public class VideoAnnotationTool {
      * 
      * Edge cases handled:
      * - No track at clicked location: Shows informative message
-     * - Preview mode active: Blocks selection (tracks may be hidden)
      * - Multiple overlapping tracks: Toggles the topmost (highest track number)
      * 
      * @param e The mouse event from the click
      */
     private void handleTrackSelectionToggle(MouseEvent e) {
         if (currentImage == null) {
-            return;
-        }
-        
-        // Block in preview mode - tracks may be hidden
-        if (previewModeActive || trajectoryPreviewActive) {
-            setStatus("Track selection disabled in preview mode");
             return;
         }
         
@@ -8791,7 +6350,6 @@ public class VideoAnnotationTool {
                 frameMap.clear();
                 trackAnchors.get(selectedTrackId).clear();
                 trackOptimized.put(selectedTrackId, false);
-                trackToRegion.remove(selectedTrackId); // Clear region association
             } else {
                 return;
             }
@@ -8801,27 +6359,6 @@ public class VideoAnnotationTool {
         
         // Use current frame for initialization (0-indexed internally, 1-indexed in UI)
         int frameIndex = frameNumber - 1;
-        
-        // Check if SAT is enabled and point is in a segmented region on this frame
-        if (satEnabled && frameRegions.containsKey(frameIndex)) {
-            Map<Integer, SegmentedRegion> regions = frameRegions.get(frameIndex);
-            for (SegmentedRegion region : regions.values()) {
-                if (region.contains(imgX, imgY)) {
-                    trackToRegion.put(selectedTrackId, region.id);
-                    setStatus("Track associated with segmented region " + region.id);
-                    
-                    // Snap initial point to brightest pixel in region
-                    ImageProcessor ip = imp.getStack().getProcessor(frameNumber);
-                    Point brightestPoint = region.findBrightestPixel(ip);
-                    if (brightestPoint != null) {
-                        imgX = brightestPoint.x;
-                        imgY = brightestPoint.y;
-                        setStatus("Track snapped to brightest pixel in region " + region.id + " at (" + imgX + "," + imgY + ")");
-                    }
-                    break;
-                }
-            }
-        }
         
         // Add first anchor at current frame (for bidirectional propagation)
         trackAnchors.get(selectedTrackId).add(new Anchor(frameIndex, imgX, imgY));
@@ -9173,8 +6710,6 @@ public class VideoAnnotationTool {
                 String correctionMethod = config.getProperty("correction.method", "full_blend");
                 String blobSearchRadius = config.getProperty("dis.blob.search.radius", "15");
                 String blobRadius = config.getProperty("dis.blob.radius", "5.0");
-                String corridorWidth = config.getProperty("corridor.width", "adaptive");
-                int linearInterpThreshold = Integer.parseInt(config.getProperty("correction.linear.interp.threshold", "0"));
                 
                 List<String> args = new ArrayList<>();
                 args.add("track_anchors");
@@ -9197,10 +6732,6 @@ public class VideoAnnotationTool {
                 args.add(blobSearchRadius);
                 args.add("--blob-radius");
                 args.add(blobRadius);
-                args.add("--corridor-width");
-                args.add(corridorWidth);
-                args.add("--linear-interp-threshold");
-                args.add(String.valueOf(linearInterpThreshold));
                 
                 JSONObject response = runServerCommand(args);
                 anchorTrackSuggestionRef.set(TrackingParameters.suggestedFrame(response));
@@ -9286,24 +6817,13 @@ public class VideoAnnotationTool {
                         // Global mode: Replace entire track
                         finalPoints = optimizedPoints;
                         
-                        // Apply SAT region constraints if enabled
-                        if (satEnabled && trackToRegion.containsKey(trackId)) {
-                            finalPoints = applyRegionConstraints(trackId, finalPoints);
-                            setStatus("Track optimized with SAT constraints (" + anchors.size() + " corrections)");
-                        } else {
-                            setStatus("Track optimized successfully with " + anchors.size() + " corrections");
-                        }
+                        setStatus("Track optimized successfully with " + anchors.size() + " corrections");
                     }
                     
                     trackAnnotations.put(trackId, finalPoints);
                     recordAnchorTrackSuggestion(trackId, anchorTrackSuggestionRef.get());
                     if (anchorTrackSuggestion(trackId) != null) {
                         setStatus(withAnchorTrackSuggestion(trackId, lastStatusMessage));
-                    }
-                    
-                    // Global smoothing would rewrite the entire trajectory; skip after local correction.
-                    if (!finalLocalMode) {
-                        reapplyTrackSmoothingIfEnabled(trackId);
                     }
                     
                     // Mark track as optimized after optimization (single-seed mode)
@@ -9543,21 +7063,14 @@ public class VideoAnnotationTool {
                 try {
                     Map<String, Map<Integer, Point>> results = get();
                     
-                    // Update tracks with SAT constraints applied
+                    // Update tracks
                     for (Map.Entry<String, Map<Integer, Point>> entry : results.entrySet()) {
                         String trackId = entry.getKey();
                         Map<Integer, Point> points = entry.getValue();
                         
-                        // Apply SAT region constraints if enabled
-                        if (satEnabled && trackToRegion.containsKey(trackId)) {
-                            points = applyRegionConstraints(trackId, points);
-                        }
-                        
                         trackAnnotations.put(trackId, points);
                         trackOptimized.put(trackId, true);
                         
-                        // Re-apply smoothing if it was enabled (keeps user's preference)
-                        reapplyTrackSmoothingIfEnabled(trackId);
                     }
                     
                     setStatus("Optimized " + results.size() + " track(s) successfully");
@@ -10155,8 +7668,6 @@ public class VideoAnnotationTool {
         String correctionMethod = config.getProperty("correction.method", "full_blend");
         String blobSearchRadius = config.getProperty("dis.blob.search.radius", "15");
         String blobRadius = config.getProperty("dis.blob.radius", "5.0");
-        String corridorWidth = config.getProperty("corridor.width", "adaptive");
-        int linearInterpThreshold = Integer.parseInt(config.getProperty("correction.linear.interp.threshold", "0"));
 
         // Sent straight to the tracking engine (no temp files or script per assist step).
         JSONArray anchorsArray = new JSONArray();
@@ -10180,9 +7691,7 @@ public class VideoAnnotationTool {
         req.put("crop_detection", anchorTrackCropDetection());
         req.put("blob_search_radius", Integer.parseInt(blobSearchRadius));
         req.put("blob_radius", Double.parseDouble(blobRadius));
-        req.put("corridor_width", corridorWidth);
         req.put("cache_video", Boolean.parseBoolean(config.getProperty("dis.cache.video", "false")));
-        req.put("linear_interp_threshold", linearInterpThreshold);
 
         JSONObject resp = sendTrackingServerRequest(req);
         ensureOkResponse(resp);
@@ -10210,308 +7719,19 @@ public class VideoAnnotationTool {
         return BatchTracking.parseResults(response, trackIds, range);
     }
 
-    /**
-     * Run physics-informed global optimization on all incomplete tracks using completed tracks as constraints.
-     * Uses Delaunay triangulation mesh and IDW interpolation to correct optical flow drift.
-     */
-    private void runPhysicsInformedOptimization() {
-        if (batchCoordinator.isEnabled() && !batchCoordinator.isWork()) {
-            JOptionPane.showMessageDialog(frame,
-                "Switch to a clip to run physics optimization.\n" +
-                "Only that clip's flow and tracks are in memory.",
-                "Clip preview",
-                JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
-        // Count completed and incomplete tracks
-        List<String> completedTrackIds = new ArrayList<>();
-        List<String> incompleteTrackIds = new ArrayList<>();
-        
-        for (String trackId : trackAnnotations.keySet()) {
-            if (Boolean.TRUE.equals(trackCompleted.get(trackId))) {
-                completedTrackIds.add(trackId);
-            } else {
-                incompleteTrackIds.add(trackId);
-            }
-        }
-        
-        if (completedTrackIds.isEmpty()) {
-            JOptionPane.showMessageDialog(frame,
-                "No completed tracks found.\n\n" +
-                "Physics-informed optimization requires at least one\n" +
-                "completed track to use as a reference constraint.",
-                "No Reference Tracks",
-                JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        
-        if (incompleteTrackIds.isEmpty()) {
-            JOptionPane.showMessageDialog(frame,
-                "No incomplete tracks to optimize.\n\n" +
-                "All tracks are already marked as complete.",
-                "Nothing to Optimize",
-                JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
-        
-        // Show confirmation dialog
-        int choice = JOptionPane.showConfirmDialog(frame,
-            "Physics-Informed Global Optimization\n\n" +
-            "This will use " + completedTrackIds.size() + " completed track(s) as constraints\n" +
-            "to correct drift in " + incompleteTrackIds.size() + " incomplete track(s).\n\n" +
-            "The optimization uses Delaunay triangulation and inverse\n" +
-            "distance weighting to propagate corrections across frames.\n\n" +
-            "Proceed with optimization?",
-            "Run Physics Optimization",
-            JOptionPane.YES_NO_OPTION,
-            JOptionPane.QUESTION_MESSAGE);
-        
-        if (choice != JOptionPane.YES_OPTION) {
-            return;
-        }
-        
-        // Check server availability
-        if (blockIfServerBusy("Physics-informed optimization")) {
-            return;
-        }
-        
-        if (!serverAvailable && !isServerRunning()) {
-            JOptionPane.showMessageDialog(frame,
-                "The tracking engine is not running.\n\n" +
-                "Please start the tracking engine first.",
-                "Tracking Unavailable",
-                JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        
-        // Build track data for the request
-        JSONArray completedTracksArray = new JSONArray();
-        for (String trackId : completedTrackIds) {
-            JSONObject trackObj = new JSONObject();
-            trackObj.put("track_id", trackId);
-            JSONArray positionsArray = new JSONArray();
-            Map<Integer, Point> frameMap = trackAnnotations.get(trackId);
-            for (Map.Entry<Integer, Point> entry : frameMap.entrySet()) {
-                JSONObject posObj = new JSONObject();
-                posObj.put("frame", entry.getKey());
-                posObj.put("x", entry.getValue().x);
-                posObj.put("y", entry.getValue().y);
-                positionsArray.put(posObj);
-            }
-            trackObj.put("positions", positionsArray);
-            completedTracksArray.put(trackObj);
-        }
-        
-        JSONArray incompleteTracksArray = new JSONArray();
-        for (String trackId : incompleteTrackIds) {
-            JSONObject trackObj = new JSONObject();
-            trackObj.put("track_id", trackId);
-            JSONArray positionsArray = new JSONArray();
-            Map<Integer, Point> frameMap = trackAnnotations.get(trackId);
-            for (Map.Entry<Integer, Point> entry : frameMap.entrySet()) {
-                JSONObject posObj = new JSONObject();
-                posObj.put("frame", entry.getKey());
-                posObj.put("x", entry.getValue().x);
-                posObj.put("y", entry.getValue().y);
-                positionsArray.put(posObj);
-            }
-            trackObj.put("positions", positionsArray);
-            incompleteTracksArray.put(trackObj);
-        }
-        
-        setStatus("Running physics-informed optimization...");
-        
-        // Create progress dialog
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
-        final JDialog progressDialog = new JDialog(frame, "Physics Optimization", true);
-        progressDialog.setUndecorated(true);
-        progressDialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
-        progressDialog.setLayout(new BorderLayout(10, 10));
-        
-        JPanel contentPanel = new JPanel(new BorderLayout(12, 12));
-        contentPanel.setBackground(PANEL_DARK);
-        contentPanel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(ACCENT_BLUE, 2),
-            BorderFactory.createEmptyBorder(24, 28, 24, 28)
-        ));
-        
-        JLabel titleLabel = new JLabel("🔬 Physics-Informed Optimization");
-        titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
-        titleLabel.setForeground(TEXT_PRIMARY);
-        titleLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        contentPanel.add(titleLabel, BorderLayout.NORTH);
-        
-        JLabel messageLabel = new JLabel("<html><center>" +
-            "<span style='color: #E8EAED;'>Optimizing tracks using mesh constraints...</span><br>" +
-            "<span style='color: #9AA0A6; font-size: 11px;'>Using " + completedTrackIds.size() + 
-            " reference track(s)</span></center></html>");
-        messageLabel.setFont(new Font("Segoe UI", Font.PLAIN, 13));
-        messageLabel.setForeground(TEXT_SECONDARY);
-        messageLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        contentPanel.add(messageLabel, BorderLayout.CENTER);
-        
-        final JLabel elapsedLabel = new JLabel("Elapsed: 0s");
-        elapsedLabel.setFont(new Font("Segoe UI", Font.BOLD, 14));
-        elapsedLabel.setForeground(ACCENT_BLUE);
-        elapsedLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        contentPanel.add(elapsedLabel, BorderLayout.SOUTH);
-        
-        progressDialog.add(contentPanel, BorderLayout.CENTER);
-        progressDialog.pack();
-        progressDialog.setSize(350, 150);
-        progressDialog.setLocationRelativeTo(frame);
-        
-        // Elapsed time timer
-        final long startTime = System.currentTimeMillis();
-        Timer elapsedTimer = new Timer(500, e -> {
-            long elapsed = (System.currentTimeMillis() - startTime) / 1000;
-            elapsedLabel.setText("Elapsed: " + elapsed + "s");
-        });
-        elapsedTimer.start();
-        
-        // Run in background
-        SwingWorker<JSONObject, Void> worker = new SwingWorker<JSONObject, Void>() {
-            @Override
-            protected JSONObject doInBackground() throws Exception {
-                String outputDir = getOutputDirectory();
-                String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
-                
-                // Get physics optimization settings from config
-                // Optimal parameters from experimental validation:
-                // - correction_radius: 100px (interpolation radius)
-                // - blend_factor: 0.9 (90% GT motion, 10% optical flow)
-                // - idw_power: 2.0 (inverse square weighting)
-                double correctionRadius = Double.parseDouble(
-                    config.getProperty("physics.correction.radius", "100.0"));
-                double blendFactor = Double.parseDouble(
-                    config.getProperty("physics.blend.factor", "0.9"));
-                double idwPower = Double.parseDouble(
-                    config.getProperty("physics.idw.power", "2.0"));
-                
-                JSONObject req = new JSONObject();
-                req.put("command", "physics_optimize_global");
-                req.put("video_path", workingVideoPath);
-                putBatchFrameRange(req);
-                req.put("output_path", outputDir);
-                req.put("video_name", videoBaseName);
-                req.put("completed_tracks", completedTracksArray);
-                req.put("incomplete_tracks", incompleteTracksArray);
-                req.put("correction_radius", correctionRadius);
-                req.put("blend_factor", blendFactor);
-                req.put("idw_power", idwPower);
-                
-                return sendTrackingServerRequest(req);
-            }
-            
-            @Override
-            protected void done() {
-                elapsedTimer.stop();
-                progressDialog.dispose();
-                
-                if (cancelled.get() || isCancelled()) {
-                    setStatus("Physics optimization cancelled");
-                    return;
-                }
-                
-                try {
-                    JSONObject resp = get();
-                    ensureOkResponse(resp);
-                    
-                    // Parse and apply the optimized tracks
-                    JSONArray optimizedTracks = resp.getJSONArray("optimized_tracks");
-                    int updatedCount = 0;
-                    
-                    saveState("Apply optimization results"); // For undo
-                    
-                    for (int i = 0; i < optimizedTracks.length(); i++) {
-                        JSONObject trackObj = optimizedTracks.getJSONObject(i);
-                        String trackId = trackObj.getString("track_id");
-                        JSONArray positions = trackObj.getJSONArray("positions");
-                        
-                        Map<Integer, Point> frameMap = trackAnnotations.get(trackId);
-                        if (frameMap != null) {
-                            for (int j = 0; j < positions.length(); j++) {
-                                JSONObject posObj = positions.getJSONObject(j);
-                                int frameNum = posObj.getInt("frame");
-                                int x = (int) Math.round(posObj.getDouble("x"));
-                                int y = (int) Math.round(posObj.getDouble("y"));
-                                frameMap.put(frameNum, new Point(x, y));
-                            }
-                            updatedCount++;
-                        }
-                    }
-                    
-                    // Get statistics from response if available
-                    double avgImprovement = resp.optDouble("avg_improvement", 0.0);
-                    
-                    refreshAnnotationList();
-                    imageLabel.repaint();
-                    
-                    String improvementStr = avgImprovement > 0 ? 
-                        String.format(" (avg correction: %.1fpx)", avgImprovement) : "";
-                    
-                    setStatus("Physics optimization complete: " + updatedCount + 
-                        " track(s) updated" + improvementStr);
-                    
-                    JOptionPane.showMessageDialog(frame,
-                        "Physics-Informed Optimization Complete\n\n" +
-                        "Updated " + updatedCount + " track(s) using " + 
-                        completedTrackIds.size() + " reference track(s)." +
-                        (avgImprovement > 0 ? 
-                            "\n\nAverage correction: " + String.format("%.1f", avgImprovement) + " pixels" : "") +
-                        "\n\nThe optimized tracks have been applied.\n" +
-                        "Use Edit > Undo to revert if needed.",
-                        "Optimization Complete",
-                        JOptionPane.INFORMATION_MESSAGE);
-                    
-                } catch (Exception ex) {
-                    setStatus("Physics optimization failed: " + ex.getMessage());
-                    JOptionPane.showMessageDialog(frame,
-                        "Physics optimization failed:\n\n" + ex.getMessage(),
-                        "Optimization Error",
-                        JOptionPane.ERROR_MESSAGE);
-                    ex.printStackTrace();
-                }
-            }
-        };
-        
-        worker.execute();
-        progressDialog.setVisible(true);
-    }
-
     // NEW METHOD: Compute optical flow locally
     private boolean runComputeFlowProcess(boolean forceRecompute) throws Exception {
             String outputDir = getOutputDirectory();
             
-            // Flow method and locotrack settings (TrackMate-style DoG parameters)
+            // Flow method (DIS or DIS Ultrafast)
             String flowMethod = getConfiguredFlowMethod();
             
-            // Clear previous flow cache and GPU models before computing new flow
+            // Clear the previous flow cache before computing new flow
             // This ensures we don't have stale data from a different method
             clearMemoryBeforeSwitch();
             
             // Clear flow visualization on EDT since we're recalculating
             SwingUtilities.invokeLater(() -> clearFlowVisualizationAndSwitchToVideo());
-            
-            String locotrackDogRadius = config.getProperty("locotrack.dog.radius", "2.5");
-            String locotrackDogThreshold = config.getProperty("locotrack.dog.threshold", "0.0");
-            String locotrackMedianFilter = config.getProperty("locotrack.dog.median.filter", "false");
-            String locotrackSubpixel = config.getProperty("locotrack.dog.subpixel", "true");
-            String locotrackOcclusionThreshold = config.getProperty("locotrack.occlusion.threshold", "0.5");
-            String locotrackWeight = config.getProperty("locotrack.weight", "0.5");
-            String locotrackFlowSmoothing = config.getProperty("locotrack.flow.smoothing", "15.0");
-            String locotrackTemporalSmooth = config.getProperty("locotrack.temporal.smooth", "0.1");
-            String locotrackKernel = config.getProperty("locotrack.kernel", "gaussian_rbf");
-            
-            // Trackpy settings (native trackpy detection)
-            String trackpyDiameter = config.getProperty("trackpy.diameter", "11");
-            String trackpyMinmass = config.getProperty("trackpy.minmass", "0");
-            String trackpySearchRange = config.getProperty("trackpy.search.range", "15");
-            String trackpyMemory = config.getProperty("trackpy.memory", "5");
-            String trackpyRequirePersistent = config.getProperty("trackpy.require.persistent", "false");
-            String trackpySmoothFactor = config.getProperty("trackpy.smooth.factor", "0.1");
-            String trackpyFlowSmoothing = config.getProperty("trackpy.flow.smoothing", "15");
-            String trackpyKernel = config.getProperty("trackpy.kernel", "gaussian_rbf");
             
             // DIS settings
             String disDownsampleFactor = config.getProperty("dis.downsample.factor", "2");
@@ -10531,44 +7751,6 @@ public class VideoAnnotationTool {
             args.add(videoBaseName);
             args.add("--flow-method");
             args.add(flowMethod);
-            args.add("--locotrack-dog-radius");
-            args.add(locotrackDogRadius);
-            args.add("--locotrack-dog-threshold");
-            args.add(locotrackDogThreshold);
-            args.add("--locotrack-median-filter");
-            args.add(locotrackMedianFilter);
-            args.add("--locotrack-subpixel");
-            args.add(locotrackSubpixel);
-            args.add("--locotrack-occlusion-threshold");
-            args.add(locotrackOcclusionThreshold);
-            args.add("--locotrack-weight");
-            args.add(locotrackWeight);
-            args.add("--locotrack-flow-smoothing");
-            args.add(locotrackFlowSmoothing);
-            args.add("--locotrack-temporal-smooth");
-            args.add(locotrackTemporalSmooth);
-            args.add("--locotrack-kernel");
-            args.add(locotrackKernel);
-            // Use current frame for LocoTrack seed detection (0-indexed)
-            args.add("--locotrack-seed-frame");
-            args.add(String.valueOf(currentSlice - 1));
-            // Trackpy parameters (native trackpy detection)
-            args.add("--trackpy-diameter");
-            args.add(trackpyDiameter);
-            args.add("--trackpy-minmass");
-            args.add(trackpyMinmass);
-            args.add("--trackpy-search-range");
-            args.add(trackpySearchRange);
-            args.add("--trackpy-memory");
-            args.add(trackpyMemory);
-            args.add("--trackpy-require-persistent");
-            args.add(trackpyRequirePersistent);
-            args.add("--trackpy-smooth-factor");
-            args.add(trackpySmoothFactor);
-            args.add("--trackpy-flow-smoothing");
-            args.add(trackpyFlowSmoothing);
-            args.add("--trackpy-kernel");
-            args.add(trackpyKernel);
             // DIS parameters
             args.add("--dis-downsample-factor");
             args.add(disDownsampleFactor);
@@ -10587,9 +7769,7 @@ public class VideoAnnotationTool {
             JSONObject response = requestServer(TrackingServerClient.requestFromArgs(args), true, 0);
             if (!"ok".equals(response.optString("status"))) {
                 String message = response.optString("message", "Optical flow computation failed");
-                // Callers show a dedicated dialog for GPU memory errors.
-                int oom = message.indexOf("GPU_OOM:");
-                throw new IOException(oom >= 0 ? message.substring(oom) : message);
+                throw new IOException(message);
             }
             System.out.println("[Flow] " + response.optString("message", "Optical flow ready")
                 + " " + response.optJSONArray("shape"));
@@ -10770,49 +7950,15 @@ public class VideoAnnotationTool {
                     
                     String errorMsg = ex.getMessage();
                     
-                    // Check if this is a GPU Out-of-Memory error
-                    if (errorMsg != null && errorMsg.contains("GPU_OOM")) {
-                        // Extract the helpful message after "GPU_OOM: "
-                        String oomMessage = errorMsg;
-                        int oomIdx = errorMsg.indexOf("GPU_OOM: ");
-                        if (oomIdx >= 0) {
-                            oomMessage = errorMsg.substring(oomIdx + 9);
-                        }
-                        
-                        setStatus("GPU memory insufficient - choose an option below");
-                        
-                        // First, clear GPU memory via server
-                        clearServerFlowCache();
-                        
-                        // Show error with options: Compress or Switch Method
-                        int choice = JOptionPane.showOptionDialog(frame,
-                            "GPU Out of Memory Error\n\n" +
-                            oomMessage + "\n\n" +
-                            "Choose how to proceed:",
-                            "GPU Memory Error",
-                            JOptionPane.DEFAULT_OPTION,
-                            JOptionPane.WARNING_MESSAGE,
-                            null,
-                            new String[]{"Compress Video", "Switch Method"},
-                            "Compress Video");
-                        
-                        if (choice == 0) {
-                            // User wants to compress - show compression dialog for current video
-                            handleOomCompressVideo();
-                        }
-                        // choice == 1 or closed: user will manually switch method
-                    } else {
-                        // Generic error handling
-                        setStatus("Optical flow computation failed: " + errorMsg);
-                        JOptionPane.showMessageDialog(frame,
-                            "Failed to compute optical flow:\n" + errorMsg +
-                            "\n\nPlease check:\n" +
-                            "1. Bash script is accessible and executable\n" +
-                            "2. Conda environment is properly configured\n" +
-                            "3. Configuration settings (Options > Edit Configuration)",
-                            "Error",
-                            JOptionPane.ERROR_MESSAGE);
-                    }
+                    setStatus("Optical flow computation failed: " + errorMsg);
+                    JOptionPane.showMessageDialog(frame,
+                        "Failed to compute optical flow:\n" + errorMsg +
+                        "\n\nPlease check:\n" +
+                        "1. Bash script is accessible and executable\n" +
+                        "2. Conda environment is properly configured\n" +
+                        "3. Configuration settings (Options > Edit Configuration)",
+                        "Error",
+                        JOptionPane.ERROR_MESSAGE);
                     ex.printStackTrace();
                 }
             }
@@ -10825,115 +7971,6 @@ public class VideoAnnotationTool {
         progressDialog.setVisible(true); // Show modal dialog (blocks until worker calls dispose)
     }
     
-    /**
-     * Handle GPU OOM by showing compression dialog for the current video.
-     * Skips the file explorer - goes directly to compression dialog.
-     */
-    private void handleOomCompressVideo() {
-        if (currentVideoPath == null) {
-            JOptionPane.showMessageDialog(frame,
-                "No video path available for compression.",
-                "Error",
-                JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        
-        // Get current video dimensions
-        int origWidth = imp != null ? imp.getWidth() : 0;
-        int origHeight = imp != null ? imp.getHeight() : 0;
-        
-        if (origWidth == 0 || origHeight == 0) {
-            // Try to get dimensions from file
-            int[] dims = getVideoDimensionsLightweight(currentVideoPath);
-            if (dims != null) {
-                origWidth = dims[0];
-                origHeight = dims[1];
-            }
-        }
-        
-        if (origWidth == 0 || origHeight == 0) {
-            JOptionPane.showMessageDialog(frame,
-                "Could not determine video dimensions.",
-                "Error",
-                JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        
-        // Show compression dialog
-        int[] targetRes = showCompressionDialog(origWidth, origHeight);
-        
-        if (targetRes == null) {
-            // User cancelled
-            setStatus("Compression cancelled.");
-            return;
-        }
-        
-        if (targetRes[0] <= 0 || targetRes[1] <= 0) {
-            // User chose no compression - warn them
-            JOptionPane.showMessageDialog(frame,
-                "You chose not to compress the video.\n" +
-                "The same GPU memory error will occur.\n\n" +
-                "Please either compress the video or use DIS (CPU) method.",
-                "Warning",
-                JOptionPane.WARNING_MESSAGE);
-            return;
-        }
-        
-        // Load video at new resolution
-        setStatus("Reloading video at compressed resolution...");
-        ImagePlus newImp = loadWithOptionalResize(currentVideoPath, targetRes[0], targetRes[1]);
-        
-        if (newImp == null) {
-            JOptionPane.showMessageDialog(frame,
-                "Failed to load compressed video.",
-                "Error",
-                JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-        
-        // Update the current image
-        imp = newImp;
-        totalSlices = imp.getStackSize();
-        
-        // Reset slider zoom state for new video resolution
-        sliderZoomed = false;
-        sliderZoomStart = 1;
-        sliderZoomEnd = totalSlices;
-        if (sliderZoomLabel != null) {
-            sliderZoomLabel.setVisible(false);
-        }
-        
-        // Save compressed video to temp file for backend
-        workingVideoPath = saveCompressedVideoToTemp(imp, currentVideoPath);
-        if (workingVideoPath == null) {
-            workingVideoPath = currentVideoPath;
-            setStatus("Warning: Could not save compressed video");
-        }
-        
-        // Update scale factors
-        int[] origDims = getVideoDimensionsLightweight(currentVideoPath);
-        if (origDims != null) {
-            scaleFactorX = (double) origDims[0] / targetRes[0];
-            scaleFactorY = (double) origDims[1] / targetRes[1];
-            isAviDownsampled = true;
-        }
-        
-        // Reload the display
-        loadSliceImage();
-        updateFrameStatus();
-        
-        // Recenter the image on screen
-        SwingUtilities.invokeLater(() -> {
-            JScrollPane scrollPane = (JScrollPane) imageLabel.getParent().getParent();
-            fitImageToPanel(scrollPane);
-        });
-        
-        setStatus(String.format("Video reloaded at %dx%d. Computing optical flow...", 
-            targetRes[0], targetRes[1]));
-        
-        // Now re-run optical flow computation with the compressed video
-        SwingUtilities.invokeLater(() -> computeOpticalFlowRemote(true));
-    }
 
     // NEW METHOD: Load a specific cached flow file (preferred), or auto-select best match.
     private void loadExistingOpticalFlow(File preferredFlowFile) {
@@ -10956,8 +7993,7 @@ public class VideoAnnotationTool {
         // This frees memory and switches user back to video view immediately
         clearFlowVisualizationAndSwitchToVideo();
         
-        // Clear previous flow cache and GPU models before loading new flow
-        // This frees both RAM (flow arrays) and VRAM (GPU models)
+        // Free the previous flow cache before loading new flow
         clearMemoryBeforeSwitch();
         
         setStatus(serverRunning ? "Loading optical flow from cache..." : "Initializing and loading optical flow...");
@@ -11353,13 +8389,7 @@ public class VideoAnnotationTool {
                 try {
                     Map<Integer, Point> points = get();
                     
-                    // Apply SAT region constraints if enabled
-                    if (satEnabled && trackToRegion.containsKey(trackId)) {
-                        points = applyRegionConstraints(trackId, points);
-                        setStatus("Track propagated with SAT constraints (" + points.size() + " frames)");
-                    } else {
-                        setStatus("Track propagated successfully (" + points.size() + " frames)");
-                    }
+                    setStatus("Track propagated successfully (" + points.size() + " frames)");
                     
                     trackAnnotations.put(trackId, points);
                     recordAnchorTrackSuggestion(trackId, anchorTrackSuggestionRef.get());
@@ -11367,8 +8397,6 @@ public class VideoAnnotationTool {
                         setStatus(withAnchorTrackSuggestion(trackId, lastStatusMessage));
                     }
                     
-                    // Re-apply smoothing if it was enabled (keeps user's preference)
-                    reapplyTrackSmoothingIfEnabled(trackId);
                     
                     // Mark track as optimized in single-seed mode (it's been propagated successfully)
                     if (!isMultiSeedMode()) {
@@ -11379,12 +8407,8 @@ public class VideoAnnotationTool {
                     refreshAnnotationList();
                     imageLabel.repaint();
                     
-                    String satMessage = (satEnabled && trackToRegion.containsKey(trackId)) 
-                        ? "\n✓ Points constrained to segmented region"
-                        : "";
-                    
                     JOptionPane.showMessageDialog(frame,
-                        "Track propagated successfully through " + points.size() + " frames!" + satMessage + "\n\n" +
+                        "Track propagated successfully through " + points.size() + " frames!\n\n" +
                         "✓ You can now click on any other frame to add corrections.\n" +
                         "✓ Each correction will optimize the entire track.",
                         "Success",
@@ -11497,432 +8521,11 @@ public class VideoAnnotationTool {
         loadSliceImage();
     }
 
-    /**
-     * Generate a DoG (Difference of Gaussians) detection preview with TrackMate-style parameters.
-     * Returns the detected spots for overlay display, or null on failure.
-     * 
-     * @param radius Estimated object radius in pixels
-     * @param threshold Quality threshold (0 = accept all)
-     * @param medianFilter Whether to pre-process with median filter
-     * @param subpixel Whether to use sub-pixel localization
-     * @param frame The frame index (0-indexed) to run detection on
-     * @param dispMin Display min value for brightness (null = auto)
-     * @param dispMax Display max value for brightness (null = auto)
-     * @return List of spots as double[] {x, y, quality}, or null on error
-     */
-    private List<double[]> generateDogPreview(double radius, double threshold, boolean medianFilter, boolean subpixel, int frame, Double dispMin, Double dispMax) {
-        if (currentVideoPath == null) {
-            return null;
-        }
-        
-        try {
-            String outputDir = getOutputDirectory();
-            
-            List<String> args = new ArrayList<>();
-            args.add("preview_dog_detection");
-            args.add("--tiff");
-            args.add(workingVideoPath);
-            appendBatchFrameArgs(args);
-            args.add("--output-dir");
-            args.add(outputDir);
-            args.add("--radius");
-            args.add(String.valueOf(radius));
-            args.add("--threshold");
-            args.add(String.valueOf(threshold));
-            args.add("--median-filter");
-            args.add(String.valueOf(medianFilter));
-            args.add("--subpixel");
-            args.add(String.valueOf(subpixel));
-            args.add("--frame");
-            args.add(String.valueOf(frame));
-            
-            // Pass display range for brightness-adjusted preview
-            if (dispMin != null && dispMax != null) {
-                args.add("--display-min");
-                args.add(String.valueOf(dispMin));
-                args.add("--display-max");
-                args.add(String.valueOf(dispMax));
-            }
-            
-            JSONObject json = runServerCommand(args);
-            org.json.JSONArray spotsArray = json.optJSONArray("spots");
-            if (spotsArray == null) {
-                System.err.println("[DogPreview] Reply has no spots: " + json);
-                return null;
-            }
-            List<double[]> spots = new ArrayList<>();
-            for (int i = 0; i < spotsArray.length(); i++) {
-                JSONObject spotObj = spotsArray.getJSONObject(i);
-                spots.add(new double[]{spotObj.getDouble("x"), spotObj.getDouble("y"), spotObj.optDouble("quality", 0.0)});
-            }
-            System.out.println("[DogPreview] Parsed " + spots.size() + " spots from response");
-            return spots;
-        } catch (Exception e) {
-            System.err.println("[DogPreview] Error: " + e.getMessage());
-            return null;
-        }
-    }
     
-    /**
-     * Generate a trackpy particle detection preview with DoG detection.
-     * Now uses the SAME DoG detector as LocoTrack for consistent particle detection.
-     * This method is kept for backward compatibility but delegates to generateDogPreview.
-     * 
-     * @param radius Estimated object radius in pixels
-     * @param threshold Quality threshold (0 = accept all)
-     * @param medianFilter Whether to pre-process with median filter
-     * @param subpixel Whether to use sub-pixel localization
-     * @param frame The frame index (0-indexed) to run detection on
-     * @param dispMin Display min value for brightness (null = auto)
-     * @param dispMax Display max value for brightness (null = auto)
-     * @return List of spots as double[] {x, y, quality}, or null on error
-     * @deprecated Use generateDogPreview directly - trackpy now uses same DoG detection as LocoTrack
-     */
-    private List<double[]> generateTrackpyPreview(double radius, double threshold, boolean medianFilter, boolean subpixel, int frame, Double dispMin, Double dispMax) {
-        // Delegate to DoG preview - trackpy now uses same detection as LocoTrack
-        return generateDogPreview(radius, threshold, medianFilter, subpixel, frame, dispMin, dispMax);
-    }
     
-    /**
-     * Legacy trackpy preview method - converts diameter to radius and delegates.
-     * @deprecated Use generateDogPreview with radius parameter instead
-     */
-    private List<double[]> generateTrackpyPreview(int diameter, double minmass, double searchRange, int memory) {
-        // Legacy method - convert diameter to radius and use DoG detection
-        // Note: minmass, searchRange, memory are ignored as they're trackpy-linking params, not detection params
-        double radius = diameter / 2.0;
-        double threshold = 0.0;  // Use default threshold
-        return generateDogPreview(radius, threshold, false, true, currentSlice - 1, viewMin, viewMax);
-    }
     
-    /**
-     * Generate a trackpy trajectory preview using native trackpy detection and linking.
-     * Returns trajectory data for all frames, allowing free navigation with overlay.
-     * 
-     * @param diameter Trackpy diameter parameter (in pixels, typically odd integer)
-     * @param minmass Minimum mass threshold for particle detection
-     * @param searchRange Maximum displacement per frame for linking
-     * @param memory Number of frames a particle can disappear and reappear
-     * @param startFrame Start frame (0-indexed) for trajectory detection
-     * @param endFrame End frame (0-indexed, -1 = all frames)
-     * @return Map containing "trajectories", "detections_per_frame", and "statistics", or null on error
-     */
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> generateTrackpyTrajectoryPreview(int diameter, double minmass, double searchRange, 
-                                                                   int memory, int startFrame, int endFrame,
-                                                                   boolean requirePersistent) {
-        if (currentVideoPath == null) {
-            return null;
-        }
-        
-        try {
-            String outputDir = getOutputDirectory();
-            List<String> args = new ArrayList<>();
-            args.add("preview_trackpy_trajectories");
-            args.add("--tiff");
-            args.add(workingVideoPath);
-            appendBatchFrameArgs(args);
-            args.add("--output-dir");
-            args.add(outputDir);
-            args.add("--diameter");
-            args.add(String.valueOf(diameter));
-            args.add("--minmass");
-            args.add(String.valueOf(minmass));
-            args.add("--search-range");
-            args.add(String.valueOf((int) searchRange));
-            args.add("--memory");
-            args.add(String.valueOf(memory));
-            args.add("--start-frame");
-            args.add(String.valueOf(startFrame));
-            args.add("--end-frame");
-            args.add(String.valueOf(endFrame));
-            args.add("--require-persistent");
-            args.add(String.valueOf(requirePersistent));
-            
-            JSONObject json = runServerCommand(args);
-            Map<String, Object> result = new HashMap<>();
-            
-            // Parse trajectories
-            org.json.JSONArray trajArray = json.optJSONArray("trajectories");
-            List<Map<String, Object>> trajectories = new ArrayList<>();
-            if (trajArray != null) {
-                for (int i = 0; i < trajArray.length(); i++) {
-                    JSONObject trajObj = trajArray.getJSONObject(i);
-                    Map<String, Object> traj = new HashMap<>();
-                    traj.put("id", trajObj.getInt("id"));
-                    traj.put("length", trajObj.getInt("length"));
-                    traj.put("start_frame", trajObj.getInt("start_frame"));
-                    traj.put("end_frame", trajObj.getInt("end_frame"));
-                    
-                    // Parse positions per frame
-                    JSONObject positionsObj = trajObj.getJSONObject("positions");
-                    Map<Integer, double[]> positions = new HashMap<>();
-                    for (String frameKey : positionsObj.keySet()) {
-                        JSONObject posObj = positionsObj.getJSONObject(frameKey);
-                        positions.put(Integer.parseInt(frameKey), 
-                            new double[]{posObj.getDouble("x"), posObj.getDouble("y")});
-                    }
-                    traj.put("positions", positions);
-                    trajectories.add(traj);
-                }
-            }
-            result.put("trajectories", trajectories);
-            
-            // Parse detections per frame
-            JSONObject detectionsObj = json.optJSONObject("detections_per_frame");
-            if (detectionsObj != null) {
-                Map<Integer, List<double[]>> detectionsPerFrame = new HashMap<>();
-                for (String frameKey : detectionsObj.keySet()) {
-                    org.json.JSONArray frameDetections = detectionsObj.getJSONArray(frameKey);
-                    List<double[]> detections = new ArrayList<>();
-                    for (int i = 0; i < frameDetections.length(); i++) {
-                        JSONObject det = frameDetections.getJSONObject(i);
-                        detections.add(new double[]{
-                            det.getDouble("x"), 
-                            det.getDouble("y"),
-                            det.optDouble("mass", 0.0)
-                        });
-                    }
-                    detectionsPerFrame.put(Integer.parseInt(frameKey), detections);
-                }
-                result.put("detections_per_frame", detectionsPerFrame);
-            }
-            
-            // Parse statistics
-            JSONObject statsObj = json.optJSONObject("statistics");
-            if (statsObj != null) {
-                Map<String, Object> stats = new HashMap<>();
-                stats.put("num_trajectories", statsObj.optInt("num_trajectories", 0));
-                stats.put("total_detections", statsObj.optInt("total_detections", 0));
-                stats.put("frames_processed", statsObj.optInt("frames_processed", 0));
-                result.put("statistics", stats);
-            }
-            
-            System.out.println("[TrackpyTrajectories] Parsed " + trajectories.size() + " trajectories");
-            return result;
-        } catch (Exception e) {
-            System.err.println("[TrackpyTrajectories] Error: " + e.getMessage());
-            e.printStackTrace();
-            return null;
-        }
-    }
     
-    /**
-     * Open the preview image in a zoomable/pannable window with proper close handling.
-     * Overload for backward compatibility.
-     */
-    private void openPreviewImage(String previewPath) {
-        openPreviewImage(previewPath, null);
-    }
     
-    /**
-     * Open the preview image in a zoomable/pannable window with proper close handling.
-     * @param previewPath Path to the preview image
-     * @param parentDialog Optional parent dialog to restore when preview is closed
-     */
-    private void openPreviewImage(String previewPath, JDialog parentDialog) {
-        // Run on EDT to ensure proper event handling
-        SwingUtilities.invokeLater(() -> {
-            try {
-                File previewFile = new File(previewPath);
-                if (previewFile.exists()) {
-                    // Try to open with ImageJ's Opener
-                    Opener opener = new Opener();
-                    ImagePlus previewImp = opener.openImage(previewPath);
-                    if (previewImp != null) {
-                        // Get the image as BufferedImage
-                        final BufferedImage originalImage = previewImp.getBufferedImage();
-                        final int imgWidth = originalImage.getWidth();
-                        final int imgHeight = originalImage.getHeight();
-                        
-                        // Use JFrame instead of JDialog to avoid modal blocking issues
-                        final JFrame previewFrame = new JFrame("DoG Detection Preview - First Frame");
-                        previewFrame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-                        
-                        // Restore parent dialog when this window is closed
-                        if (parentDialog != null) {
-                            previewFrame.addWindowListener(new java.awt.event.WindowAdapter() {
-                                @Override
-                                public void windowClosed(java.awt.event.WindowEvent e) {
-                                    SwingUtilities.invokeLater(() -> parentDialog.setVisible(true));
-                                }
-                            });
-                        }
-                        
-                        // Zoomable/pannable image panel
-                        final double[] zoom = {1.0};
-                        final double[] panX = {0.0};
-                        final double[] panY = {0.0};
-                        final Point[] lastDragPoint = {null};
-                        
-                        JPanel imagePanel = new JPanel() {
-                            @Override
-                            protected void paintComponent(Graphics g) {
-                                super.paintComponent(g);
-                                Graphics2D g2d = (Graphics2D) g;
-                                g2d.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                                g2d.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-                                
-                                // Calculate scaled dimensions
-                                int scaledWidth = (int) (imgWidth * zoom[0]);
-                                int scaledHeight = (int) (imgHeight * zoom[0]);
-                                
-                                // Center the image if smaller than panel, otherwise use pan offset
-                                int x = (getWidth() - scaledWidth) / 2 + (int) panX[0];
-                                int y = (getHeight() - scaledHeight) / 2 + (int) panY[0];
-                                
-                                g2d.drawImage(originalImage, x, y, scaledWidth, scaledHeight, null);
-                            }
-                            
-                            @Override
-                            public Dimension getPreferredSize() {
-                                return new Dimension((int)(imgWidth * zoom[0]), (int)(imgHeight * zoom[0]));
-                            }
-                        };
-                        imagePanel.setBackground(Color.BLACK);
-                        imagePanel.setFocusable(true);
-                        
-                        // Mouse wheel zoom
-                        imagePanel.addMouseWheelListener(e -> {
-                            double oldZoom = zoom[0];
-                            if (e.getWheelRotation() < 0) {
-                                zoom[0] = Math.min(zoom[0] * 1.1, 10.0);  // Zoom in, max 10x
-                            } else {
-                                zoom[0] = Math.max(zoom[0] / 1.1, 0.1);  // Zoom out, min 0.1x
-                            }
-                            // Adjust pan to zoom toward mouse position
-                            double zoomFactor = zoom[0] / oldZoom;
-                            int mouseX = e.getX() - imagePanel.getWidth() / 2;
-                            int mouseY = e.getY() - imagePanel.getHeight() / 2;
-                            panX[0] = (panX[0] - mouseX) * zoomFactor + mouseX;
-                            panY[0] = (panY[0] - mouseY) * zoomFactor + mouseY;
-                            imagePanel.repaint();
-                        });
-                        
-                        // Mouse drag for panning
-                        imagePanel.addMouseListener(new java.awt.event.MouseAdapter() {
-                            @Override
-                            public void mousePressed(java.awt.event.MouseEvent e) {
-                                lastDragPoint[0] = e.getPoint();
-                                imagePanel.setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
-                            }
-                            
-                            @Override
-                            public void mouseReleased(java.awt.event.MouseEvent e) {
-                                lastDragPoint[0] = null;
-                                imagePanel.setCursor(Cursor.getDefaultCursor());
-                            }
-                        });
-                        
-                        imagePanel.addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
-                            @Override
-                            public void mouseDragged(java.awt.event.MouseEvent e) {
-                                if (lastDragPoint[0] != null) {
-                                    int dx = e.getX() - lastDragPoint[0].x;
-                                    int dy = e.getY() - lastDragPoint[0].y;
-                                    panX[0] += dx;
-                                    panY[0] += dy;
-                                    lastDragPoint[0] = e.getPoint();
-                                    imagePanel.repaint();
-                                }
-                            }
-                        });
-                        
-                    JScrollPane scrollPane = new JScrollPane(imagePanel);
-                    scrollPane.setBackground(Color.BLACK);
-                    scrollPane.getViewport().setBackground(Color.BLACK);
-                    scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-                    scrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_NEVER);
-                    
-                    // Control panel at bottom
-                    JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 10, 5));
-                    buttonPanel.setBackground(PANEL_DARK);
-                    
-                    // Zoom controls
-                    JButton zoomInBtn = createStyledButton("+");
-                    zoomInBtn.setPreferredSize(new Dimension(40, 28));
-                    zoomInBtn.setToolTipText("Zoom In");
-                    zoomInBtn.addActionListener(e -> {
-                        zoom[0] = Math.min(zoom[0] * 1.25, 10.0);
-                        imagePanel.repaint();
-                    });
-                    
-                    JButton zoomOutBtn = createStyledButton("-");
-                    zoomOutBtn.setPreferredSize(new Dimension(40, 28));
-                    zoomOutBtn.setToolTipText("Zoom Out");
-                    zoomOutBtn.addActionListener(e -> {
-                        zoom[0] = Math.max(zoom[0] / 1.25, 0.1);
-                        imagePanel.repaint();
-                    });
-                    
-                    JButton resetBtn = createStyledButton("Reset View");
-                    resetBtn.setToolTipText("Reset zoom and pan");
-                    resetBtn.addActionListener(e -> {
-                        zoom[0] = 1.0;
-                        panX[0] = 0.0;
-                        panY[0] = 0.0;
-                        imagePanel.repaint();
-                    });
-                    
-                    JButton fitBtn = createStyledButton("Fit");
-                    fitBtn.setToolTipText("Fit image to window");
-                    fitBtn.addActionListener(e -> {
-                        double scaleX = (double) scrollPane.getViewport().getWidth() / imgWidth;
-                        double scaleY = (double) scrollPane.getViewport().getHeight() / imgHeight;
-                        zoom[0] = Math.min(scaleX, scaleY) * 0.95;
-                        panX[0] = 0.0;
-                        panY[0] = 0.0;
-                        imagePanel.repaint();
-                    });
-                    
-                    JButton closeButton = createStyledButton("Close");
-                    closeButton.addActionListener(e -> previewFrame.dispose());
-                    
-                    // Info label
-                    JLabel infoLabel = new JLabel("Scroll=zoom | Drag=pan | Circles=detected spots (TrackMate-faithful DoG)");
-                    infoLabel.setForeground(TEXT_SECONDARY);
-                    infoLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11));
-                    
-                    buttonPanel.add(infoLabel);
-                    buttonPanel.add(Box.createHorizontalStrut(20));
-                    buttonPanel.add(zoomOutBtn);
-                    buttonPanel.add(zoomInBtn);
-                    buttonPanel.add(fitBtn);
-                    buttonPanel.add(resetBtn);
-                    buttonPanel.add(Box.createHorizontalStrut(20));
-                    buttonPanel.add(closeButton);
-                    
-                    previewFrame.setLayout(new BorderLayout());
-                    previewFrame.add(scrollPane, BorderLayout.CENTER);
-                    previewFrame.add(buttonPanel, BorderLayout.SOUTH);
-                    
-                    // Set initial size to fit image or screen
-                    int windowWidth = Math.min(imgWidth + 50, 1000);
-                    int windowHeight = Math.min(imgHeight + 80, 800);
-                    previewFrame.setSize(windowWidth, windowHeight);
-                    previewFrame.setLocationRelativeTo(frame);
-                    
-                    // Make window visible and bring to front
-                    previewFrame.setVisible(true);
-                    previewFrame.toFront();
-                    previewFrame.requestFocus();
-                    
-                    // Ensure the frame is actually focusable
-                    previewFrame.setFocusableWindowState(true);
-                    previewFrame.setAutoRequestFocus(true);
-                    
-                    // Request focus for image panel after a short delay
-                    Timer focusTimer = new Timer(100, e -> imagePanel.requestFocusInWindow());
-                    focusTimer.setRepeats(false);
-                    focusTimer.start();
-                    }
-                }
-            } catch (Exception e) {
-                System.err.println("Could not open preview image: " + e.getMessage());
-                e.printStackTrace();
-            }
-        });
-    }
 
     private void generateFlowVisualization() {
         // Note: We no longer require the flow file to exist on disk.
@@ -12320,7 +8923,7 @@ public class VideoAnnotationTool {
         
         // Check which flow files exist using pattern matching
         // CRITICAL: Filter by resolution to prevent using wrong-resolution flow data
-        String[] methods = {"raft", "locotrack", "trackpy", "dis", "dis_fast"};
+        String[] methods = {"dis", "dis_fast"};
         java.util.List<String> availableMethods = new java.util.ArrayList<>();
         java.util.Map<String, java.util.List<File>> methodFiles = new java.util.HashMap<>();
         int totalIncompatible = 0;
@@ -12412,8 +9015,7 @@ public class VideoAnnotationTool {
         
         saveConfig();
         
-        // Clear previous flow cache and GPU models before loading new flow
-        // This frees both RAM (flow arrays) and VRAM (GPU models)
+        // Free the previous flow cache before loading new flow
         clearMemoryBeforeSwitch();
         
         // CRITICAL: Actually load the new flow into the server's memory cache
@@ -12638,47 +9240,6 @@ public class VideoAnnotationTool {
         egbc.gridwidth = 1;
         erow++;
         
-        // GPU Selection (GPU mode only)
-        JComboBox<String> gpuSelectorCombo = null;
-        if (!isCpuOnly) {
-            egbc.gridx = 0; egbc.gridy = erow; egbc.weightx = 0.3;
-            JLabel gpuLabel = createConfigLabel("GPU Device:");
-            gpuLabel.setToolTipText("<html>Select which GPU to use for computation.<br>" +
-                "<b>Auto (All GPUs):</b> Use all available GPUs (default)<br>" +
-                "Select a specific GPU if you have multiple and want to dedicate one to RIPPLE.<br>" +
-                "<i>Note:</i> Requires server restart to take effect.</html>");
-            envContent.add(gpuLabel, egbc);
-            egbc.gridx = 1; egbc.weightx = 0.7;
-            
-            // Build GPU options list
-            List<String> gpuOptions = new ArrayList<>();
-            gpuOptions.add("Auto (All GPUs)");
-            for (String[] gpu : availableGpus) {
-                gpuOptions.add("GPU " + gpu[0] + ": " + gpu[1] + " (" + gpu[2] + " GB)");
-            }
-            gpuSelectorCombo = createConfigComboBox(gpuOptions.toArray(new String[0]));
-            
-            // Set current selection from config
-            String savedGpu = config.getProperty("gpu.device", "auto");
-            if ("auto".equals(savedGpu)) {
-                gpuSelectorCombo.setSelectedIndex(0);
-            } else {
-                try {
-                    int gpuIndex = Integer.parseInt(savedGpu);
-                    if (gpuIndex >= 0 && gpuIndex < availableGpus.size()) {
-                        gpuSelectorCombo.setSelectedIndex(gpuIndex + 1);
-                    } else {
-                        gpuSelectorCombo.setSelectedIndex(0);
-                    }
-                } catch (NumberFormatException e) {
-                    gpuSelectorCombo.setSelectedIndex(0);
-                }
-            }
-            envContent.add(gpuSelectorCombo, egbc);
-            erow++;
-        }
-        final JComboBox<String> finalGpuSelectorCombo = gpuSelectorCombo;
-        
         mainPanel.add(envSection);
         mainPanel.add(Box.createVerticalStrut(10));
         
@@ -12696,53 +9257,16 @@ public class VideoAnnotationTool {
         // Optical flow method selector
         fgbc.gridx = 0; fgbc.gridy = frow; fgbc.weightx = 0.3;
         JLabel flowMethodLabel = createConfigLabel("Flow Method:");
-        flowMethodLabel.setToolTipText("Method for computing optical flow. RAFT uses GPU, DIS is CPU-based and fast, LocoTrack/Trackpy are better for fluorescent microscopy.");
+        flowMethodLabel.setToolTipText("<html>How motion between frames is measured.<br>" +
+            "<b>dis:</b> DIS optical flow (OpenCV), with the Downsample factor below.<br>" +
+            "<b>dis_fast:</b> DIS Ultrafast preset, always at full resolution.</html>");
         flowContent.add(flowMethodLabel, fgbc);
         fgbc.gridx = 1; fgbc.weightx = 0.7;
-        // Only show available methods based on execution mode
-        String[] advFlowMethods = isCpuOnly ? new String[]{"dis", "dis_fast", "trackpy"} : new String[]{"raft", "dis", "dis_fast", "locotrack", "trackpy"};
+        String[] advFlowMethods = {"dis", "dis_fast"};
         JComboBox<String> flowMethodCombo = createConfigComboBox(advFlowMethods);
         flowMethodCombo.setSelectedItem(getConfiguredFlowMethod()); // Use normalized method name
         flowContent.add(flowMethodCombo, fgbc);
         frow++;
-        
-        // --- RAFT Settings Panel (shown when raft is selected, only available in GPU mode) ---
-        JPanel raftPanel = null;
-        JComboBox<String> modelCombo = null;
-        if (!isCpuOnly) {
-            fgbc.gridx = 0; fgbc.gridy = frow; fgbc.gridwidth = 2;
-            raftPanel = new JPanel(new GridBagLayout());
-            raftPanel.setBackground(PANEL_DARK);
-            raftPanel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createTitledBorder(
-                    BorderFactory.createLineBorder(BORDER_DARK),
-                    "RAFT Settings",
-                    javax.swing.border.TitledBorder.DEFAULT_JUSTIFICATION,
-                    javax.swing.border.TitledBorder.DEFAULT_POSITION,
-                    new Font("Segoe UI", Font.BOLD, 11),
-                    TEXT_SECONDARY
-                ),
-                BorderFactory.createEmptyBorder(6, 8, 6, 8)
-            ));
-            GridBagConstraints rgbc = new GridBagConstraints();
-            rgbc.insets = new Insets(4, 4, 4, 4);
-            rgbc.fill = GridBagConstraints.HORIZONTAL;
-            
-            // Model size
-            rgbc.gridx = 0; rgbc.gridy = 0; rgbc.weightx = 0.4;
-            JLabel modelLabel = createConfigLabel("Model Size:");
-            modelLabel.setToolTipText("RAFT model size: 'large' is more accurate, 'small' is faster");
-            raftPanel.add(modelLabel, rgbc);
-            rgbc.gridx = 1; rgbc.weightx = 0.6;
-            modelCombo = createConfigComboBox(new String[]{"large", "small"});
-            modelCombo.setSelectedItem(config.getProperty("raft.model.size", "large"));
-            raftPanel.add(modelCombo, rgbc);
-            
-            flowContent.add(raftPanel, fgbc);
-            frow++;
-            fgbc.gridwidth = 1;
-        }
-        final JComboBox<String> finalModelCombo = modelCombo;
         
         // --- DIS Settings Panel (shown when dis is selected) ---
         fgbc.gridx = 0; fgbc.gridy = frow; fgbc.gridwidth = 2;
@@ -12891,436 +9415,9 @@ public class VideoAnnotationTool {
         frow++;
         fgbc.gridwidth = 1;
         
-        // --- LocoTrack/DoG Settings Panel (shown when locotrack is selected, only in GPU mode) ---
-        JPanel locotrackPanel = null;
-        if (!isCpuOnly) {
-            fgbc.gridx = 0; fgbc.gridy = frow; fgbc.gridwidth = 2;
-            locotrackPanel = new JPanel(new GridBagLayout());
-            locotrackPanel.setBackground(PANEL_DARK);
-            locotrackPanel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createTitledBorder(
-                    BorderFactory.createLineBorder(BORDER_DARK),
-                    "LocoTrack/DoG Settings (TrackMate-style)",
-                    javax.swing.border.TitledBorder.DEFAULT_JUSTIFICATION,
-                    javax.swing.border.TitledBorder.DEFAULT_POSITION,
-                new Font("Segoe UI", Font.BOLD, 11),
-                TEXT_SECONDARY
-            ),
-            BorderFactory.createEmptyBorder(6, 8, 6, 8)
-        ));
-        GridBagConstraints tgbc = new GridBagConstraints();
-        tgbc.insets = new Insets(3, 4, 3, 4);
-        tgbc.fill = GridBagConstraints.HORIZONTAL;
-        
-        // Estimated Object Radius with unit label
-        tgbc.gridx = 0; tgbc.gridy = 0; tgbc.weightx = 0.3;
-        JLabel radiusLabel = createConfigLabel("Estimated Radius:");
-        radiusLabel.setToolTipText("<html>Estimated radius of objects to detect in pixels.<br>" +
-            "This determines the scale at which DoG filtering operates.<br>" +
-            "<b>Tip:</b> Measure object diameter in ImageJ/Fiji and divide by 2.</html>");
-        locotrackPanel.add(radiusLabel, tgbc);
-        tgbc.gridx = 1; tgbc.weightx = 0.4;
-        JSpinner radiusSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("locotrack.dog.radius", "2.5")), 0.5, 100.0, 0.5));
-        radiusSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) radiusSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) radiusSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        locotrackPanel.add(radiusSpinner, tgbc);
-        tgbc.gridx = 2; tgbc.weightx = 0.3;
-        JLabel radiusUnitLabel = createConfigLabel("px");
-        radiusUnitLabel.setForeground(TEXT_SECONDARY);
-        locotrackPanel.add(radiusUnitLabel, tgbc);
-        
-        // Quality Threshold with unit hint
-        tgbc.gridx = 0; tgbc.gridy = 1; tgbc.weightx = 0.3;
-        JLabel dogThresholdLabel = createConfigLabel("Quality Threshold:");
-        dogThresholdLabel.setToolTipText("<html>Quality threshold for detected spots.<br>" +
-            "Higher values = fewer but higher quality detections.<br>" +
-            "Set to 0 to accept all detections.<br>" +
-            "<b>Typical range:</b> 0-100 depending on image intensity.</html>");
-        locotrackPanel.add(dogThresholdLabel, tgbc);
-        tgbc.gridx = 1; tgbc.weightx = 0.4;
-        JSpinner dogThresholdSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("locotrack.dog.threshold", "0.0")), 0.0, 1000.0, 1.0));
-        dogThresholdSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) dogThresholdSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) dogThresholdSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        locotrackPanel.add(dogThresholdSpinner, tgbc);
-        tgbc.gridx = 2; tgbc.weightx = 0.3;
-        JLabel thresholdHintLabel = createConfigLabel("(intensity)");
-        thresholdHintLabel.setForeground(TEXT_SECONDARY);
-        locotrackPanel.add(thresholdHintLabel, tgbc);
-        
-        // Median Filter Checkbox
-        tgbc.gridx = 0; tgbc.gridy = 2; tgbc.gridwidth = 3;
-        JCheckBox medianFilterCheckbox = createStyledCheckbox("Pre-process with median filter");
-        medianFilterCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("locotrack.dog.median.filter", "false")));
-        medianFilterCheckbox.setToolTipText("<html>Apply a 3x3 median filter before detection.<br>Helps reduce salt-and-pepper noise.</html>");
-        locotrackPanel.add(medianFilterCheckbox, tgbc);
-        tgbc.gridwidth = 1;
-        
-        // Sub-pixel Localization Checkbox
-        tgbc.gridx = 0; tgbc.gridy = 3; tgbc.gridwidth = 3;
-        JCheckBox subpixelCheckbox = createStyledCheckbox("Sub-pixel localization");
-        subpixelCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("locotrack.dog.subpixel", "true")));
-        subpixelCheckbox.setToolTipText("<html>Refine spot positions to sub-pixel accuracy.<br>Uses quadratic fitting for more precise localization.</html>");
-        locotrackPanel.add(subpixelCheckbox, tgbc);
-        tgbc.gridwidth = 1;
-        
-        // Occlusion Threshold with unit
-        tgbc.gridx = 0; tgbc.gridy = 4; tgbc.weightx = 0.3;
-        JLabel occlusionLabel = createConfigLabel("Occlusion Threshold:");
-        occlusionLabel.setToolTipText("<html>Maximum occlusion fraction to keep a trajectory.<br>" +
-            "<b>Range:</b> 0-1 (higher = keep more occluded tracks)</html>");
-        locotrackPanel.add(occlusionLabel, tgbc);
-        tgbc.gridx = 1; tgbc.weightx = 0.4;
-        JSpinner occlusionSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("locotrack.occlusion.threshold", "0.5")), 0.0, 1.0, 0.05));
-        occlusionSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) occlusionSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) occlusionSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        locotrackPanel.add(occlusionSpinner, tgbc);
-        tgbc.gridx = 2; tgbc.weightx = 0.3;
-        JLabel occlusionUnitLabel = createConfigLabel("(0-1)");
-        occlusionUnitLabel.setForeground(TEXT_SECONDARY);
-        locotrackPanel.add(occlusionUnitLabel, tgbc);
-        
-        // Interpolation Kernel
-        tgbc.gridx = 0; tgbc.gridy = 5; tgbc.weightx = 0.3;
-        JLabel locotrackKernelLabel = createConfigLabel("Interpolation Kernel:");
-        locotrackKernelLabel.setToolTipText("<html>Kernel for flow interpolation:<br>" +
-            "• gaussian_rbf: Gaussian RBF (GRBF) - accurate, recommended<br>" +
-            "• gaussian: GPU Gaussian kernel - fast<br>" +
-            "• thin_plate_spline: Thin-plate spline RBF<br>" +
-            "• idw: Inverse Distance Weighting<br>" +
-            "• wendland: Wendland kernel (compact support)</html>");
-        locotrackPanel.add(locotrackKernelLabel, tgbc);
-        tgbc.gridx = 1; tgbc.gridwidth = 2; tgbc.weightx = 0.7;
-        JComboBox<String> locotrackKernelCombo = createConfigComboBox(new String[]{"gaussian_rbf", "gaussian", "thin_plate_spline", "idw", "wendland", "multiquadric"});
-        locotrackKernelCombo.setSelectedItem(config.getProperty("locotrack.kernel", "gaussian_rbf"));
-        locotrackPanel.add(locotrackKernelCombo, tgbc);
-        tgbc.gridwidth = 1;
-        
-        // Preview button
-        tgbc.gridx = 0; tgbc.gridy = 7; tgbc.gridwidth = 3;
-        JButton previewButton = createAccentButton("Preview Detection", null);
-        previewButton.setToolTipText("Preview detected spots overlaid on the main view (current frame)");
-        previewButton.addActionListener(e -> {
-            if (currentVideoPath == null) {
-                JOptionPane.showMessageDialog(configDialog, 
-                    "Please load a video first to preview spot detection.",
-                    "No Video Loaded", JOptionPane.WARNING_MESSAGE);
-                return;
-            }
-            previewButton.setEnabled(false);
-            // Capture parameters
-            final double capturedRadius = (Double) radiusSpinner.getValue();
-            final Double capturedViewMin = viewMin;
-            final Double capturedViewMax = viewMax;
-            final int capturedFrame = currentSlice - 1;  // 0-indexed frame for detection
-            
-            // Start elapsed time counter
-            final long detectionStartTime = System.currentTimeMillis();
-            final Timer elapsedTimer = new Timer(1000, evt -> {
-                long elapsed = (System.currentTimeMillis() - detectionStartTime) / 1000;
-                previewButton.setText(String.format("Detecting... (%ds)", elapsed));
-            });
-            previewButton.setText("Detecting... (0s)");
-            elapsedTimer.start();
-            
-            new SwingWorker<List<double[]>, Void>() {
-                @Override
-                protected List<double[]> doInBackground() throws Exception {
-                    return generateDogPreview(
-                        capturedRadius,
-                        (Double) dogThresholdSpinner.getValue(),
-                        medianFilterCheckbox.isSelected(),
-                        subpixelCheckbox.isSelected(),
-                        capturedFrame,
-                        capturedViewMin,
-                        capturedViewMax
-                    );
-                }
-                @Override
-                protected void done() {
-                    elapsedTimer.stop();
-                    previewButton.setEnabled(true);
-                    previewButton.setText("Preview Detection");
-                    try {
-                        List<double[]> spots = get();
-                        if (spots != null && !spots.isEmpty()) {
-                            // Hide config dialog and enter preview mode
-                            configDialog.setVisible(false);
-                            enterPreviewMode("dog", spots, capturedRadius, configDialog);
-                        } else {
-                            JOptionPane.showMessageDialog(configDialog,
-                                "No spots detected with current settings.\nTry lowering the threshold.",
-                                "No Spots Detected", JOptionPane.WARNING_MESSAGE);
-                        }
-                    } catch (Exception ex) {
-                        JOptionPane.showMessageDialog(configDialog,
-                            "Error generating preview:\n" + ex.getMessage(),
-                            "Preview Error", JOptionPane.ERROR_MESSAGE);
-                    }
-                }
-            }.execute();
-        });
-        locotrackPanel.add(previewButton, tgbc);
-        
-        flowContent.add(locotrackPanel, fgbc);
-        frow++;
-        fgbc.gridwidth = 1;
-        } // End of isCpuOnly conditional for LocoTrack panel
-        
-        // --- Trackpy Settings Panel (shown when trackpy is selected) ---
-        // Uses native trackpy detection (tp.locate/tp.batch) for particle detection
-        fgbc.gridx = 0; fgbc.gridy = frow; fgbc.gridwidth = 2;
-        JPanel trackpyPanel = new JPanel(new GridBagLayout());
-        trackpyPanel.setBackground(PANEL_DARK);
-        trackpyPanel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(BORDER_DARK),
-                "Trackpy Settings (Native Detection + Trajectory Linking)",
-                javax.swing.border.TitledBorder.DEFAULT_JUSTIFICATION,
-                javax.swing.border.TitledBorder.DEFAULT_POSITION,
-                new Font("Segoe UI", Font.BOLD, 11),
-                TEXT_SECONDARY
-            ),
-            BorderFactory.createEmptyBorder(6, 8, 6, 8)
-        ));
-        GridBagConstraints tpgbc = new GridBagConstraints();
-        tpgbc.insets = new Insets(3, 4, 3, 4);
-        tpgbc.fill = GridBagConstraints.HORIZONTAL;
-        
-        // === Native Trackpy Detection Parameters ===
-        // Diameter (characteristic feature size, should be odd integer)
-        tpgbc.gridx = 0; tpgbc.gridy = 0; tpgbc.weightx = 0.3;
-        JLabel tpDiameterLabel = createConfigLabel("Diameter:");
-        tpDiameterLabel.setToolTipText("<html>Characteristic feature diameter in pixels.<br>" +
-            "Should be an odd integer roughly matching your particle size.<br>" +
-            "Larger values detect larger particles.</html>");
-        trackpyPanel.add(tpDiameterLabel, tpgbc);
-        tpgbc.gridx = 1; tpgbc.weightx = 0.4;
-        JSpinner tpDiameterSpinner = new JSpinner(new SpinnerNumberModel(
-            Integer.parseInt(config.getProperty("trackpy.diameter", "11")), 3, 101, 2));
-        tpDiameterSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) tpDiameterSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) tpDiameterSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        trackpyPanel.add(tpDiameterSpinner, tpgbc);
-        tpgbc.gridx = 2; tpgbc.weightx = 0.3;
-        JLabel tpDiameterUnitLabel = createConfigLabel("px (odd)");
-        tpDiameterUnitLabel.setForeground(TEXT_SECONDARY);
-        trackpyPanel.add(tpDiameterUnitLabel, tpgbc);
-        
-        // Minmass (minimum integrated brightness)
-        tpgbc.gridx = 0; tpgbc.gridy = 1; tpgbc.weightx = 0.3;
-        JLabel tpMinmassLabel = createConfigLabel("Min Mass:");
-        tpMinmassLabel.setToolTipText("<html>Minimum integrated brightness threshold.<br>" +
-            "Particles with total intensity below this are rejected.<br>" +
-            "Set to 0 to accept all detections, increase to filter dim spots.</html>");
-        trackpyPanel.add(tpMinmassLabel, tpgbc);
-        tpgbc.gridx = 1; tpgbc.weightx = 0.4;
-        JSpinner tpMinmassSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.minmass", "0")), 0.0, 100000.0, 100.0));
-        tpMinmassSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) tpMinmassSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) tpMinmassSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        trackpyPanel.add(tpMinmassSpinner, tpgbc);
-        tpgbc.gridx = 2; tpgbc.weightx = 0.3;
-        JLabel tpMinmassHintLabel = createConfigLabel("(brightness)");
-        tpMinmassHintLabel.setForeground(TEXT_SECONDARY);
-        trackpyPanel.add(tpMinmassHintLabel, tpgbc);
-        // === Trackpy Linking Parameters ===
-        // Search Range
-        tpgbc.gridx = 0; tpgbc.gridy = 2; tpgbc.weightx = 0.3;
-        JLabel searchRangeLabel = createConfigLabel("Search Range:");
-        searchRangeLabel.setToolTipText("Maximum distance particles can move between frames (for linking)");
-        trackpyPanel.add(searchRangeLabel, tpgbc);
-        tpgbc.gridx = 1; tpgbc.weightx = 0.4;
-        JSpinner searchRangeSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.search.range", "15")), 1, 100, 1));
-        searchRangeSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) searchRangeSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) searchRangeSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        trackpyPanel.add(searchRangeSpinner, tpgbc);
-        tpgbc.gridx = 2; tpgbc.weightx = 0.3;
-        JLabel searchRangeUnitLabel = createConfigLabel("px");
-        searchRangeUnitLabel.setForeground(TEXT_SECONDARY);
-        trackpyPanel.add(searchRangeUnitLabel, tpgbc);
-        
-        // Memory
-        tpgbc.gridx = 0; tpgbc.gridy = 3;
-        JLabel memoryLabel = createConfigLabel("Memory:");
-        memoryLabel.setToolTipText("Number of frames a particle can disappear and still be linked");
-        trackpyPanel.add(memoryLabel, tpgbc);
-        tpgbc.gridx = 1;
-        JSpinner memorySpinner = new JSpinner(new SpinnerNumberModel(
-            Integer.parseInt(config.getProperty("trackpy.memory", "5")), 0, 50, 1));
-        memorySpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) memorySpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) memorySpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        trackpyPanel.add(memorySpinner, tpgbc);
-        tpgbc.gridx = 2;
-        JLabel memoryUnitLabel = createConfigLabel("frames");
-        memoryUnitLabel.setForeground(TEXT_SECONDARY);
-        trackpyPanel.add(memoryUnitLabel, tpgbc);
-        
-        // Require Persistent
-        tpgbc.gridx = 0; tpgbc.gridy = 4; tpgbc.gridwidth = 3;
-        JCheckBox requirePersistentCheck = createStyledCheckbox("Require Persistent Trajectories");
-        requirePersistentCheck.setSelected(Boolean.parseBoolean(config.getProperty("trackpy.require.persistent", "false")));
-        requirePersistentCheck.setToolTipText("<html>Only use trajectories that appear in all frames.<br>Unchecked allows partial trajectories for denser flow.</html>");
-        trackpyPanel.add(requirePersistentCheck, tpgbc);
-        tpgbc.gridwidth = 1;
-        
-        // === Spectral Smoothing ===
-        // Smooth Factor
-        tpgbc.gridx = 0; tpgbc.gridy = 5;
-        JLabel smoothFactorLabel = createConfigLabel("Smooth Factor:");
-        smoothFactorLabel.setToolTipText("Spectral smoothing factor (0-1, higher = smoother trajectories)");
-        trackpyPanel.add(smoothFactorLabel, tpgbc);
-        tpgbc.gridx = 1;
-        JSpinner smoothFactorSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.smooth.factor", "0.1")), 0.0, 1.0, 0.05));
-        smoothFactorSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) smoothFactorSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) smoothFactorSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        trackpyPanel.add(smoothFactorSpinner, tpgbc);
-        tpgbc.gridx = 2;
-        JLabel smoothFactorUnitLabel = createConfigLabel("(0-1)");
-        smoothFactorUnitLabel.setForeground(TEXT_SECONDARY);
-        trackpyPanel.add(smoothFactorUnitLabel, tpgbc);
-        
-        // === Flow Field Generation ===
-        // Flow Smoothing
-        tpgbc.gridx = 0; tpgbc.gridy = 6;
-        JLabel flowSmoothingLabel = createConfigLabel("Flow Smoothing:");
-        flowSmoothingLabel.setToolTipText("Interpolation bandwidth for flow field generation");
-        trackpyPanel.add(flowSmoothingLabel, tpgbc);
-        tpgbc.gridx = 1;
-        JSpinner flowSmoothingSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.flow.smoothing", "15")), 1, 100, 1));
-        flowSmoothingSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        ((JSpinner.DefaultEditor) flowSmoothingSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-        ((JSpinner.DefaultEditor) flowSmoothingSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-        trackpyPanel.add(flowSmoothingSpinner, tpgbc);
-        
-        // Kernel
-        tpgbc.gridx = 0; tpgbc.gridy = 7;
-        JLabel kernelLabel = createConfigLabel("Interpolation Kernel:");
-        kernelLabel.setToolTipText("<html>Kernel for flow interpolation:<br>" +
-            "• gaussian_rbf: Gaussian RBF (GRBF) - accurate, recommended<br>" +
-            (isCpuOnly ? "" : "• gaussian: GPU Gaussian kernel - fast<br>") +
-            "• thin_plate_spline: Thin-plate spline RBF<br>" +
-            (isCpuOnly ? "" : "• idw: Inverse Distance Weighting<br>") +
-            (isCpuOnly ? "" : "• wendland: Wendland kernel (compact support)<br>") +
-            "• multiquadric: Multiquadric RBF</html>");
-        trackpyPanel.add(kernelLabel, tpgbc);
-        tpgbc.gridx = 1; tpgbc.gridwidth = 2;
-        // In CPU mode, hide GPU-only kernels
-        String[] advKernels = isCpuOnly 
-            ? new String[]{"gaussian_rbf", "thin_plate_spline", "multiquadric"}
-            : new String[]{"gaussian_rbf", "gaussian", "thin_plate_spline", "idw", "wendland", "multiquadric"};
-        JComboBox<String> kernelCombo = createConfigComboBox(advKernels);
-        String savedAdvKernel = config.getProperty("trackpy.kernel", "gaussian_rbf");
-        if (isCpuOnly && isGpuOnlyKernel(savedAdvKernel)) {
-            savedAdvKernel = "gaussian_rbf";
-        }
-        kernelCombo.setSelectedItem(savedAdvKernel);
-        trackpyPanel.add(kernelCombo, tpgbc);
-        tpgbc.gridwidth = 1;
-        
-        // Preview button for trackpy (uses native trackpy detection with trajectory linking)
-        tpgbc.gridx = 0; tpgbc.gridy = 8; tpgbc.gridwidth = 3;
-        JButton trackpyPreviewButton = createAccentButton("Preview Trajectories", null);
-        trackpyPreviewButton.setToolTipText("<html>Preview trackpy particle tracking with full trajectories.<br>" +
-            "Trajectories will be overlaid on the video and you can freely navigate frames.</html>");
-        trackpyPreviewButton.addActionListener(e -> {
-            if (currentVideoPath == null) {
-                JOptionPane.showMessageDialog(configDialog, 
-                    "Please load a video first to preview particle tracking.",
-                    "No Video Loaded", JOptionPane.WARNING_MESSAGE);
-                return;
-            }
-            trackpyPreviewButton.setEnabled(false);
-            trackpyPreviewButton.setText("Tracking...");
-            // Capture parameters (native trackpy)
-            final int capturedDiameter = (Integer) tpDiameterSpinner.getValue();
-            final double capturedMinmass = (Double) tpMinmassSpinner.getValue();
-            final double capturedSearchRange = (Double) searchRangeSpinner.getValue();
-            final int capturedMemory = (Integer) memorySpinner.getValue();
-            final boolean capturedRequirePersistent = requirePersistentCheck.isSelected();
-            new SwingWorker<Map<String, Object>, Void>() {
-                @Override
-                protected Map<String, Object> doInBackground() throws Exception {
-                    // Use native trackpy trajectory preview
-                    return generateTrackpyTrajectoryPreview(
-                        capturedDiameter,
-                        capturedMinmass,
-                        capturedSearchRange,
-                        capturedMemory,
-                        0,  // Start from frame 0
-                        -1,  // Process all frames
-                        capturedRequirePersistent  // Filter persistent trajectories only
-                    );
-                }
-                @SuppressWarnings("unchecked")
-                @Override
-                protected void done() {
-                    trackpyPreviewButton.setEnabled(true);
-                    trackpyPreviewButton.setText("Preview Trajectories");
-                    try {
-                        Map<String, Object> result = get();
-                        if (result != null) {
-                            List<Map<String, Object>> trajectories = (List<Map<String, Object>>) result.get("trajectories");
-                            Map<Integer, List<double[]>> detectionsPerFrame = (Map<Integer, List<double[]>>) result.get("detections_per_frame");
-                            if (trajectories != null && !trajectories.isEmpty()) {
-                                // Hide config dialog and enter trajectory preview mode
-                                configDialog.setVisible(false);
-                                enterTrajectoryPreviewMode(trajectories, detectionsPerFrame, 
-                                    trajectories.size(), capturedDiameter / 2.0, 0, -1, configDialog);
-                            } else {
-                                JOptionPane.showMessageDialog(configDialog,
-                                    "No trajectories detected with current settings.\nTry adjusting diameter or minmass.",
-                                    "No Trajectories Detected", JOptionPane.WARNING_MESSAGE);
-                            }
-                        } else {
-                            JOptionPane.showMessageDialog(configDialog,
-                                "Failed to generate trajectory preview.\nCheck console for errors.",
-                                "Preview Error", JOptionPane.ERROR_MESSAGE);
-                        }
-                    } catch (Exception ex) {
-                        JOptionPane.showMessageDialog(configDialog,
-                            "Error generating preview:\n" + ex.getMessage(),
-                            "Preview Error", JOptionPane.ERROR_MESSAGE);
-                    }
-                }
-            }.execute();
-        });
-        trackpyPanel.add(trackpyPreviewButton, tpgbc);
-        
-        flowContent.add(trackpyPanel, fgbc);
-        frow++;
-        fgbc.gridwidth = 1;
-        
-        // Capture final references for lambda
-        final JPanel finalRaftPanel = raftPanel;
-        final JPanel finalLocotrackPanel = locotrackPanel;
-        
-        // Show/hide panels based on flow method selection
+        // The DIS settings apply to "dis" only (DIS Ultrafast has none)
         Runnable updateFlowPanelVisibility = () -> {
-            String method = (String) flowMethodCombo.getSelectedItem();
-            boolean showRaft = "raft".equals(method);
-            boolean showDis = "dis".equals(method);
-            boolean showLocotrack = "locotrack".equals(method);
-            boolean showTrackpy = "trackpy".equals(method);
-            
-            // Only show panels if they exist (GPU-only panels are null in CPU mode)
-            if (finalRaftPanel != null) finalRaftPanel.setVisible(showRaft);
-            disPanel.setVisible(showDis);
-            if (finalLocotrackPanel != null) finalLocotrackPanel.setVisible(showLocotrack);
-            trackpyPanel.setVisible(showTrackpy);
-            
+            disPanel.setVisible("dis".equals(flowMethodCombo.getSelectedItem()));
             configDialog.pack();
         };
         flowMethodCombo.addActionListener(e -> updateFlowPanelVisibility.run());
@@ -13408,110 +9505,6 @@ public class VideoAnnotationTool {
         mainPanel.add(Box.createVerticalStrut(10));
         
         // =====================================================================
-        // SECTION 4: Fine-Tuning Settings (GPU only, Collapsible)
-        // =====================================================================
-        if (!isCpuOnly) {
-            JPanel finetuneSection = createCollapsibleSection("Fine-Tuning Settings", true);
-            JPanel finetuneContent = (JPanel) ((BorderLayout) finetuneSection.getLayout()).getLayoutComponent(BorderLayout.CENTER);
-            GridBagConstraints ftgbc = new GridBagConstraints();
-            ftgbc.insets = new Insets(4, 4, 4, 4);
-            ftgbc.fill = GridBagConstraints.HORIZONTAL;
-            ftgbc.anchor = GridBagConstraints.WEST;
-            int ftrow = 0;
-            
-            // Training Resolution
-            ftgbc.gridx = 0; ftgbc.gridy = ftrow; ftgbc.weightx = 0.3;
-            JLabel resolutionLabel = createConfigLabel("Training Resolution:");
-            resolutionLabel.setToolTipText("<html>Resolution used for fine-tuning LocoTrack:<br>" +
-                "<b>Native (256×256):</b> LocoTrack's original training resolution.<br>" +
-                "  Recommended for best compatibility with pre-trained weights.<br>" +
-                "<b>Original:</b> Use the video's original resolution.<br>" +
-                "  May work better for very high-resolution microscopy images,<br>" +
-                "  but requires more GPU memory and may be less stable.</html>");
-            finetuneContent.add(resolutionLabel, ftgbc);
-            ftgbc.gridx = 1; ftgbc.weightx = 0.7;
-            JComboBox<String> finetuneResolutionCombo = createConfigComboBox(new String[]{"native", "original"});
-            finetuneResolutionCombo.setSelectedItem(config.getProperty("finetune.resolution", "native"));
-            finetuneContent.add(finetuneResolutionCombo, ftgbc);
-            ftrow++;
-            
-            // Epochs
-            ftgbc.gridx = 0; ftgbc.gridy = ftrow; ftgbc.weightx = 0.3;
-            JLabel epochsLabel = createConfigLabel("Training Epochs:");
-            epochsLabel.setToolTipText("<html>Maximum number of training epochs.<br>" +
-                "Training may stop earlier due to early stopping if validation loss stops improving.</html>");
-            finetuneContent.add(epochsLabel, ftgbc);
-            ftgbc.gridx = 1; ftgbc.weightx = 0.7;
-            JSpinner finetuneEpochsSpinner = new JSpinner(new SpinnerNumberModel(
-                Integer.parseInt(config.getProperty("finetune.epochs", String.valueOf(Constants.DEFAULT_FINETUNE_EPOCHS))), 
-                10, 500, 10));
-            finetuneEpochsSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-            ((JSpinner.DefaultEditor) finetuneEpochsSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-            ((JSpinner.DefaultEditor) finetuneEpochsSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-            finetuneContent.add(finetuneEpochsSpinner, ftgbc);
-            ftrow++;
-            
-            // Learning Rate
-            ftgbc.gridx = 0; ftgbc.gridy = ftrow; ftgbc.weightx = 0.3;
-            JLabel lrLabel = createConfigLabel("Learning Rate:");
-            lrLabel.setToolTipText("<html>Learning rate for fine-tuning.<br>" +
-                "Lower values (1e-5) for subtle adjustments, higher values (1e-3) for faster adaptation.</html>");
-            finetuneContent.add(lrLabel, ftgbc);
-            ftgbc.gridx = 1; ftgbc.weightx = 0.7;
-            JComboBox<String> fineLRCombo = createConfigComboBox(new String[]{"1e-5", "5e-5", "1e-4", "5e-4", "1e-3"});
-            fineLRCombo.setSelectedItem(config.getProperty("finetune.learning.rate", "1e-4"));
-            finetuneContent.add(fineLRCombo, ftgbc);
-            ftrow++;
-            
-            // Train/Test Split
-            ftgbc.gridx = 0; ftgbc.gridy = ftrow; ftgbc.weightx = 0.3;
-            JLabel splitLabel = createConfigLabel("Train/Test Split:");
-            splitLabel.setToolTipText("<html>Fraction of tracks used for training.<br>" +
-                "The remaining tracks are used for validation/testing.<br>" +
-                "0.85 means 85% training, 15% testing.</html>");
-            finetuneContent.add(splitLabel, ftgbc);
-            ftgbc.gridx = 1; ftgbc.weightx = 0.7;
-            JSpinner fineSplitSpinner = new JSpinner(new SpinnerNumberModel(
-                Double.parseDouble(config.getProperty("finetune.train.split", String.valueOf(Constants.DEFAULT_TRAIN_TEST_SPLIT))), 
-                0.5, 0.95, 0.05));
-            fineSplitSpinner.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-            ((JSpinner.DefaultEditor) fineSplitSpinner.getEditor()).getTextField().setBackground(PANEL_DARK);
-            ((JSpinner.DefaultEditor) fineSplitSpinner.getEditor()).getTextField().setForeground(TEXT_PRIMARY);
-            finetuneContent.add(fineSplitSpinner, ftgbc);
-            ftrow++;
-            
-            mainPanel.add(finetuneSection);
-            
-            // Store references in client properties for the save action
-            finetuneSection.putClientProperty("resolutionCombo", finetuneResolutionCombo);
-            finetuneSection.putClientProperty("epochsSpinner", finetuneEpochsSpinner);
-            finetuneSection.putClientProperty("lrCombo", fineLRCombo);
-            finetuneSection.putClientProperty("splitSpinner", fineSplitSpinner);
-        }
-        
-        // Capture fine-tuning controls for save action (need to be final for lambda)
-        // Since they're in a conditional block, we use a holder pattern
-        final JComboBox<String>[] finetuneResolutionHolder = new JComboBox[1];
-        final JSpinner[] finetuneEpochsHolder = new JSpinner[1];
-        final JComboBox<String>[] fineLRHolder = new JComboBox[1];
-        final JSpinner[] fineSplitHolder = new JSpinner[1];
-        
-        // Search for fine-tuning section and extract controls via client properties
-        for (java.awt.Component c : mainPanel.getComponents()) {
-            if (c instanceof JPanel) {
-                JPanel section = (JPanel) c;
-                Object resCombo = section.getClientProperty("resolutionCombo");
-                if (resCombo != null) {
-                    finetuneResolutionHolder[0] = (JComboBox<String>) resCombo;
-                    finetuneEpochsHolder[0] = (JSpinner) section.getClientProperty("epochsSpinner");
-                    fineLRHolder[0] = (JComboBox<String>) section.getClientProperty("lrCombo");
-                    fineSplitHolder[0] = (JSpinner) section.getClientProperty("splitSpinner");
-                    break;
-                }
-            }
-        }
-        
-        // =====================================================================
         // SCROLL PANE AND BUTTONS
         // =====================================================================
         JScrollPane scrollPane = new JScrollPane(mainPanel);
@@ -13540,33 +9533,8 @@ public class VideoAnnotationTool {
             config.setProperty("output.directory", outputField.getText().trim());
             config.setProperty("cache.flow.to.disk", String.valueOf(cacheFlowCheckbox.isSelected()));
             
-            // GPU selection (GPU mode only)
-            if (finalGpuSelectorCombo != null) {
-                int selectedGpuIdx = finalGpuSelectorCombo.getSelectedIndex();
-                String oldGpuSetting = config.getProperty("gpu.device", "auto");
-                String newGpuSetting;
-                if (selectedGpuIdx == 0) {
-                    newGpuSetting = "auto";
-                } else {
-                    newGpuSetting = String.valueOf(selectedGpuIdx - 1);  // Convert to 0-based GPU index
-                }
-                config.setProperty("gpu.device", newGpuSetting);
-                
-                // Warn user if GPU selection changed (requires restart)
-                if (!oldGpuSetting.equals(newGpuSetting)) {
-                    SwingUtilities.invokeLater(() -> {
-                        JOptionPane.showMessageDialog(configDialog,
-                            "GPU selection has changed.\n\n" +
-                            "Please restart the application for this change to take effect.",
-                            "GPU Change - Restart Required",
-                            JOptionPane.INFORMATION_MESSAGE);
-                    });
-                }
-            }
-            
             // Optical flow settings
             config.setProperty("flow.method", (String) flowMethodCombo.getSelectedItem());
-            if (finalModelCombo != null) config.setProperty("raft.model.size", (String) finalModelCombo.getSelectedItem());
             // DIS parameters
             config.setProperty("dis.downsample.factor", disDownsampleSpinner.getValue().toString());
             config.setProperty("dis.use.blob.detection", String.valueOf(disBlobDetectionCheckbox.isSelected()));
@@ -13576,17 +9544,6 @@ public class VideoAnnotationTool {
                     (int) TrackingParameters.DEFAULT_BLOB_SEARCH_RADIUS)));
             config.setProperty("dis.blob.radius", disBlobRadiusSpinner.getValue().toString());
             config.setProperty("dis.cache.video", String.valueOf(disCacheVideoCheckbox.isSelected()));
-            // LocoTrack DoG parameters (only saved if components exist - GPU mode only)
-            // These are read from config at runtime, so no need to save them in CPU mode
-            // Trackpy settings - native trackpy detection
-            config.setProperty("trackpy.diameter", tpDiameterSpinner.getValue().toString());
-            config.setProperty("trackpy.minmass", tpMinmassSpinner.getValue().toString());
-            config.setProperty("trackpy.search.range", searchRangeSpinner.getValue().toString());
-            config.setProperty("trackpy.memory", memorySpinner.getValue().toString());
-            config.setProperty("trackpy.require.persistent", String.valueOf(requirePersistentCheck.isSelected()));
-            config.setProperty("trackpy.smooth.factor", smoothFactorSpinner.getValue().toString());
-            config.setProperty("trackpy.flow.smoothing", flowSmoothingSpinner.getValue().toString());
-            config.setProperty("trackpy.kernel", (String) kernelCombo.getSelectedItem());
             config.setProperty("auto.compute.optical.flow", String.valueOf(autoComputeCheck.isSelected()));
             
             // Tracking settings
@@ -13596,14 +9553,6 @@ public class VideoAnnotationTool {
                 (Integer) localWindowSpinner.getValue(),
                 TrackingParameters.getLocalWindowMaximum(getVideoFrameCount(selectedTrackId)));
             config.setProperty("correction.local.window", String.valueOf(windowVal));
-            
-            // Fine-tuning settings (GPU mode only)
-            if (finetuneResolutionHolder[0] != null) {
-                config.setProperty("finetune.resolution", (String) finetuneResolutionHolder[0].getSelectedItem());
-                config.setProperty("finetune.epochs", finetuneEpochsHolder[0].getValue().toString());
-                config.setProperty("finetune.learning.rate", (String) fineLRHolder[0].getSelectedItem());
-                config.setProperty("finetune.train.split", fineSplitHolder[0].getValue().toString());
-            }
             
             saveConfig();
             handleTrackingModeChange(oldTrackingMode, newTrackingMode);
@@ -13759,30 +9708,11 @@ public class VideoAnnotationTool {
         methodContent.add(methodLabel, mgbc);
         mgbc.gridx = 1; mgbc.weightx = 0.65;
         
-        // Build flow method list based on execution mode with friendly names
-        String[] availableFlowMethods;
-        String defaultFlowMethod;
-        if (isCpuOnly) {
-            availableFlowMethods = new String[]{"DIS (Fast)", "DIS (Ultrafast)", "Trackpy (Particles)"};
-            defaultFlowMethod = "DIS (Fast)";
-        } else {
-            availableFlowMethods = new String[]{"RAFT (Original)", "DIS (Fast)", "DIS (Ultrafast)", "LocoTrack (Points)", "Trackpy (Particles)"};
-            defaultFlowMethod = "RAFT (Original)";
-        }
-        cfgFlowMethodCombo = createModernComboBox(availableFlowMethods);
-        
-        // Map saved internal name to display name
-        String savedMethod = config.getProperty("flow.method", isCpuOnly ? "dis" : "raft");
-        if (isCpuOnly && isGpuOnlyFlowMethod(savedMethod)) {
-            savedMethod = "dis";
-        }
-        String displayMethod = mapMethodToDisplay(savedMethod);
-        cfgFlowMethodCombo.setSelectedItem(displayMethod);
-        cfgFlowMethodCombo.setToolTipText("<html><b>RAFT:</b> Original deep learning method (GPU required)<br>" +
-            "<b>DIS:</b> Fast CPU-based dense motion<br>" +
-            "<b>DIS (Ultrafast):</b> Fastest DIS preset at full resolution — best accuracy across varied data<br>" +
-            "<b>LocoTrack:</b> AI point tracker with auto-detection (GPU required)<br>" +
-            "<b>Trackpy:</b> Traditional particle tracking for blobs</html>");
+        cfgFlowMethodCombo = createModernComboBox(new String[]{"DIS (Fast)", "DIS (Ultrafast)"});
+        cfgFlowMethodCombo.setSelectedItem(mapMethodToDisplay(getConfiguredFlowMethod()));
+        cfgFlowMethodCombo.setToolTipText("<html><b>DIS:</b> Dense motion on the CPU; set Downsample under Advanced Settings<br>" +
+            "(1 = full resolution, most accurate)<br>" +
+            "<b>DIS (Ultrafast):</b> Fastest DIS preset, always at full resolution</html>");
         methodContent.add(cfgFlowMethodCombo, mgbc);
         mrow++;
         
@@ -13805,27 +9735,6 @@ public class VideoAnnotationTool {
         JPanel advancedContent = (JPanel) ((BorderLayout) advancedSection.getLayout()).getLayoutComponent(BorderLayout.CENTER);
         advancedContent.setLayout(new BoxLayout(advancedContent, BoxLayout.Y_AXIS));
         
-        // --- RAFT Settings Panel (only shown in GPU mode) ---
-        JPanel raftPanel = null;
-        if (!isCpuOnly) {
-            raftPanel = createMethodSettingsPanel("RAFT Options");
-            GridBagConstraints rgbc = new GridBagConstraints();
-            rgbc.insets = new Insets(3, 3, 3, 3);
-            rgbc.fill = GridBagConstraints.HORIZONTAL;
-            
-            rgbc.gridx = 0; rgbc.gridy = 0; rgbc.weightx = 0.4;
-            raftPanel.add(createConfigLabel("Model Size:"), rgbc);
-            rgbc.gridx = 1; rgbc.weightx = 0.6;
-            cfgRaftModelCombo = createModernComboBox(new String[]{"large", "small"});
-            cfgRaftModelCombo.setSelectedItem(config.getProperty("raft.model.size", "large"));
-            cfgRaftModelCombo.setToolTipText("Large = more accurate, Small = faster");
-            raftPanel.add(cfgRaftModelCombo, rgbc);
-            
-            raftPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-            advancedContent.add(raftPanel);
-            advancedContent.add(Box.createVerticalStrut(6));
-        }
-        
         // --- DIS Settings Panel ---
         JPanel disPanel = createMethodSettingsPanel("DIS Options");
         GridBagConstraints dgbc = new GridBagConstraints();
@@ -13844,253 +9753,18 @@ public class VideoAnnotationTool {
         disPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
         advancedContent.add(disPanel);
         advancedContent.add(Box.createVerticalStrut(6));
-        
-        // --- LocoTrack/DoG Settings Panel (only shown in GPU mode) ---
-        JPanel locotrackPanel = null;
-        if (!isCpuOnly) {
-            locotrackPanel = createMethodSettingsPanel("LocoTrack Options");
-            GridBagConstraints tgbc = new GridBagConstraints();
-            tgbc.insets = new Insets(2, 3, 2, 3);
-            tgbc.fill = GridBagConstraints.HORIZONTAL;
-            
-            tgbc.gridx = 0; tgbc.gridy = 0; tgbc.weightx = 0.4;
-            locotrackPanel.add(createConfigLabel("Spot Radius:"), tgbc);
-            tgbc.gridx = 1; tgbc.weightx = 0.6;
-            cfgRadiusSpinner = new JSpinner(new SpinnerNumberModel(
-                Double.parseDouble(config.getProperty("locotrack.dog.radius", "2.5")), 0.5, 100.0, 0.5));
-            styleSpinner(cfgRadiusSpinner);
-            cfgRadiusSpinner.setToolTipText("Expected radius of objects in pixels");
-            locotrackPanel.add(cfgRadiusSpinner, tgbc);
-            
-            tgbc.gridx = 0; tgbc.gridy = 1;
-            locotrackPanel.add(createConfigLabel("Detection Threshold:"), tgbc);
-            tgbc.gridx = 1;
-            cfgDogThresholdSpinner = new JSpinner(new SpinnerNumberModel(
-                Double.parseDouble(config.getProperty("locotrack.dog.threshold", "0.0")), 0.0, 1000.0, 1.0));
-            styleSpinner(cfgDogThresholdSpinner);
-            cfgDogThresholdSpinner.setToolTipText("Minimum intensity for spot detection (0 = auto)");
-            locotrackPanel.add(cfgDogThresholdSpinner, tgbc);
-            
-            tgbc.gridx = 0; tgbc.gridy = 2; tgbc.gridwidth = 2;
-            cfgMedianFilterCheckbox = createStyledCheckbox("Apply noise filter");
-            cfgMedianFilterCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("locotrack.dog.median.filter", "false")));
-            cfgMedianFilterCheckbox.setToolTipText("Reduces noise before detection");
-            locotrackPanel.add(cfgMedianFilterCheckbox, tgbc);
-            
-            tgbc.gridy = 3;
-            cfgSubpixelCheckbox = createStyledCheckbox("Sub-pixel precision");
-            cfgSubpixelCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("locotrack.dog.subpixel", "true")));
-            cfgSubpixelCheckbox.setToolTipText("More accurate positioning (recommended)");
-            locotrackPanel.add(cfgSubpixelCheckbox, tgbc);
-            tgbc.gridwidth = 1;
-            
-            tgbc.gridx = 0; tgbc.gridy = 4;
-            locotrackPanel.add(createConfigLabel("Occlusion Sensitivity:"), tgbc);
-            tgbc.gridx = 1;
-            cfgOcclusionSpinner = new JSpinner(new SpinnerNumberModel(
-                Double.parseDouble(config.getProperty("locotrack.occlusion.threshold", "0.5")), 0.0, 1.0, 0.05));
-            styleSpinner(cfgOcclusionSpinner);
-            cfgOcclusionSpinner.setToolTipText("How aggressively to detect when objects disappear");
-            locotrackPanel.add(cfgOcclusionSpinner, tgbc);
-            
-            tgbc.gridx = 0; tgbc.gridy = 5;
-            locotrackPanel.add(createConfigLabel("Interpolation:"), tgbc);
-            tgbc.gridx = 1;
-            cfgLocotrackKernelCombo = createModernComboBox(new String[]{"gaussian_rbf", "gaussian", "thin_plate_spline", "idw", "wendland", "multiquadric"});
-            cfgLocotrackKernelCombo.setSelectedItem(config.getProperty("locotrack.kernel", "gaussian_rbf"));
-            cfgLocotrackKernelCombo.setToolTipText("Mathematical method for smooth motion estimation");
-            locotrackPanel.add(cfgLocotrackKernelCombo, tgbc);
-            
-            // Preview Detection button for LocoTrack/DoG
-            tgbc.gridx = 0; tgbc.gridy = 6; tgbc.gridwidth = 2;
-            JButton cfgLocoPreviewBtn = createAccentButton("Preview Detection", null);
-            cfgLocoPreviewBtn.setToolTipText("Preview detected spots on current frame");
-            cfgLocoPreviewBtn.addActionListener(e -> {
-                if (currentVideoPath == null) {
-                    JOptionPane.showMessageDialog(frame, "Please load a video first.", "No Video", JOptionPane.WARNING_MESSAGE);
-                    return;
-                }
-                cfgLocoPreviewBtn.setEnabled(false);
-                cfgLocoPreviewBtn.setText("Detecting...");
-                final double capturedRadius = (Double) cfgRadiusSpinner.getValue();
-                final int capturedFrame = currentSlice - 1;
-                new SwingWorker<List<double[]>, Void>() {
-                    @Override
-                    protected List<double[]> doInBackground() throws Exception {
-                        return generateDogPreview(capturedRadius, (Double) cfgDogThresholdSpinner.getValue(),
-                            cfgMedianFilterCheckbox.isSelected(), cfgSubpixelCheckbox.isSelected(),
-                            capturedFrame, viewMin, viewMax);
-                    }
-                    @Override
-                    protected void done() {
-                        cfgLocoPreviewBtn.setEnabled(true);
-                        cfgLocoPreviewBtn.setText("Preview Detection");
-                        try {
-                            List<double[]> spots = get();
-                            if (spots != null && !spots.isEmpty()) {
-                                enterPreviewMode("dog", spots, capturedRadius, null);
-                            } else {
-                                JOptionPane.showMessageDialog(frame, "No spots detected. Try adjusting parameters.", "No Spots", JOptionPane.WARNING_MESSAGE);
-                            }
-                        } catch (Exception ex) {
-                            JOptionPane.showMessageDialog(frame, "Preview error: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
-                        }
-                    }
-                }.execute();
-            });
-            locotrackPanel.add(cfgLocoPreviewBtn, tgbc);
-            tgbc.gridwidth = 1;
-            
-            locotrackPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-            advancedContent.add(locotrackPanel);
-            advancedContent.add(Box.createVerticalStrut(6));
-        }
-        
-        // --- Trackpy Settings Panel ---
-        JPanel trackpyPanel = createMethodSettingsPanel("Trackpy Options");
-        GridBagConstraints tpgbc = new GridBagConstraints();
-        tpgbc.insets = new Insets(2, 3, 2, 3);
-        tpgbc.fill = GridBagConstraints.HORIZONTAL;
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 0; tpgbc.weightx = 0.4;
-        trackpyPanel.add(createConfigLabel("Particle Size:"), tpgbc);
-        tpgbc.gridx = 1; tpgbc.weightx = 0.6;
-        cfgTpDiameterSpinner = new JSpinner(new SpinnerNumberModel(
-            Integer.parseInt(config.getProperty("trackpy.diameter", "11")), 3, 101, 2));
-        styleSpinner(cfgTpDiameterSpinner);
-        cfgTpDiameterSpinner.setToolTipText("Expected particle diameter in pixels (must be odd)");
-        trackpyPanel.add(cfgTpDiameterSpinner, tpgbc);
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 1;
-        trackpyPanel.add(createConfigLabel("Min Brightness:"), tpgbc);
-        tpgbc.gridx = 1;
-        cfgTpMinmassSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.minmass", "0")), 0.0, 100000.0, 100.0));
-        styleSpinner(cfgTpMinmassSpinner);
-        cfgTpMinmassSpinner.setToolTipText("Minimum total brightness of a particle (0 = auto)");
-        trackpyPanel.add(cfgTpMinmassSpinner, tpgbc);
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 2;
-        trackpyPanel.add(createConfigLabel("Max Movement:"), tpgbc);
-        tpgbc.gridx = 1;
-        cfgSearchRangeSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.search.range", "15")), 1, 100, 1));
-        styleSpinner(cfgSearchRangeSpinner);
-        cfgSearchRangeSpinner.setToolTipText("Maximum pixels a particle can move between frames");
-        trackpyPanel.add(cfgSearchRangeSpinner, tpgbc);
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 3;
-        trackpyPanel.add(createConfigLabel("Gap Tolerance:"), tpgbc);
-        tpgbc.gridx = 1;
-        cfgMemorySpinner = new JSpinner(new SpinnerNumberModel(
-            Integer.parseInt(config.getProperty("trackpy.memory", "5")), 0, 50, 1));
-        styleSpinner(cfgMemorySpinner);
-        cfgMemorySpinner.setToolTipText("How many frames a particle can disappear and reappear");
-        trackpyPanel.add(cfgMemorySpinner, tpgbc);
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 4; tpgbc.gridwidth = 2;
-        cfgRequirePersistentCheck = createStyledCheckbox("Filter short trajectories");
-        cfgRequirePersistentCheck.setSelected(Boolean.parseBoolean(config.getProperty("trackpy.require.persistent", "false")));
-        cfgRequirePersistentCheck.setToolTipText("Only keep particles that appear in multiple frames");
-        trackpyPanel.add(cfgRequirePersistentCheck, tpgbc);
-        tpgbc.gridwidth = 1;
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 5;
-        trackpyPanel.add(createConfigLabel("Smooth Factor:"), tpgbc);
-        tpgbc.gridx = 1;
-        cfgSmoothFactorSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.smooth.factor", "0.1")), 0.0, 1.0, 0.05));
-        styleSpinner(cfgSmoothFactorSpinner);
-        cfgSmoothFactorSpinner.setToolTipText("Trajectory smoothness (0 = raw, 1 = very smooth)");
-        trackpyPanel.add(cfgSmoothFactorSpinner, tpgbc);
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 6;
-        trackpyPanel.add(createConfigLabel("Motion Smooth:"), tpgbc);
-        tpgbc.gridx = 1;
-        cfgFlowSmoothingSpinner = new JSpinner(new SpinnerNumberModel(
-            Double.parseDouble(config.getProperty("trackpy.flow.smoothing", "15")), 1, 100, 1));
-        styleSpinner(cfgFlowSmoothingSpinner);
-        cfgFlowSmoothingSpinner.setToolTipText("Spatial smoothing of motion field");
-        trackpyPanel.add(cfgFlowSmoothingSpinner, tpgbc);
-        
-        tpgbc.gridx = 0; tpgbc.gridy = 7;
-        trackpyPanel.add(createConfigLabel("Interpolation:"), tpgbc);
-        tpgbc.gridx = 1;
-        String[] availableKernels = isCpuOnly 
-            ? new String[]{"gaussian_rbf", "thin_plate_spline", "multiquadric"}
-            : new String[]{"gaussian_rbf", "gaussian", "thin_plate_spline", "idw", "wendland", "multiquadric"};
-        cfgKernelCombo = createModernComboBox(availableKernels);
-        String savedKernel = config.getProperty("trackpy.kernel", "gaussian_rbf");
-        if (isCpuOnly && isGpuOnlyKernel(savedKernel)) {
-            savedKernel = "gaussian_rbf";
-        }
-        cfgKernelCombo.setSelectedItem(savedKernel);
-        cfgKernelCombo.setToolTipText("Mathematical method for smooth motion estimation");
-        trackpyPanel.add(cfgKernelCombo, tpgbc);
-        
-        // Preview Trajectories button for Trackpy
-        tpgbc.gridx = 0; tpgbc.gridy = 8; tpgbc.gridwidth = 2;
-        JButton cfgTrackpyPreviewBtn = createAccentButton("Preview Trajectories", null);
-        cfgTrackpyPreviewBtn.setToolTipText("Preview detected particle trajectories");
-        cfgTrackpyPreviewBtn.addActionListener(e -> {
-            if (currentVideoPath == null) {
-                JOptionPane.showMessageDialog(frame, "Please load a video first.", "No Video", JOptionPane.WARNING_MESSAGE);
-                return;
-            }
-            cfgTrackpyPreviewBtn.setEnabled(false);
-            cfgTrackpyPreviewBtn.setText("Tracking...");
-            final int capturedDiameter = (Integer) cfgTpDiameterSpinner.getValue();
-            final double capturedMinmass = (Double) cfgTpMinmassSpinner.getValue();
-            final double capturedSearchRange = (Double) cfgSearchRangeSpinner.getValue();
-            final int capturedMemory = (Integer) cfgMemorySpinner.getValue();
-            final boolean capturedRequirePersistent = cfgRequirePersistentCheck.isSelected();
-            new SwingWorker<Map<String, Object>, Void>() {
-                @Override
-                protected Map<String, Object> doInBackground() throws Exception {
-                    return generateTrackpyTrajectoryPreview(capturedDiameter, capturedMinmass,
-                        capturedSearchRange, capturedMemory, 0, -1, capturedRequirePersistent);
-                }
-                @SuppressWarnings("unchecked")
-                @Override
-                protected void done() {
-                    cfgTrackpyPreviewBtn.setEnabled(true);
-                    cfgTrackpyPreviewBtn.setText("Preview Trajectories");
-                    try {
-                        Map<String, Object> result = get();
-                        if (result != null) {
-                            List<Map<String, Object>> trajectories = (List<Map<String, Object>>) result.get("trajectories");
-                            Map<Integer, List<double[]>> detectionsPerFrame = (Map<Integer, List<double[]>>) result.get("detections_per_frame");
-                            if (trajectories != null && !trajectories.isEmpty()) {
-                                enterTrajectoryPreviewMode(trajectories, detectionsPerFrame,
-                                    trajectories.size(), capturedDiameter / 2.0, 0, -1, null);
-                            } else {
-                                JOptionPane.showMessageDialog(frame, "No trajectories detected. Try adjusting parameters.", "No Trajectories", JOptionPane.WARNING_MESSAGE);
-                            }
-                        }
-                    } catch (Exception ex) {
-                        JOptionPane.showMessageDialog(frame, "Preview error: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
-                    }
-                }
-            }.execute();
-        });
-        trackpyPanel.add(cfgTrackpyPreviewBtn, tpgbc);
-        tpgbc.gridwidth = 1;
-        
-        trackpyPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        advancedContent.add(trackpyPanel);
-        
-        // Capture final references for lambda
-        final JPanel finalRaftPanel = raftPanel;
-        final JPanel finalLocotrackPanel = locotrackPanel;
-        
-        // Show/hide panels based on flow method selection
+
+        // DIS Ultrafast has no options; say so instead of showing an empty section.
+        JLabel ultrafastNote = createConfigLabel(
+            "<html><i>DIS (Ultrafast) has no options: it always runs at full resolution.</i></html>");
+        ultrafastNote.setForeground(TEXT_SECONDARY);
+        ultrafastNote.setAlignmentX(Component.LEFT_ALIGNMENT);
+        advancedContent.add(ultrafastNote);
+
         Runnable updateMethodPanels = () -> {
-            String displayName = (String) cfgFlowMethodCombo.getSelectedItem();
-            String method = mapDisplayToMethod(displayName);
-            if (finalRaftPanel != null) finalRaftPanel.setVisible("raft".equals(method));
-            disPanel.setVisible("dis".equals(method));
-            if (finalLocotrackPanel != null) finalLocotrackPanel.setVisible("locotrack".equals(method));
-            trackpyPanel.setVisible("trackpy".equals(method));
+            boolean dis = "dis".equals(mapDisplayToMethod((String) cfgFlowMethodCombo.getSelectedItem()));
+            disPanel.setVisible(dis);
+            ultrafastNote.setVisible(!dis);
             advancedSection.revalidate();
             advancedSection.repaint();
         };
@@ -14129,7 +9803,6 @@ public class VideoAnnotationTool {
         cfgCorrectionMethodCombo.setSelectedItem(TrackingParameters.correctionMethodLabel(
             config.getProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND)));
         cfgCorrectionMethodCombo.setToolTipText("<html><b>Full-Blend:</b> Smooth motion-based correction<br>" +
-            "<b>Corridor-DP:</b> Optimal path search for drifting tracks<br>" +
             "<b>Blob-Assisted:</b> Snaps to detected particles<br>" +
             "<b>AnchorTrack:</b> Also matches what the object looks like at your clicks, so the<br>" +
             "track stays on fast, small or blinking objects with fewer corrections.<br>" +
@@ -14212,18 +9885,6 @@ public class VideoAnnotationTool {
             cfgLocalWindowSpinner.setEnabled(cfgLocalCorrectionCheckbox.isSelected());
         });
         
-        // Linear interpolation threshold
-        rgbc.gridx = 0; rgbc.gridy = rrow; rgbc.weightx = 0.35;
-        JLabel linearInterpLabel = createConfigLabel("Short Gap Interp:");
-        refinementContent.add(linearInterpLabel, rgbc);
-        rgbc.gridx = 1; rgbc.weightx = 0.65;
-        cfgLinearInterpThresholdSpinner = new JSpinner(new SpinnerNumberModel(
-            Integer.parseInt(config.getProperty("correction.linear.interp.threshold", "0")), 0, 100, 1));
-        styleSpinner(cfgLinearInterpThresholdSpinner);
-        cfgLinearInterpThresholdSpinner.setToolTipText("<html>If anchors are within N frames, use simple linear interpolation<br>instead of motion-based tracking. 0 = disabled.</html>");
-        refinementContent.add(cfgLinearInterpThresholdSpinner, rgbc);
-        rrow++;
-        
         // Blob detection for rough tracks
         rgbc.gridx = 0; rgbc.gridy = rrow; rgbc.gridwidth = 2;
         cfgBlobDetectionCheckbox = createStyledCheckbox("Use blob snapping for rough tracks");
@@ -14278,45 +9939,6 @@ public class VideoAnnotationTool {
         mainPanel.add(refinementSection);
         mainPanel.add(Box.createVerticalStrut(8));
         
-        // =====================================================================
-        // SECTION 5: Segmentation Overlay (SAT, with clearer naming)
-        // =====================================================================
-        JPanel segmentSection = createCollapsibleSection("Segmentation Overlay", false);
-        JPanel segmentContent = (JPanel) ((BorderLayout) segmentSection.getLayout()).getLayoutComponent(BorderLayout.CENTER);
-        segmentContent.setLayout(new BoxLayout(segmentContent, BoxLayout.Y_AXIS));
-        
-        // SAT Enable checkbox
-        JPanel satEnablePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        satEnablePanel.setOpaque(false);
-        satEnablePanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        satEnablePanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 30));
-        satCheckbox.setAlignmentX(Component.LEFT_ALIGNMENT);
-        satCheckbox.setText("Enable SAT");
-        satCheckbox.setToolTipText("Segmentation-Assisted Tracking: help tracking with threshold masks");
-        satEnablePanel.add(satCheckbox);
-        satEnablePanel.add(Box.createHorizontalStrut(10));
-        satAdjustButton.setAlignmentX(Component.LEFT_ALIGNMENT);
-        satAdjustButton.setText("Adjust Threshold");
-        satEnablePanel.add(satAdjustButton);
-        segmentContent.add(satEnablePanel);
-        segmentContent.add(Box.createVerticalStrut(6));
-        
-        // Show Mask checkbox
-        showMaskCheckbox.setAlignmentX(Component.LEFT_ALIGNMENT);
-        showMaskCheckbox.setText("Show threshold mask");
-        showMaskCheckbox.setToolTipText("Overlay the binary segmentation mask on the video");
-        segmentContent.add(showMaskCheckbox);
-        segmentContent.add(Box.createVerticalStrut(4));
-        
-        // Show Regions checkbox
-        showRegionsCheckbox.setAlignmentX(Component.LEFT_ALIGNMENT);
-        showRegionsCheckbox.setText("Show region boundaries");
-        showRegionsCheckbox.setToolTipText("Draw boundaries around detected regions");
-        segmentContent.add(showRegionsCheckbox);
-        
-        mainPanel.add(segmentSection);
-        mainPanel.add(Box.createVerticalStrut(8));
-        
         // Add change listeners to auto-save configuration
         addConfigPanelChangeListeners();
         
@@ -14334,34 +9956,24 @@ public class VideoAnnotationTool {
     }
     
     /**
-     * Maps internal flow method names to user-friendly display names.
-     * Also handles legacy display names that might be in old configs.
+     * Maps an internal flow method name to its display name. Methods RIPPLE no
+     * longer offers (RAFT, LocoTrack, Trackpy in an old config) show as DIS.
      */
     private String mapMethodToDisplay(String method) {
-        if (method == null) return "RAFT (Original)";
-        String lower = method.toLowerCase();
-        // Handle both internal names and legacy display names
-        if (lower.equals("raft") || lower.startsWith("raft ")) return "RAFT (Original)";
-        if (lower.equals("dis_fast") || lower.startsWith("dis_fast ") || lower.equals("dis (ultrafast)")) return "DIS (Ultrafast)";
-        if (lower.equals("dis") || lower.startsWith("dis ")) return "DIS (Fast)";
-        if (lower.equals("locotrack") || lower.startsWith("locotrack ")) return "LocoTrack (Points)";
-        if (lower.equals("trackpy") || lower.startsWith("trackpy ")) return "Trackpy (Particles)";
-        return method;
+        return "dis_fast".equals(mapDisplayToMethod(method)) ? "DIS (Ultrafast)" : "DIS (Fast)";
     }
-    
+
     /**
-     * Maps user-friendly display names back to internal method names.
-     * Also normalizes legacy display names or corrupted config values.
+     * Maps a display name, internal name or old config value to the internal
+     * method name: "dis_fast" for DIS Ultrafast, otherwise "dis".
      */
     private String mapDisplayToMethod(String display) {
-        if (display == null) return "raft";
-        String lower = display.toLowerCase();
-        if (lower.equals("raft") || lower.startsWith("raft ")) return "raft";
-        if (lower.equals("dis_fast") || lower.startsWith("dis_fast ") || lower.startsWith("dis (ultrafast)")) return "dis_fast";
-        if (lower.equals("dis") || lower.startsWith("dis ")) return "dis";
-        if (lower.equals("locotrack") || lower.startsWith("locotrack ")) return "locotrack";
-        if (lower.equals("trackpy") || lower.startsWith("trackpy ")) return "trackpy";
-        return display.toLowerCase();
+        if (display == null) return Constants.FLOW_METHOD_DIS;
+        String lower = display.toLowerCase().trim();
+        if (lower.equals("dis_fast") || lower.startsWith("dis_fast ") || lower.startsWith("dis (ultrafast)")) {
+            return "dis_fast";
+        }
+        return Constants.FLOW_METHOD_DIS;
     }
     
     /**
@@ -14718,28 +10330,8 @@ public class VideoAnnotationTool {
         // Optical flow settings - save internal name, not display name
         String displayMethod = (String) cfgFlowMethodCombo.getSelectedItem();
         config.setProperty("flow.method", mapDisplayToMethod(displayMethod));
-        if (cfgRaftModelCombo != null) config.setProperty("raft.model.size", (String) cfgRaftModelCombo.getSelectedItem());
         config.setProperty("dis.downsample.factor", cfgDisDownsampleSpinner.getValue().toString());
         
-        // LocoTrack DoG parameters (only if components exist - GPU mode only)
-        if (cfgRadiusSpinner != null) {
-            config.setProperty("locotrack.dog.radius", String.valueOf((Double) cfgRadiusSpinner.getValue()));
-            config.setProperty("locotrack.dog.threshold", cfgDogThresholdSpinner.getValue().toString());
-            config.setProperty("locotrack.dog.median.filter", String.valueOf(cfgMedianFilterCheckbox.isSelected()));
-            config.setProperty("locotrack.dog.subpixel", String.valueOf(cfgSubpixelCheckbox.isSelected()));
-            config.setProperty("locotrack.occlusion.threshold", cfgOcclusionSpinner.getValue().toString());
-            config.setProperty("locotrack.kernel", (String) cfgLocotrackKernelCombo.getSelectedItem());
-        }
-        
-        // Trackpy settings
-        config.setProperty("trackpy.diameter", cfgTpDiameterSpinner.getValue().toString());
-        config.setProperty("trackpy.minmass", cfgTpMinmassSpinner.getValue().toString());
-        config.setProperty("trackpy.search.range", cfgSearchRangeSpinner.getValue().toString());
-        config.setProperty("trackpy.memory", cfgMemorySpinner.getValue().toString());
-        config.setProperty("trackpy.require.persistent", String.valueOf(cfgRequirePersistentCheck.isSelected()));
-        config.setProperty("trackpy.smooth.factor", cfgSmoothFactorSpinner.getValue().toString());
-        config.setProperty("trackpy.flow.smoothing", cfgFlowSmoothingSpinner.getValue().toString());
-        config.setProperty("trackpy.kernel", (String) cfgKernelCombo.getSelectedItem());
         config.setProperty("auto.compute.optical.flow", String.valueOf(cfgAutoComputeCheck.isSelected()));
         
         // Blob detection settings (now separate)
@@ -14757,9 +10349,6 @@ public class VideoAnnotationTool {
             String.valueOf(TrackingParameters.normalizeObjectRadius(cfgObjectRadiusSpinner.getValue().toString())));
         config.setProperty(TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION,
             String.valueOf(cfgCropDetectionCheckbox.isSelected()));
-        
-        // Linear interpolation threshold (for short anchor segments)
-        config.setProperty("correction.linear.interp.threshold", cfgLinearInterpThresholdSpinner.getValue().toString());
         
         // Tracking settings
         config.setProperty("tracking.mode", newTrackingMode);
@@ -14787,34 +10376,9 @@ public class VideoAnnotationTool {
         // Environment settings are only in Advanced Configuration dialog
         // Not reloaded here
         
-        String savedMethod = config.getProperty("flow.method", isCpuOnly ? "dis" : "raft");
-        cfgFlowMethodCombo.setSelectedItem(mapMethodToDisplay(savedMethod));
-        if (cfgRaftModelCombo != null) cfgRaftModelCombo.setSelectedItem(config.getProperty("raft.model.size", "large"));
+        cfgFlowMethodCombo.setSelectedItem(mapMethodToDisplay(getConfiguredFlowMethod()));
         cfgDisDownsampleSpinner.setValue(Integer.parseInt(config.getProperty("dis.downsample.factor", "2")));
         
-        // LocoTrack DoG parameters (only if components exist - GPU mode only)
-        if (cfgRadiusSpinner != null) {
-            cfgRadiusSpinner.setValue(Double.parseDouble(config.getProperty("locotrack.dog.radius", "2.5")));
-            cfgDogThresholdSpinner.setValue(Double.parseDouble(config.getProperty("locotrack.dog.threshold", "0.0")));
-            cfgMedianFilterCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("locotrack.dog.median.filter", "false")));
-            cfgSubpixelCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("locotrack.dog.subpixel", "true")));
-            cfgOcclusionSpinner.setValue(Double.parseDouble(config.getProperty("locotrack.occlusion.threshold", "0.5")));
-            cfgLocotrackKernelCombo.setSelectedItem(config.getProperty("locotrack.kernel", "gaussian_rbf"));
-        }
-        
-        cfgTpDiameterSpinner.setValue(Integer.parseInt(config.getProperty("trackpy.diameter", "11")));
-        cfgTpMinmassSpinner.setValue(Double.parseDouble(config.getProperty("trackpy.minmass", "0")));
-        cfgSearchRangeSpinner.setValue(Double.parseDouble(config.getProperty("trackpy.search.range", "15")));
-        cfgMemorySpinner.setValue(Integer.parseInt(config.getProperty("trackpy.memory", "5")));
-        cfgRequirePersistentCheck.setSelected(Boolean.parseBoolean(config.getProperty("trackpy.require.persistent", "false")));
-        cfgSmoothFactorSpinner.setValue(Double.parseDouble(config.getProperty("trackpy.smooth.factor", "0.1")));
-        cfgFlowSmoothingSpinner.setValue(Double.parseDouble(config.getProperty("trackpy.flow.smoothing", "15")));
-        // Ensure saved kernel is available in current mode
-        String savedKernel = config.getProperty("trackpy.kernel", "gaussian_rbf");
-        if (isCpuOnly && isGpuOnlyKernel(savedKernel)) {
-            savedKernel = "gaussian_rbf";
-        }
-        cfgKernelCombo.setSelectedItem(savedKernel);
         cfgAutoComputeCheck.setSelected(Boolean.parseBoolean(config.getProperty("auto.compute.optical.flow", "true")));
         
         cfgBlobDetectionCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("dis.use.blob.detection", "false")));
@@ -14831,10 +10395,6 @@ public class VideoAnnotationTool {
             TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS, String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS))));
         cfgCropDetectionCheckbox.setSelected(Boolean.parseBoolean(config.getProperty(
             TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")));
-        
-        // Linear interpolation threshold
-        cfgLinearInterpThresholdSpinner.setValue(Integer.parseInt(
-            config.getProperty("correction.linear.interp.threshold", "0")));
         
         cfgTrackingModeCombo.setSelectedItem(config.getProperty("tracking.mode", "single-seed"));
         cfgLocalCorrectionCheckbox.setSelected(Boolean.parseBoolean(config.getProperty("correction.local.mode", "false")));
@@ -14876,33 +10436,17 @@ public class VideoAnnotationTool {
         
         // Combo boxes
         cfgFlowMethodCombo.addActionListener(autoSaveAction);
-        if (cfgRaftModelCombo != null) cfgRaftModelCombo.addActionListener(autoSaveAction);
-        if (cfgLocotrackKernelCombo != null) cfgLocotrackKernelCombo.addActionListener(autoSaveAction);
-        cfgKernelCombo.addActionListener(autoSaveAction);
         cfgTrackingModeCombo.addActionListener(autoSaveAction);
         
         // Spinners
         cfgDisDownsampleSpinner.addChangeListener(autoSaveChange);
-        if (cfgRadiusSpinner != null) cfgRadiusSpinner.addChangeListener(autoSaveChange);
-        if (cfgDogThresholdSpinner != null) cfgDogThresholdSpinner.addChangeListener(autoSaveChange);
-        if (cfgOcclusionSpinner != null) cfgOcclusionSpinner.addChangeListener(autoSaveChange);
-        cfgTpDiameterSpinner.addChangeListener(autoSaveChange);
-        cfgTpMinmassSpinner.addChangeListener(autoSaveChange);
-        cfgSearchRangeSpinner.addChangeListener(autoSaveChange);
-        cfgMemorySpinner.addChangeListener(autoSaveChange);
-        cfgSmoothFactorSpinner.addChangeListener(autoSaveChange);
-        cfgFlowSmoothingSpinner.addChangeListener(autoSaveChange);
         cfgLocalWindowSpinner.addChangeListener(autoSaveChange);
         cfgBlobSearchRadiusSpinner.addChangeListener(autoSaveChange);
         cfgBlobRadiusSpinner.addChangeListener(autoSaveChange);
         cfgObjectRadiusSpinner.addChangeListener(autoSaveChange);
         cfgCropDetectionCheckbox.addActionListener(autoSaveAction);
-        cfgLinearInterpThresholdSpinner.addChangeListener(autoSaveChange);
         
         // Checkboxes
-        if (cfgMedianFilterCheckbox != null) cfgMedianFilterCheckbox.addActionListener(autoSaveAction);
-        if (cfgSubpixelCheckbox != null) cfgSubpixelCheckbox.addActionListener(autoSaveAction);
-        cfgRequirePersistentCheck.addActionListener(autoSaveAction);
         cfgAutoComputeCheck.addActionListener(autoSaveAction);
         cfgLocalCorrectionCheckbox.addActionListener(autoSaveAction);
         cfgBlobDetectionCheckbox.addActionListener(autoSaveAction);
@@ -14971,10 +10515,6 @@ public class VideoAnnotationTool {
             // Pause timer for the track being deleted to properly accumulate time
             pauseTrackTimer(selectedTrackId);
             saveState("Delete " + selectedTrackId);
-            // Exit comparison mode if deleting the comparison track
-            if (smoothingComparisonMode && selectedTrackId.equals(smoothingComparisonTrackId)) {
-                exitSmoothingComparisonMode();
-            }
             trackAnnotations.remove(selectedTrackId);
             trackColors.remove(selectedTrackId);
             trackAnchors.remove(selectedTrackId);
@@ -14988,9 +10528,6 @@ public class VideoAnnotationTool {
             trackUntrimmedAnnotations.remove(selectedTrackId);
             trackUntrimmedAnchors.remove(selectedTrackId);
             trackTrimRange.remove(selectedTrackId);
-            // Clean up smoothing data
-            trackSmoothing.remove(selectedTrackId);
-            trackOriginalAnnotations.remove(selectedTrackId);
             // Clean up occlusion data
             trackOcclusionSegments.remove(selectedTrackId);
             if (deleteAllClips) {
@@ -15279,7 +10816,6 @@ public class VideoAnnotationTool {
                 }
             }
             int occludedFrames = calculateOccludedFrames(trackId);
-            boolean isSmoothed = trackSmoothing.getOrDefault(trackId, false);
             long totalTime = getTrackTotalTime(trackId); // Use live time including running timer
             
             // Create content panel with two rows: title + info line
@@ -15345,12 +10881,6 @@ public class VideoAnnotationTool {
                 JLabel lqBadge = createInfoBadge("👁 " + lqFrames + " " + occlusionTypeShortLabel(OCCLUSION_LOW_QUALITY),
                         occlusionTypeBadgeColor(OCCLUSION_LOW_QUALITY));
                 infoRow.add(lqBadge);
-            }
-            
-            // Smoothing badge
-            if (isSmoothed) {
-                JLabel smoothBadge = createInfoBadge("∿", new Color(0, 140, 140));
-                infoRow.add(smoothBadge);
             }
             
             // Optimized badge
@@ -15524,131 +11054,9 @@ public class VideoAnnotationTool {
                 });
             }
             
-            // Smoothing toggle button
-            JButton smoothButton = new JButton();
-            smoothButton.setPreferredSize(new Dimension(24, 24));
-            smoothButton.setBorderPainted(false);
-            smoothButton.setContentAreaFilled(false);
-            smoothButton.setFocusPainted(false);
-            smoothButton.setCursor(new Cursor(Cursor.HAND_CURSOR));
-            
-            final boolean isSmoothingEnabled = trackSmoothing.getOrDefault(trackId, false);
-            final int trackPointCount = frameMap.size();
-            final boolean canSmooth = trackPointCount >= 3;  // Need at least 3 points to smooth
-            
-            // Add right-click handler for comparison view
-            if (canSmooth) {
-                smoothButton.addMouseListener(new MouseAdapter() {
-                    @Override
-                    public void mousePressed(MouseEvent e) {
-                        if (e.isPopupTrigger() || SwingUtilities.isRightMouseButton(e)) {
-                            toggleSmoothingComparisonMode(currentTrackId);
-                        }
-                    }
-                    @Override
-                    public void mouseReleased(MouseEvent e) {
-                        if (e.isPopupTrigger()) {
-                            toggleSmoothingComparisonMode(currentTrackId);
-                        }
-                    }
-                });
-            }
-            
-            if (!canSmooth) {
-                // Track too short to smooth - show disabled icon
-                smoothButton.setToolTipText("Smoothing unavailable (need at least 3 points)");
-                smoothButton.setEnabled(false);
-                smoothButton.setIcon(new javax.swing.Icon() {
-                    @Override
-                    public void paintIcon(Component c, Graphics g, int x, int y) {
-                        Graphics2D g2 = (Graphics2D) g.create();
-                        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                        // Draw wave icon (grayed out)
-                        g2.setColor(new Color(100, 100, 100));
-                        g2.setStroke(new BasicStroke(2, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                        // Simple sine wave
-                        int[] xPoints = {x + 3, x + 8, x + 12, x + 17, x + 21};
-                        int[] yPoints = {y + 12, y + 6, y + 12, y + 18, y + 12};
-                        for (int i = 0; i < xPoints.length - 1; i++) {
-                            g2.drawLine(xPoints[i], yPoints[i], xPoints[i + 1], yPoints[i + 1]);
-                        }
-                        g2.dispose();
-                    }
-                    @Override public int getIconWidth() { return 24; }
-                    @Override public int getIconHeight() { return 24; }
-                });
-            } else if (isSmoothingEnabled) {
-                // Smoothing is ON - show smooth line icon (cyan/teal)
-                smoothButton.setToolTipText("<html>Trajectory smoothing: <b>ON</b><br>Click to disable | Right-click to compare</html>");
-                smoothButton.setIcon(new javax.swing.Icon() {
-                    @Override
-                    public void paintIcon(Component c, Graphics g, int x, int y) {
-                        Graphics2D g2 = (Graphics2D) g.create();
-                        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                        // Draw smooth curve icon (active/cyan)
-                        g2.setColor(new Color(0, 200, 200));
-                        g2.setStroke(new BasicStroke(2.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                        // Smooth curve (gentler wave)
-                        java.awt.geom.QuadCurve2D curve1 = new java.awt.geom.QuadCurve2D.Float(
-                            x + 3, y + 12, x + 9, y + 5, x + 12, y + 12);
-                        java.awt.geom.QuadCurve2D curve2 = new java.awt.geom.QuadCurve2D.Float(
-                            x + 12, y + 12, x + 15, y + 19, x + 21, y + 12);
-                        g2.draw(curve1);
-                        g2.draw(curve2);
-                        // Small checkmark indicator
-                        g2.setColor(new Color(100, 255, 100));
-                        g2.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                        g2.drawLine(x + 17, y + 3, x + 19, y + 5);
-                        g2.drawLine(x + 19, y + 5, x + 22, y + 1);
-                        g2.dispose();
-                    }
-                    @Override public int getIconWidth() { return 24; }
-                    @Override public int getIconHeight() { return 24; }
-                });
-                smoothButton.addActionListener(ev -> {
-                    saveState("Disable smoothing for " + currentTrackId);
-                    disableTrackSmoothing(currentTrackId);
-                    loadSliceImage();
-                    refreshAnnotationList();
-                    imageLabel.repaint();
-                    setStatus("Smoothing disabled for " + currentTrackId);
-                });
-            } else {
-                // Smoothing is OFF - show jagged line icon (gray)
-                smoothButton.setToolTipText("<html>Trajectory smoothing: <b>OFF</b><br>Click to enable | Right-click to compare</html>");
-                smoothButton.setIcon(new javax.swing.Icon() {
-                    @Override
-                    public void paintIcon(Component c, Graphics g, int x, int y) {
-                        Graphics2D g2 = (Graphics2D) g.create();
-                        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                        // Draw jagged wave icon (inactive/gray)
-                        g2.setColor(new Color(150, 150, 150));
-                        g2.setStroke(new BasicStroke(2, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                        // Jagged/noisy wave
-                        int[] xPoints = {x + 3, x + 6, x + 9, x + 12, x + 15, x + 18, x + 21};
-                        int[] yPoints = {y + 12, y + 5, y + 14, y + 8, y + 16, y + 10, y + 12};
-                        for (int i = 0; i < xPoints.length - 1; i++) {
-                            g2.drawLine(xPoints[i], yPoints[i], xPoints[i + 1], yPoints[i + 1]);
-                        }
-                        g2.dispose();
-                    }
-                    @Override public int getIconWidth() { return 24; }
-                    @Override public int getIconHeight() { return 24; }
-                });
-                smoothButton.addActionListener(ev -> {
-                    saveState("Enable smoothing for " + currentTrackId);
-                    enableTrackSmoothing(currentTrackId);
-                    loadSliceImage();
-                    refreshAnnotationList();
-                    imageLabel.repaint();
-                    setStatus("Smoothing enabled for " + currentTrackId);
-                });
-            }
-            
-            // Right panel for the smoothing toggle and action button
+            // Right panel for the action button
             JPanel rightPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 2, 0));
             rightPanel.setOpaque(false);
-            rightPanel.add(smoothButton);
             rightPanel.add(actionButton);
             
             // Assemble the row: content in center, buttons on right
@@ -15657,54 +11065,6 @@ public class VideoAnnotationTool {
             row.add(rightPanel, BorderLayout.EAST);
             
             annotationPanel.add(row);
-        }
-        
-        // Update fine-tune button state (GPU mode only)
-        // Enable only when: 
-        // 1. Video is loaded
-        // 2. We have at least MIN_TRACKS_FOR_FINETUNING tracks
-        // 3. ALL tracks are marked as complete
-        if (fineTuneButton != null) {
-            boolean canFineTune = false;
-            if (batchCoordinator.isEnabled()) {
-                fineTuneButton.setEnabled(false);
-                fineTuneButton.setToolTipText("Export merged annotations before fine-tuning");
-            } else {
-            if (imp != null && !trackAnnotations.isEmpty()) {
-                int minTracks = Constants.MIN_TRACKS_FOR_FINETUNING;
-                boolean hasEnoughTracks = trackAnnotations.size() >= minTracks;
-                // Count completed tracks
-                int completedCount = 0;
-                for (Boolean completed : trackCompleted.values()) {
-                    if (completed) completedCount++;
-                }
-                boolean allComplete = completedCount == trackAnnotations.size() 
-                    && !trackAnnotations.isEmpty();
-                canFineTune = hasEnoughTracks && allComplete;
-            }
-            fineTuneButton.setEnabled(canFineTune);
-            
-            // Update tooltip with current status
-            if (!canFineTune) {
-                if (imp == null) {
-                    fineTuneButton.setToolTipText("Load a video to enable fine-tuning");
-                } else if (trackAnnotations.isEmpty()) {
-                    fineTuneButton.setToolTipText("Create some tracks to enable fine-tuning");
-                } else if (trackAnnotations.size() < Constants.MIN_TRACKS_FOR_FINETUNING) {
-                    fineTuneButton.setToolTipText("Need at least " + Constants.MIN_TRACKS_FOR_FINETUNING + 
-                        " tracks (currently " + trackAnnotations.size() + ")");
-                } else {
-                    int completedCount = 0;
-                    for (Boolean completed : trackCompleted.values()) {
-                        if (completed) completedCount++;
-                    }
-                    int incomplete = trackAnnotations.size() - completedCount;
-                    fineTuneButton.setToolTipText("Mark all tracks complete (" + incomplete + " incomplete)");
-                }
-            } else {
-                fineTuneButton.setToolTipText("Fine-tune LocoTrack on " + trackAnnotations.size() + " completed tracks");
-            }
-            }
         }
         
         // Update batch complete button state - disabled when all selected tracks are already complete
@@ -16035,10 +11395,6 @@ public class VideoAnnotationTool {
         saveState("Delete " + toRemove.size() + " selected tracks");
         
         for (String trackId : toRemove) {
-            // Exit comparison mode if deleting the comparison track
-            if (smoothingComparisonMode && trackId.equals(smoothingComparisonTrackId)) {
-                exitSmoothingComparisonMode();
-            }
             trackAnnotations.remove(trackId);
             trackColors.remove(trackId);
             trackAnchors.remove(trackId);
@@ -16050,9 +11406,6 @@ public class VideoAnnotationTool {
             trackUntrimmedAnnotations.remove(trackId);
             trackUntrimmedAnchors.remove(trackId);
             trackTrimRange.remove(trackId);
-            // Clean up smoothing data
-            trackSmoothing.remove(trackId);
-            trackOriginalAnnotations.remove(trackId);
             // Clean up occlusion data
             trackOcclusionSegments.remove(trackId);
             
@@ -16104,11 +11457,6 @@ public class VideoAnnotationTool {
         
         saveState("Remove all tracks");
         
-        // Exit comparison mode if active (track will be deleted)
-        if (smoothingComparisonMode) {
-            exitSmoothingComparisonMode();
-        }
-        
         trackAnnotations.clear();
         trackColors.clear();
         trackAnchors.clear();
@@ -16120,9 +11468,6 @@ public class VideoAnnotationTool {
         trackUntrimmedAnnotations.clear();
         trackUntrimmedAnchors.clear();
         trackTrimRange.clear();
-        // Clean up smoothing data
-        trackSmoothing.clear();
-        trackOriginalAnnotations.clear();
         // Clean up occlusion data
         trackOcclusionSegments.clear();
         selectedTrackId = null;
@@ -16293,10 +11638,6 @@ public class VideoAnnotationTool {
         if (annotationRefreshTimer == null) {
             annotationRefreshTimer = new javax.swing.Timer(150, e -> {
                 refreshAnnotationList();
-                if (satEnabled) {
-                    generateSegmentationMask();
-                    imageLabel.repaint();
-                }
             });
             annotationRefreshTimer.setRepeats(false);
         }
@@ -16339,11 +11680,6 @@ public class VideoAnnotationTool {
         
         currentImage = ip.getBufferedImage();
         refreshOnionSkin();
-        
-        // Regenerate segmentation mask for current frame if SAT is enabled
-        if (satEnabled) {
-            generateSegmentationMask();
-        }
         
         imageLabel.repaint();
     }
@@ -16953,9 +12289,7 @@ public class VideoAnnotationTool {
     }
     
     /**
-     * Clear memory (flow cache + GPU models) before switching to a new flow method.
-     * This frees both RAM (cached flow arrays) and VRAM (GPU models like RAFT/LocoTrack).
-     * Called when switching between ANY flow methods (RAFT, LocoTrack, Trackpy, DIS).
+     * Free the engine's flow cache before another flow is computed or loaded.
      */
     private void clearMemoryBeforeSwitch() {
         if (!serverAvailable) {
@@ -17554,33 +12888,9 @@ public class VideoAnnotationTool {
             viewMin = null;
             viewMax = null;
             
-            // Clear SAT metadata when opening new file
-            satEnabled = false;
-            showRegionBoundaries = false;
-            showMask = false;
-            segmentationMask = null;
-            frameRegions.clear();
-            trackToRegion.clear();
-            framePixelToRegion.clear();
             trackAnchors.clear();
             trackOptimized.clear();
             trackSelected.clear();
-            
-            // Reset SAT UI controls
-            if (satCheckbox != null) {
-                satCheckbox.setSelected(false);
-            }
-            if (satAdjustButton != null) {
-                satAdjustButton.setEnabled(false);
-            }
-            if (showMaskCheckbox != null) {
-                showMaskCheckbox.setSelected(false);
-                showMaskCheckbox.setEnabled(false);
-            }
-            if (showRegionsCheckbox != null) {
-                showRegionsCheckbox.setSelected(false);
-                showRegionsCheckbox.setEnabled(false);
-            }
             
             // Setup frame slider
             frameSlider.setMinimum(1);
@@ -17748,10 +13058,8 @@ public class VideoAnnotationTool {
      * Find the most recent optical flow file for a given video and method.
      * CRITICAL: Only returns files that match the current working resolution.
      * Files have descriptive names with parameters, e.g.:
-     * - video_raft_WxH_optical_flow.npz
-     * - video_locotrack_WxH_r2.5_t0.00_kgau_fs15_ts0.10_seed0_optical_flow.npz
-     * - video_trackpy_WxH_r2.5_t0.00_sr15_m5_kgau_fs15_sf0.10_optical_flow.npz
      * - video_dis_WxH_ds2_optical_flow.npz
+     * - video_dis_fast_WxH_optical_flow.npz
      */
     private String getOpticalFlowPath(String videoPath) {
         if (videoPath == null) return null;
@@ -17803,8 +13111,6 @@ public class VideoAnnotationTool {
      * - RIPPLE_TRANSPORT: Explicit transport selection (unix|tcp)
      * - SOCKET_PATH: Unix domain socket path for IPC communication (unix)
      * - SOCKET_HOST / SOCKET_PORT: TCP connection settings (tcp)
-     * - MODEL_SIZE: RAFT model size (large/small)
-     * - CUDA_VISIBLE_DEVICES: GPU device selection (if specific GPU is configured)
      * @param pb The ProcessBuilder to configure
      */
     private void setServerEnvironmentVariables(ProcessBuilder pb) {
@@ -17815,29 +13121,15 @@ public class VideoAnnotationTool {
         env.put("SOCKET_PATH", resolveRippleSocketPath());
         env.put("SOCKET_HOST", config.getProperty("local.tcp.host", "127.0.0.1"));
         env.put("SOCKET_PORT", config.getProperty("local.tcp.port", "9876"));
-        env.put("MODEL_SIZE", config.getProperty("raft.model.size", "large"));
         env.put("RIPPLE_TRANSPORT", getTrackingTransport());
         // Python's output must be UTF-8: Windows pipes default to cp1252, which
         // cannot encode the symbols the scripts print.
         env.put("PYTHONIOENCODING", "utf-8");
         env.put("PYTHONUTF8", "1");
 
-        // GPU device selection: if a specific GPU is configured, set CUDA_VISIBLE_DEVICES
-        // This controls which GPU PyTorch will see and use
-        // Number GPUs like nvidia-smi (PCI order) so the index chosen in Settings,
-        // which comes from nvidia-smi, names the same card. CUDA's default order
-        // is fastest first, which differs on computers with mixed GPUs.
-        env.put("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-        String gpuDevice = config.getProperty("gpu.device", "auto").trim();
-        if (!gpuDevice.isEmpty() && !"auto".equalsIgnoreCase(gpuDevice)) {
-            env.put("CUDA_VISIBLE_DEVICES", gpuDevice);
-            env.put("SELECTED_GPU", gpuDevice);
-        }
-
         if (useWslBackend()) {
             // Windows environment variables reach WSL only when listed in WSLENV.
-            String forward = "CONDA_ENV:SOCKET_HOST:SOCKET_PORT:MODEL_SIZE:RIPPLE_TRANSPORT:PYTHONIOENCODING:PYTHONUTF8:CUDA_DEVICE_ORDER"
-                + (env.containsKey("CUDA_VISIBLE_DEVICES") ? ":CUDA_VISIBLE_DEVICES:SELECTED_GPU" : "");
+            String forward = "CONDA_ENV:SOCKET_HOST:SOCKET_PORT:RIPPLE_TRANSPORT:PYTHONIOENCODING:PYTHONUTF8";
             String existing = env.getOrDefault("WSLENV", "");
             env.put("WSLENV", existing.isEmpty() ? forward : existing + ":" + forward);
         }
@@ -18110,7 +13402,6 @@ public class VideoAnnotationTool {
                         serverAvailable = true;
                         serverWasRunningOnStart = true; // Mark that we started the server
                         setStatus("Tracking engine initialized successfully");
-                        warnIfEngineHasNoGpu();
                     } else {
                         // False return means cancelled during execution
                         return;
@@ -18140,7 +13431,6 @@ public class VideoAnnotationTool {
             serverWasRunningOnStart = true;
             serverAvailable = true;
             setStatus("Tracking engine is running");
-            warnIfEngineHasNoGpu();
         } else {
             // Server is not running, start it automatically (restartServer shows the status)
             restartServer(); // This will start the server asynchronously
@@ -18149,123 +13439,9 @@ public class VideoAnnotationTool {
         }
     }
     
-    /**
-     * Detect available GPUs by running a quick Python check.
-     * This is called on startup to populate the GPU selector.
-     * Runs in the background to avoid blocking the UI.
-     */
-    private void detectAvailableGpus() {
-        if (isCpuOnly) {
-            // In CPU mode, don't bother detecting GPUs
-            return;
-        }
-        
-        new SwingWorker<List<String[]>, Void>() {
-            @Override
-            protected List<String[]> doInBackground() throws Exception {
-                List<String[]> gpus = new ArrayList<>();
-                
-                // nvidia-smi lists every GPU (the engine only sees the one chosen in
-                // Settings) and needs no Python. Its numbering matches the engine's
-                // because the engine runs with CUDA_DEVICE_ORDER=PCI_BUS_ID.
-                try {
-                    Process process = new ProcessBuilder("nvidia-smi",
-                        "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits")
-                        .redirectErrorStream(true).start();
-                    List<String> lines = new ArrayList<>();
-                    try (BufferedReader reader = new BufferedReader(
-                            new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                        String line;
-                        while ((line = reader.readLine()) != null) {
-                            lines.add(line);
-                        }
-                    }
-                    if (!process.waitFor(20, TimeUnit.SECONDS)) {
-                        process.destroyForcibly();
-                    }
-                    gpus.addAll(parseNvidiaSmiGpus(lines));
-                } catch (Exception e) {
-                    System.err.println("GPU detection failed: " + e.getMessage());
-                }
-                
-                return gpus;
-            }
-            
-            @Override
-            protected void done() {
-                try {
-                    availableGpus = get();
-                    if (!availableGpus.isEmpty()) {
-                        System.out.println("Detected " + availableGpus.size() + " GPU(s):");
-                        for (String[] gpu : availableGpus) {
-                            System.out.println("  GPU " + gpu[0] + ": " + gpu[1] + " (" + gpu[2] + " GB)");
-                        }
-                    }
-                } catch (Exception e) {
-                    availableGpus = new ArrayList<>();
-                }
-            }
-        }.execute();
-    }
     
-    /** [index, name, memory GB] for each line of nvidia-smi --query-gpu=index,name,memory.total (MiB). */
-    static List<String[]> parseNvidiaSmiGpus(List<String> lines) {
-        List<String[]> gpus = new ArrayList<>();
-        for (String line : lines) {
-            String[] parts = line.split(",");
-            if (parts.length < 3) {
-                continue;
-            }
-            try {
-                int index = Integer.parseInt(parts[0].trim());
-                String name = String.join(",", Arrays.asList(parts).subList(1, parts.length - 1)).trim();
-                double gb = Double.parseDouble(parts[parts.length - 1].trim()) / 1024.0;
-                gpus.add(new String[]{String.valueOf(index), name, String.format(Locale.ROOT, "%.1f", gb)});
-            } catch (NumberFormatException ignored) {
-                // Not a GPU line (for example an error message).
-            }
-        }
-        return gpus;
-    }
 
     private volatile boolean engineStoppedForExit = false;
-    private volatile boolean gpuWarningShown = false;
-
-    /**
-     * In GPU mode, tell the user once if the tracking engine came up without a GPU
-     * (CPU-only PyTorch, an old driver, or a hidden GPU): RAFT and LocoTrack would
-     * otherwise just fail later.
-     */
-    private void warnIfEngineHasNoGpu() {
-        if (isCpuOnly || gpuWarningShown) {
-            return;
-        }
-        new SwingWorker<JSONObject, Void>() {
-            @Override
-            protected JSONObject doInBackground() throws Exception {
-                return requestServer(new JSONObject().put("command", "status"), false, 5_000);
-            }
-
-            @Override
-            protected void done() {
-                try {
-                    JSONObject status = get();
-                    if (!gpuWarningShown && "cpu".equals(status.optString("execution_mode"))) {
-                        gpuWarningShown = true;
-                        String problem = status.optString("gpu_problem", "");
-                        JOptionPane.showMessageDialog(frame,
-                            "RIPPLE is in GPU mode, but the tracking engine is running without a GPU,\n"
-                                + "so RAFT and LocoTrack are not available.\n\n"
-                                + (problem.isEmpty() ? "" : problem + "\n\n")
-                                + "DIS optical flow and TrackPy still work.",
-                            "GPU not available", JOptionPane.WARNING_MESSAGE);
-                    }
-                } catch (Exception ignored) {
-                    // Engine not reachable; startup reports that separately.
-                }
-            }
-        }.execute();
-    }
 
     /** Ask to save, stop the tracking engine and exit. Returns false if the user cancels. */
     private boolean exitApplication() {
@@ -18339,76 +13515,6 @@ public class VideoAnnotationTool {
         imageLabel.repaint();
     }
     
-    /**
-     * Zoom centered at mouse position in comparison mode.
-     * Accounts for the split view - converts mouse position to image coordinates
-     * based on which half of the screen the mouse is in.
-     */
-    private void zoomCenteredAtComparison(Point mousePos, double factor) {
-        if (currentImage == null || !smoothingComparisonMode) return;
-        
-        int imgW = currentImage.getWidth();
-        int imgH = currentImage.getHeight();
-        int panelW = imageLabel.getWidth();
-        int panelH = imageLabel.getHeight();
-        int halfW = panelW / 2;
-        int dividerWidth = 4;
-        
-        // Calculate scale (same as paintComparisonView)
-        double scaleX = (double)(halfW - 10) / imgW;
-        double scaleY = (double)(panelH - 60) / imgH;
-        double scale = Math.min(scaleX, scaleY) * zoomFactor;
-        
-        int scaledW = (int)(imgW * scale);
-        int scaledH = (int)(imgH * scale);
-        
-        // Determine which half the mouse is in
-        boolean isLeftHalf = mousePos.x < halfW;
-        
-        // Calculate base position for the relevant half
-        int baseX = isLeftHalf ? (halfW - scaledW) / 2 : (halfW + dividerWidth/2 + (halfW - scaledW) / 2);
-        int baseY = (panelH - scaledH) / 2 + 20;
-        
-        // Convert mouse position to image coordinates
-        // Mouse position relative to the image in that half
-        int relativeX = mousePos.x - baseX - (int)imageOffsetX;
-        int relativeY = mousePos.y - baseY - (int)imageOffsetY;
-        
-        // Image coordinates at mouse position
-        double pixelW = (double) scaledW / imgW;
-        double pixelH = (double) scaledH / imgH;
-        double imgX = relativeX / pixelW;
-        double imgY = relativeY / pixelH;
-        
-        // Update zoom factor with limits
-        double newZoom = zoomFactor * factor;
-        newZoom = Math.max(MIN_ZOOM, Math.min(newZoom, MAX_ZOOM));
-        
-        if (newZoom == zoomFactor) return;
-        zoomFactor = newZoom;
-        
-        // Recalculate scale with new zoom
-        scale = Math.min(scaleX, scaleY) * zoomFactor;
-        scaledW = (int)(imgW * scale);
-        scaledH = (int)(imgH * scale);
-        pixelW = (double) scaledW / imgW;
-        pixelH = (double) scaledH / imgH;
-        
-        // Calculate new base position
-        baseX = isLeftHalf ? (halfW - scaledW) / 2 : (halfW + dividerWidth/2 + (halfW - scaledW) / 2);
-        baseY = (panelH - scaledH) / 2 + 20;
-        
-        // Calculate new offset to keep the same image point under the mouse
-        // Target: mouse should be at the same image coordinates
-        int targetScreenX = (int)(imgX * pixelW);
-        int targetScreenY = (int)(imgY * pixelH);
-        
-        imageOffsetX = mousePos.x - baseX - targetScreenX;
-        imageOffsetY = mousePos.y - baseY - targetScreenY;
-        
-        // Simple repaint
-        imageLabel.repaint();
-    }
     
     /**
      * Clamps image offsets to ensure at least part of the image is always visible.
@@ -20119,8 +15225,6 @@ public class VideoAnnotationTool {
                     trackStartTime.remove(trackId);
                     trackCompleted.remove(trackId);
                     trackOcclusionSegments.remove(trackId);
-                    trackSmoothing.remove(trackId);
-                    trackOriginalAnnotations.remove(trackId);
                     trackUntrimmedAnnotations.remove(trackId);
                     trackUntrimmedAnchors.remove(trackId);
                     trackTrimRange.remove(trackId);
@@ -20782,8 +15886,6 @@ public class VideoAnnotationTool {
         trackUntrimmedAnchors.clear();
         trackTrimRange.clear();
         trackVisibleSegments.clear();  // Clear occlusion data
-        trackSmoothing.clear();  // Clear smoothing state
-        trackOriginalAnnotations.clear();  // Clear smoothing original data
         selectedTrackId = null;
     }
     
@@ -21292,745 +16394,17 @@ public class VideoAnnotationTool {
         return new double[]{vLo, vHi};
     }
     
-    private void adjustSegmentationThreshold() {
-        if (imp == null) {
-            JOptionPane.showMessageDialog(frame, "No video loaded.", "Error", JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-
-        // Initialize threshold values if not set
-        if (satThresholdMin == 0.0 && satThresholdMax == 255.0) {
-            ImageProcessor ip = imp.getProcessor();
-            double dataMin = ip.getMin();
-            double dataMax = ip.getMax();
-            satThresholdMin = dataMin;
-            satThresholdMax = dataMax;
-        }
-
-        final JDialog dlg = new JDialog(frame, "Segmentation Threshold (display only)", false);
-        dlg.setLayout(new BorderLayout());
-
-        ImageProcessor ip = imp.getProcessor();
-        double dataMin = ip.getMin();
-        double dataMax = ip.getMax();
-        if (!(dataMax > dataMin)) {
-            dataMin = 0.0;
-            dataMax = 255.0;
-        }
-        final double rangeMin = dataMin;
-        final double rangeMax = dataMax;
-
-        JPanel fields = new JPanel(new GridLayout(3, 3, 8, 8));
-        
-        JSlider minSlider = new JSlider(0, 1000);
-        minSlider.setValue((int)(1000 * (satThresholdMin - rangeMin) / (rangeMax - rangeMin)));
-        JTextField minField = new JTextField(String.format("%.1f", satThresholdMin), 8);
-        
-        JSlider maxSlider = new JSlider(0, 1000);
-        maxSlider.setValue((int)(1000 * (satThresholdMax - rangeMin) / (rangeMax - rangeMin)));
-        JTextField maxField = new JTextField(String.format("%.1f", satThresholdMax), 8);
-        
-        JSlider opacitySlider = new JSlider(0, 255, satMaskOpacity);
-        JTextField opacityField = new JTextField(String.valueOf(satMaskOpacity), 8);
-        
-        fields.add(new JLabel("Min Threshold:"));
-        fields.add(minSlider);
-        fields.add(minField);
-        fields.add(new JLabel("Max Threshold:"));
-        fields.add(maxSlider);
-        fields.add(maxField);
-        fields.add(new JLabel("Mask Opacity (0-255):"));
-        fields.add(opacitySlider);
-        fields.add(opacityField);
-
-        ChangeListener minSliderListener = e -> {
-            int val = minSlider.getValue();
-            satThresholdMin = rangeMin + val * (rangeMax - rangeMin) / 1000.0;
-            minField.setText(String.format("%.1f", satThresholdMin));
-            // Update mask in real-time when mask is visible
-            if (showMask) {
-                generateSegmentationMask();
-                imageLabel.repaint();
-            }
-        };
-
-        ChangeListener maxSliderListener = e -> {
-            int val = maxSlider.getValue();
-            satThresholdMax = rangeMin + val * (rangeMax - rangeMin) / 1000.0;
-            maxField.setText(String.format("%.1f", satThresholdMax));
-            // Update mask in real-time when mask is visible
-            if (showMask) {
-                generateSegmentationMask();
-                imageLabel.repaint();
-            }
-        };
-        
-        ChangeListener opacitySliderListener = e -> {
-            int val = opacitySlider.getValue();
-            satMaskOpacity = val;
-            opacityField.setText(String.valueOf(satMaskOpacity));
-            // Update mask in real-time when mask is visible
-            if (showMask) {
-                generateSegmentationMask();
-                imageLabel.repaint();
-            }
-        };
-
-        minSlider.addChangeListener(minSliderListener);
-        maxSlider.addChangeListener(maxSliderListener);
-        opacitySlider.addChangeListener(opacitySliderListener);
-
-        minField.addActionListener(e -> {
-            try {
-                double v = Double.parseDouble(minField.getText());
-                v = Math.max(rangeMin, Math.min(v, rangeMax));
-                satThresholdMin = v;
-                minSlider.setValue((int)(1000 * (v - rangeMin) / (rangeMax - rangeMin)));
-                // Update mask in real-time when mask is visible
-                if (showMask) {
-                    generateSegmentationMask();
-                    imageLabel.repaint();
-                }
-            } catch (NumberFormatException ex) {
-                minField.setText(String.format("%.1f", satThresholdMin));
-            }
-        });
-
-        maxField.addActionListener(e -> {
-            try {
-                double v = Double.parseDouble(maxField.getText());
-                v = Math.max(rangeMin, Math.min(v, rangeMax));
-                satThresholdMax = v;
-                maxSlider.setValue((int)(1000 * (v - rangeMin) / (rangeMax - rangeMin)));
-                // Update mask in real-time when mask is visible
-                if (showMask) {
-                    generateSegmentationMask();
-                    imageLabel.repaint();
-                }
-            } catch (NumberFormatException ex) {
-                maxField.setText(String.format("%.1f", satThresholdMax));
-            }
-        });
-        
-        opacityField.addActionListener(e -> {
-            try {
-                int v = Integer.parseInt(opacityField.getText());
-                v = Math.max(0, Math.min(v, 255));
-                satMaskOpacity = v;
-                opacitySlider.setValue(v);
-                // Update mask in real-time when mask is visible
-                if (showMask) {
-                    generateSegmentationMask();
-                    imageLabel.repaint();
-                }
-            } catch (NumberFormatException ex) {
-                opacityField.setText(String.valueOf(satMaskOpacity));
-            }
-        });
-
-        JPanel topPanel = new JPanel(new BorderLayout());
-        topPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        topPanel.add(fields, BorderLayout.CENTER);
-        
-        // Add connectivity structure parameters panel
-        JPanel connectivityPanel = new JPanel(new GridLayout(3, 3, 8, 8));
-        connectivityPanel.setBorder(BorderFactory.createTitledBorder("Connectivity Structure (h × w × t)"));
-        
-        JLabel widthLabel = new JLabel("Width (spatial X):");
-        JSlider widthSlider = new JSlider(1, 9, connectivityWidth);
-        widthSlider.setMajorTickSpacing(2);
-        widthSlider.setMinorTickSpacing(1);
-        widthSlider.setPaintTicks(true);
-        widthSlider.setSnapToTicks(true);
-        JTextField widthField = new JTextField(String.valueOf(connectivityWidth), 5);
-        
-        widthSlider.addChangeListener(ev -> {
-            // Ensure odd values only
-            int val = widthSlider.getValue();
-            if (val % 2 == 0) val++;
-            connectivityWidth = val;
-            widthField.setText(String.valueOf(connectivityWidth));
-            widthSlider.setValue(val);
-        });
-        
-        widthField.addActionListener(ev -> {
-            try {
-                int val = Integer.parseInt(widthField.getText());
-                // Ensure odd values only and within range
-                if (val % 2 == 0) val++;
-                val = Math.max(1, Math.min(val, 9));
-                connectivityWidth = val;
-                widthSlider.setValue(val);
-                widthField.setText(String.valueOf(val));
-            } catch (NumberFormatException ex) {
-                widthField.setText(String.valueOf(connectivityWidth));
-            }
-        });
-        
-        JLabel heightLabel = new JLabel("Height (spatial Y):");
-        JSlider heightSlider = new JSlider(1, 9, connectivityHeight);
-        heightSlider.setMajorTickSpacing(2);
-        heightSlider.setMinorTickSpacing(1);
-        heightSlider.setPaintTicks(true);
-        heightSlider.setSnapToTicks(true);
-        JTextField heightField = new JTextField(String.valueOf(connectivityHeight), 5);
-        
-        heightSlider.addChangeListener(ev -> {
-            // Ensure odd values only
-            int val = heightSlider.getValue();
-            if (val % 2 == 0) val++;
-            connectivityHeight = val;
-            heightField.setText(String.valueOf(connectivityHeight));
-            heightSlider.setValue(val);
-        });
-        
-        heightField.addActionListener(ev -> {
-            try {
-                int val = Integer.parseInt(heightField.getText());
-                // Ensure odd values only and within range
-                if (val % 2 == 0) val++;
-                val = Math.max(1, Math.min(val, 9));
-                connectivityHeight = val;
-                heightSlider.setValue(val);
-                heightField.setText(String.valueOf(val));
-            } catch (NumberFormatException ex) {
-                heightField.setText(String.valueOf(connectivityHeight));
-            }
-        });
-        
-        JLabel depthLabel = new JLabel("Depth (temporal):");
-        JSlider depthSlider = new JSlider(1, 5, connectivityDepth);
-        depthSlider.setMajorTickSpacing(1);
-        depthSlider.setPaintTicks(true);
-        depthSlider.setSnapToTicks(true);
-        JTextField depthField = new JTextField(String.valueOf(connectivityDepth), 5);
-        
-        depthSlider.addChangeListener(ev -> {
-            // Ensure odd values only
-            int val = depthSlider.getValue();
-            if (val % 2 == 0) val++;
-            connectivityDepth = val;
-            depthField.setText(String.valueOf(connectivityDepth));
-            depthSlider.setValue(val);
-        });
-        
-        depthField.addActionListener(ev -> {
-            try {
-                int val = Integer.parseInt(depthField.getText());
-                // Ensure odd values only and within range
-                if (val % 2 == 0) val++;
-                val = Math.max(1, Math.min(val, 5));
-                connectivityDepth = val;
-                depthSlider.setValue(val);
-                depthField.setText(String.valueOf(val));
-            } catch (NumberFormatException ex) {
-                depthField.setText(String.valueOf(connectivityDepth));
-            }
-        });
-        
-        connectivityPanel.add(widthLabel);
-        connectivityPanel.add(widthSlider);
-        connectivityPanel.add(widthField);
-        connectivityPanel.add(heightLabel);
-        connectivityPanel.add(heightSlider);
-        connectivityPanel.add(heightField);
-        connectivityPanel.add(depthLabel);
-        connectivityPanel.add(depthSlider);
-        connectivityPanel.add(depthField);
-        
-        JPanel topCombined = new JPanel();
-        topCombined.setLayout(new BoxLayout(topCombined, BoxLayout.Y_AXIS));
-        topCombined.add(topPanel);
-        topCombined.add(connectivityPanel);
-
-        JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        JButton autoButton = new JButton("Auto");
-        autoButton.addActionListener(e -> {
-            double[] percentiles = computePercentileWindow(ip, 0.1, 99.9, 5);
-            satThresholdMin = percentiles[0];
-            satThresholdMax = percentiles[1];
-            minSlider.setValue((int)(1000 * (satThresholdMin - rangeMin) / (rangeMax - rangeMin)));
-            maxSlider.setValue((int)(1000 * (satThresholdMax - rangeMin) / (rangeMax - rangeMin)));
-            minField.setText(String.format("%.1f", satThresholdMin));
-            maxField.setText(String.format("%.1f", satThresholdMax));
-            // Update mask in real-time when mask is visible
-            if (showMask) {
-                generateSegmentationMask();
-                imageLabel.repaint();
-            }
-        });
-
-        JButton resetButton = new JButton("Reset");
-        resetButton.addActionListener(e -> {
-            satThresholdMin = rangeMin;
-            satThresholdMax = rangeMax;
-            minSlider.setValue(0);
-            maxSlider.setValue(1000);
-            minField.setText(String.format("%.1f", satThresholdMin));
-            maxField.setText(String.format("%.1f", satThresholdMax));
-            // Update mask in real-time when mask is visible
-            if (showMask) {
-                generateSegmentationMask();
-                imageLabel.repaint();
-            }
-        });
-        
-        JButton recomputeButton = new JButton("Recompute Regions");
-        recomputeButton.setToolTipText("Recompute regions with current threshold and connectivity settings");
-        recomputeButton.addActionListener(e -> {
-            // Update mask if mask is visible
-            if (showMask) {
-                generateSegmentationMask();
-            }
-            // Always recompute regions when this button is clicked
-            if (satEnabled) {
-                precomputeAllRegions();
-            }
-        });
-
-        JButton closeButton = new JButton("Close");
-        closeButton.addActionListener(e -> {
-            dlg.dispose();
-        });
-        
-        // Add live preview checkboxes to the button panel
-        JCheckBox dialogShowMaskCheckbox = new JCheckBox("Show Mask", showMask);
-        dialogShowMaskCheckbox.setToolTipText("Toggle mask overlay visibility");
-        dialogShowMaskCheckbox.addActionListener(e -> {
-            showMask = dialogShowMaskCheckbox.isSelected();
-            if (showMaskCheckbox != null) {
-                showMaskCheckbox.setSelected(showMask);
-            }
-            imageLabel.repaint();
-        });
-        
-        JCheckBox dialogShowRegionsCheckbox = new JCheckBox("Show Regions", showRegionBoundaries);
-        dialogShowRegionsCheckbox.setToolTipText("Toggle region boundaries visibility");
-        dialogShowRegionsCheckbox.addActionListener(e -> {
-            showRegionBoundaries = dialogShowRegionsCheckbox.isSelected();
-            if (showRegionsCheckbox != null) {
-                showRegionsCheckbox.setSelected(showRegionBoundaries);
-            }
-            imageLabel.repaint();
-        });
-
-        buttonPanel.add(dialogShowMaskCheckbox);
-        buttonPanel.add(dialogShowRegionsCheckbox);
-        buttonPanel.add(new JSeparator(SwingConstants.VERTICAL));
-        buttonPanel.add(autoButton);
-        buttonPanel.add(resetButton);
-        buttonPanel.add(recomputeButton);
-        buttonPanel.add(closeButton);
-
-        dlg.add(topCombined, BorderLayout.CENTER);
-        dlg.add(buttonPanel, BorderLayout.SOUTH);
-        
-        // Apply dark theme styling
-        styleDialog(dlg);
-        
-        dlg.pack();
-        dlg.setLocationRelativeTo(frame);
-        
-        // Generate initial mask
-        generateSegmentationMask();
-        imageLabel.repaint();
-        
-        dlg.setVisible(true);
-    }
     
-    /**
-     * Generate a 3D connectivity structure based on user-defined dimensions.
-     * Similar to make_struct in pixel_connectivity.py
-     * 
-     * @return List of relative coordinate offsets [dx, dy, dt] representing the connectivity neighborhood
-     */
-    private List<int[]> generateConnectivityStructure() {
-        List<int[]> offsets = new ArrayList<>();
-        
-        int halfWidth = connectivityWidth / 2;
-        int halfHeight = connectivityHeight / 2;
-        int halfDepth = connectivityDepth / 2;
-        
-        // Generate all offsets within the structure bounds
-        for (int dt = -halfDepth; dt <= halfDepth; dt++) {
-            for (int dy = -halfHeight; dy <= halfHeight; dy++) {
-                for (int dx = -halfWidth; dx <= halfWidth; dx++) {
-                    // Skip the center point (0,0,0) as we don't need to check against itself
-                    if (dx == 0 && dy == 0 && dt == 0) continue;
-                    
-                    // Add this offset to the connectivity structure
-                    offsets.add(new int[]{dx, dy, dt});
-                }
-            }
-        }
-        
-        return offsets;
-    }
     
-    private void generateSegmentationMask() {
-        if (imp == null || currentImage == null) {
-            segmentationMask = null;
-            return;
-        }
-        
-        // Get current image processor
-        ImageProcessor ip = imp.getProcessor();
-        int width = ip.getWidth();
-        int height = ip.getHeight();
-        
-        // Create transparent green mask
-        segmentationMask = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-        
-        // Slicer3D-style transparent green: RGB(0, 255, 0) with user-adjustable alpha
-        // Pre-compute RGBA values for better performance (avoid creating Color objects)
-        final int maskRGBA = (satMaskOpacity << 24) | (0 << 16) | (255 << 8) | 0; // ARGB format: alpha, red, green, blue
-        final int transparentRGBA = 0;
-        
-        // OPTIMIZATION: Use int[] array for bulk pixel operations instead of setRGB per pixel
-        int[] pixels = new int[width * height];
-        
-        // Threshold comparisons as local variables (JIT optimization hint)
-        final double threshMin = satThresholdMin;
-        final double threshMax = satThresholdMax;
-        
-        // Apply threshold to generate visual mask - optimized single loop
-        int idx = 0;
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                float pixelValue = ip.getf(x, y);
-                pixels[idx++] = (pixelValue >= threshMin && pixelValue <= threshMax) ? maskRGBA : transparentRGBA;
-            }
-        }
-        
-        // Bulk set all pixels at once (much faster than per-pixel setRGB)
-        segmentationMask.setRGB(0, 0, width, height, pixels, 0, width);
-        
-        // Note: Region identification is now done globally in precomputeAllRegions()
-        // which follows the proper 4-step sequence: binarize -> label frame 1 -> 
-        // propagate through time -> filter non-persistent
-    }
     
 
     
-    private void precomputeAllRegions() {
-        if (imp == null || !satEnabled) return;
-        
-        setStatus("Computing segmentation regions for all frames...");
-        
-        SwingWorker<Void, Integer> worker = new SwingWorker<Void, Integer>() {
-            @Override
-            protected Void doInBackground() throws Exception {
-                int savedSlice = currentSlice;
-                
-                // Step 1: Generate binary masks for all frames
-                ImageProcessor ip = imp.getProcessor();
-                int width = ip.getWidth();
-                int height = ip.getHeight();
-                VideoBatchPlan.ClipRange satClip = batchCoordinator.isWork() ? batchCoordinator.workingRange() : null;
-                satVolumeOffset = satClip == null ? 0 : satClip.startFrame;
-                satVolumeFrames = satClip == null ? totalSlices : satClip.frameCount();
-                boolean[][][] binaryVolume = new boolean[satVolumeFrames][height][width];
-                
-                for (int i = 0; i < satVolumeFrames; i++) {
-                    int slice = satVolumeOffset + i + 1;
-                    imp.setSlice(slice);
-                    ip = imp.getProcessor();
-                    
-                    for (int y = 0; y < height; y++) {
-                        for (int x = 0; x < width; x++) {
-                            float pixelValue = ip.getf(x, y);
-                            binaryVolume[i][y][x] = (pixelValue >= satThresholdMin && pixelValue <= satThresholdMax);
-                        }
-                    }
-                    
-                    publish(((i + 1) * 25) / Math.max(1, satVolumeFrames));
-                }
-                
-                // Step 2: Label regions on frame 1 using 2D connectivity (spatial only)
-                publish(30);
-                setStatus("Labeling regions on frame 1...");
-                int[][][] labelVolume = new int[satVolumeFrames][height][width];
-                labelFirstFrame(binaryVolume, labelVolume, width, height);
-                
-                // Step 3: Propagate labels through time using 3D connectivity
-                publish(40);
-                setStatus("Propagating labels through time...");
-                propagateLabelsTemporally(binaryVolume, labelVolume, width, height);
-                
-                // Step 4: Filter non-persistent labels
-                publish(90);
-                setStatus("Filtering non-persistent regions...");
-                filterNonPersistentLabels(labelVolume, width, height);
-                
-                // Convert label volume to frameRegions and framePixelToRegion structures
-                publish(95);
-                convertLabelVolumeToRegions(labelVolume, width, height);
-                
-                // Restore original slice
-                currentSlice = savedSlice;
-                imp.setSlice(savedSlice);
-                
-                publish(100);
-                return null;
-            }
-            
-            @Override
-            protected void process(List<Integer> chunks) {
-                int progress = chunks.get(chunks.size() - 1);
-                setStatus("Computing regions: " + progress + "%");
-            }
-            
-            @Override
-            protected void done() {
-                setStatus("Regions computed for " + satVolumeFrames + " frames. " + 
-                          frameRegions.size() + " frames have segmented regions.");
-                loadSliceImage();
-                imageLabel.repaint();
-            }
-        };
-        
-        worker.execute();
-    }
     
-    /**
-     * Step 2: Label regions on frame 1 (frame 0) using 2D spatial connectivity only.
-     * This identifies initial regions without considering temporal propagation.
-     */
-    private void labelFirstFrame(boolean[][][] binaryVolume, int[][][] labelVolume, int width, int height) {
-        if (satVolumeFrames == 0) return;
-        
-        // Get spatial connectivity structure (only dx, dy where dt = 0)
-        List<int[]> connectivityOffsets = generateConnectivityStructure();
-        List<int[]> spatialOffsets = new ArrayList<>();
-        for (int[] offset : connectivityOffsets) {
-            if (offset[2] == 0) { // Only include same-frame offsets (dt = 0)
-                spatialOffsets.add(new int[]{offset[0], offset[1]});
-            }
-        }
-        
-        int currentLabel = 0;
-        boolean[][] visited = new boolean[height][width];
-        
-        // Flood-fill labeling on frame 0 (first frame)
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                if (binaryVolume[0][y][x] && !visited[y][x]) {
-                    currentLabel++;
-                    floodFill2D(binaryVolume[0], labelVolume[0], visited, x, y, 
-                               currentLabel, width, height, spatialOffsets);
-                }
-            }
-        }
-    }
     
-    /**
-     * 2D flood fill for initial labeling on frame 1.
-     */
-    private void floodFill2D(boolean[][] mask, int[][] labels, boolean[][] visited, 
-                            int startX, int startY, int label, int width, int height, 
-                            List<int[]> spatialOffsets) {
-        Stack<Point> stack = new Stack<>();
-        stack.push(new Point(startX, startY));
-        
-        while (!stack.isEmpty()) {
-            Point p = stack.pop();
-            int x = p.x;
-            int y = p.y;
-            
-            if (x < 0 || x >= width || y < 0 || y >= height) continue;
-            if (!mask[y][x] || visited[y][x]) continue;
-            
-            visited[y][x] = true;
-            labels[y][x] = label;
-            
-            // Use connectivity structure
-            for (int[] offset : spatialOffsets) {
-                int nx = x + offset[0];
-                int ny = y + offset[1];
-                stack.push(new Point(nx, ny));
-            }
-        }
-    }
     
-    /**
-     * Step 3: Propagate labels from frame 1 through all frames using 3D connectivity.
-     * A pixel in frame t gets the label from frame t-1 if:
-     * 1) It's part of the binary mask
-     * 2) It's connected via the 3D connectivity structure to a labeled neighbor in frame t-1
-     */
-    private void propagateLabelsTemporally(boolean[][][] binaryVolume, int[][][] labelVolume, 
-                                          int width, int height) {
-        List<int[]> connectivityOffsets = generateConnectivityStructure();
-        
-        // Process each frame sequentially from frame 1 onwards
-        for (int t = 1; t < satVolumeFrames; t++) {
-            // For each pixel in current frame
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    // Skip if not in mask or already labeled
-                    if (!binaryVolume[t][y][x] || labelVolume[t][y][x] != 0) continue;
-                    
-                    // Check all 3D connectivity neighbors (including temporal)
-                    for (int[] offset : connectivityOffsets) {
-                        int dx = offset[0];
-                        int dy = offset[1];
-                        int dt = offset[2];
-                        
-                        int neighborT = t + dt;
-                        int neighborY = y + dy;
-                        int neighborX = x + dx;
-                        
-                        // Check bounds
-                        if (neighborT < 0 || neighborT >= satVolumeFrames) continue;
-                        if (neighborX < 0 || neighborX >= width) continue;
-                        if (neighborY < 0 || neighborY >= height) continue;
-                        
-                        // If neighbor is labeled and in the mask, propagate that label
-                        if (binaryVolume[neighborT][neighborY][neighborX] && 
-                            labelVolume[neighborT][neighborY][neighborX] != 0) {
-                            labelVolume[t][y][x] = labelVolume[neighborT][neighborY][neighborX];
-                            break; // Found a label, stop searching
-                        }
-                    }
-                }
-            }
-        }
-    }
     
-    /**
-     * Step 4: Filter out labels that don't appear in all frames.
-     * Similar to remove_inconsistent_labels in pixel_connectivity.py
-     */
-    private void filterNonPersistentLabels(int[][][] labelVolume, int width, int height) {
-        // Build set of labels present in each frame
-        List<Set<Integer>> labelsPerFrame = new ArrayList<>();
-        for (int t = 0; t < satVolumeFrames; t++) {
-            Set<Integer> labelsInFrame = new HashSet<>();
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    int label = labelVolume[t][y][x];
-                    if (label > 0) {
-                        labelsInFrame.add(label);
-                    }
-                }
-            }
-            labelsPerFrame.add(labelsInFrame);
-        }
-        
-        // Find intersection: labels present in ALL frames
-        if (labelsPerFrame.isEmpty()) return;
-        
-        Set<Integer> persistentLabels = new HashSet<>(labelsPerFrame.get(0));
-        for (int i = 1; i < labelsPerFrame.size(); i++) {
-            persistentLabels.retainAll(labelsPerFrame.get(i));
-        }
-        
-        // Zero out non-persistent labels
-        for (int t = 0; t < satVolumeFrames; t++) {
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    int label = labelVolume[t][y][x];
-                    if (label > 0 && !persistentLabels.contains(label)) {
-                        labelVolume[t][y][x] = 0;
-                    }
-                }
-            }
-        }
-    }
     
-    /**
-     * Convert 3D label volume to the frameRegions and framePixelToRegion data structures.
-     */
-    private void convertLabelVolumeToRegions(int[][][] labelVolume, int width, int height) {
-        frameRegions.clear();
-        framePixelToRegion.clear();
-        
-        for (int t = 0; t < satVolumeFrames; t++) {
-            Map<Integer, SegmentedRegion> regionsInFrame = new HashMap<>();
-            int[][] pixelMap = new int[height][width];
-            
-            // First pass: create regions
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    int label = labelVolume[t][y][x];
-                    pixelMap[y][x] = label;
-                    
-                    if (label > 0) {
-                        SegmentedRegion region = regionsInFrame.get(label);
-                        if (region == null) {
-                            region = new SegmentedRegion(label);
-                            regionsInFrame.put(label, region);
-                        }
-                        region.addPixel(x, y);
-                    }
-                }
-            }
-            
-            // Compute centroids for all regions
-            for (SegmentedRegion region : regionsInFrame.values()) {
-                region.computeCentroid();
-            }
-            
-            frameRegions.put(t + satVolumeOffset, regionsInFrame);
-            framePixelToRegion.put(t + satVolumeOffset, pixelMap);
-        }
-    }
     
-    // Apply SAT constraints to tracked points
-    private Map<Integer, Point> applyRegionConstraints(String trackId, Map<Integer, Point> trackedPoints) {
-        if (!satEnabled || !trackToRegion.containsKey(trackId)) {
-            return trackedPoints; // No constraints if SAT disabled or track not in region
-        }
-        
-        int regionId = trackToRegion.get(trackId);
-        Map<Integer, Point> constrainedPoints = new HashMap<>();
-        
-        for (Map.Entry<Integer, Point> entry : trackedPoints.entrySet()) {
-            int frameIndex = entry.getKey();
-            Point originalPoint = entry.getValue();
-            
-            // Check if we have region data for this frame
-            if (!frameRegions.containsKey(frameIndex)) {
-                constrainedPoints.put(frameIndex, originalPoint);
-                continue;
-            }
-            
-            Map<Integer, SegmentedRegion> regions = frameRegions.get(frameIndex);
-            SegmentedRegion targetRegion = regions.get(regionId);
-            
-            if (targetRegion == null) {
-                // Region disappeared in this frame - keep original point
-                constrainedPoints.put(frameIndex, originalPoint);
-                continue;
-            }
-            
-            // Always snap to brightest pixel in the region for this frame
-            ImageProcessor ip = imp.getStack().getProcessor(frameIndex + 1);
-            Point brightestPoint = targetRegion.findBrightestPixel(ip);
-            
-            if (brightestPoint != null) {
-                constrainedPoints.put(frameIndex, brightestPoint);
-                if (!brightestPoint.equals(originalPoint)) {
-                    System.out.println("[SAT] Frame " + frameIndex + ": Snapped to brightest pixel from (" + 
-                                       originalPoint.x + "," + originalPoint.y + ") to (" + 
-                                       brightestPoint.x + "," + brightestPoint.y + ")");
-                }
-            } else {
-                // Fallback: if brightest pixel not found, use closest point in region
-                if (targetRegion.contains(originalPoint.x, originalPoint.y)) {
-                    constrainedPoints.put(frameIndex, originalPoint);
-                } else {
-                    Point constrainedPoint = targetRegion.findClosestPoint(originalPoint.x, originalPoint.y);
-                    constrainedPoints.put(frameIndex, constrainedPoint);
-                    System.out.println("[SAT] Frame " + frameIndex + ": Constrained point from (" + 
-                                       originalPoint.x + "," + originalPoint.y + ") to (" + 
-                                       constrainedPoint.x + "," + constrainedPoint.y + ")");
-                }
-            }
-        }
-        
-        return constrainedPoints;
-    }
     
     // =============================================
     // Modern Toolbar UI Components
@@ -23782,22 +18156,6 @@ public class VideoAnnotationTool {
         return false;
     }
 
-    private boolean allowBatchSat() {
-        if (batchCoordinator.allowsSat()) {
-            return true;
-        }
-        JOptionPane.showMessageDialog(
-            frame,
-            "SAT is only available while working on a clip.\nIt is disabled in preview and Entire video to save RAM.",
-            "SAT unavailable",
-            JOptionPane.INFORMATION_MESSAGE);
-        satEnabled = false;
-        if (satCheckbox != null) {
-            satCheckbox.setSelected(false);
-        }
-        return false;
-    }
-
     private void appendBatchFrameArgs(List<String> args) {
         VideoBatchPlan.ClipRange range = batchCoordinator.isWork() ? batchCoordinator.workingRange() : null;
         if (range == null || args == null) {
@@ -24054,7 +18412,6 @@ public class VideoAnnotationTool {
         snap.untrimmedAnchors.putAll(copyAnchorMap(trackUntrimmedAnchors));
         snap.completed.putAll(trackCompleted);
         snap.timeMs.putAll(trackTotalTime);
-        snap.smoothing.putAll(trackSmoothing);
         return snap;
     }
 
@@ -24069,7 +18426,6 @@ public class VideoAnnotationTool {
         trackUntrimmedAnchors.clear();
         trackCompleted.clear();
         trackTotalTime.clear();
-        trackSmoothing.clear();
         if (snap == null) {
             return;
         }
@@ -24083,13 +18439,11 @@ public class VideoAnnotationTool {
         trackUntrimmedAnchors.putAll(copyAnchorMap(snap.untrimmedAnchors));
         trackCompleted.putAll(snap.completed);
         trackTotalTime.putAll(snap.timeMs);
-        trackSmoothing.putAll(snap.smoothing);
         for (String trackId : trackAnnotations.keySet()) {
             trackAnchors.computeIfAbsent(trackId, k -> new ArrayList<>());
             trackOptimized.putIfAbsent(trackId, false);
             trackCompleted.putIfAbsent(trackId, false);
             trackTotalTime.putIfAbsent(trackId, 0L);
-            trackSmoothing.putIfAbsent(trackId, false);
             trackSelected.putIfAbsent(trackId, false);
             if (!trackColors.containsKey(trackId)) {
                 trackColors.put(trackId, generateRandomColor());
@@ -24278,10 +18632,6 @@ public class VideoAnnotationTool {
         args.add(config.getProperty("dis.blob.search.radius", "15"));
         args.add("--blob-radius");
         args.add(config.getProperty("dis.blob.radius", "5.0"));
-        args.add("--corridor-width");
-        args.add(config.getProperty("corridor.width", "adaptive"));
-        args.add("--linear-interp-threshold");
-        args.add(config.getProperty("correction.linear.interp.threshold", "0"));
         JSONObject response;
         try {
             response = runServerCommand(args);

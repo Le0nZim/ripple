@@ -45,6 +45,3 @@ In clip mode you can save:
 - Current clip: this clip's tracks (frame numbers stay global).
 - Merged entire video: one file for the whole movie. On a shared
   overlap frame, the most recently saved clip wins.
-
-Fine-tuning (GPU) needs a merged entire-video JSON. Export the merge
-first; Train is disabled while clip batching is active.

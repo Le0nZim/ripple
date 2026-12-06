@@ -7,10 +7,6 @@ ENV/
 
 target/
 
-locotrack_pytorch/weights/*.ckpt
-locotrack_pytorch/weights/*.pt
-locotrack_pytorch/weights/*.pth
-
 video/
 
 .git/lfs/

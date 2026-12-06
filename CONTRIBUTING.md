@@ -45,13 +45,12 @@ By participating in this project, you agree to maintain a respectful and inclusi
 1. **Create the conda environment:**
    ```bash
    conda env create -f conda/environment.yml
-   # Or for CPU-only:
-   conda env create -f conda/environment-cpu.yml
    ```
 
-2. **Activate the environment:**
+2. **Activate the environment and install the Python packages:**
    ```bash
    conda activate ripple-env
+   pip install -r requirements/requirements.txt
    ```
 
 3. **Build the Java application:**
@@ -142,7 +141,6 @@ When reporting bugs, please include:
    - Operating system and version
    - Java version (`java -version`)
    - Python version (`python --version`)
-   - GPU model (if applicable)
 
 2. **Steps to reproduce** the issue
 

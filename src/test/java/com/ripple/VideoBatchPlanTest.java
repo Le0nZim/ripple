@@ -106,20 +106,20 @@ class VideoBatchPlanTest {
     @Test
     void ramSuggestionUsesDownsampleAndBudget() {
         long available = 16L * 1024 * 1024 * 1024;
-        int raftClips = VideoBatchPlan.suggestedClipCount(
-            4000, 1024, 1024, "raft", 2, false, available);
+        int fullResClips = VideoBatchPlan.suggestedClipCount(
+            4000, 1024, 1024, "dis_fast", 2, false, available);
         int disClips = VideoBatchPlan.suggestedClipCount(
             4000, 1024, 1024, "dis", 2, false, available);
-        assertTrue(raftClips >= disClips);
-        assertTrue(raftClips >= 1);
+        assertTrue(fullResClips >= disClips);
+        assertTrue(fullResClips >= 1);
         assertTrue(VideoBatchPlan.flowBudgetBytes(available) <= (long) (available * 0.40));
         assertEquals(0, VideoBatchPlan.flowBudgetBytes(0));
     }
 
     @Test
     void float16HalvesEstimate() {
-        long full = VideoBatchPlan.estimateFlowBytes(100, 64, 64, "raft", 2, false);
-        long half = VideoBatchPlan.estimateFlowBytes(100, 64, 64, "raft", 2, true);
+        long full = VideoBatchPlan.estimateFlowBytes(100, 64, 64, "dis_fast", 2, false);
+        long half = VideoBatchPlan.estimateFlowBytes(100, 64, 64, "dis_fast", 2, true);
         assertEquals(full / 2, half);
     }
 
@@ -259,7 +259,7 @@ class VideoBatchPlanTest {
     void manifestRoundTrip(@TempDir Path tempDir) throws Exception {
         List<VideoBatchPlan.ClipRange> ranges = VideoBatchPlan.split(100, 3);
         VideoBatchManifest manifest = VideoBatchManifest.create(
-            "video.tif", ranges, 64, 48, 3, "video", "raft");
+            "video.tif", ranges, 64, 48, 3, "video", "dis");
         manifest.trackCounter = 4;
         manifest.markSaved(0, true);
         File file = VideoBatchManifest.fileFor(tempDir.toFile(), "video");
@@ -304,8 +304,8 @@ class VideoBatchPlanTest {
     @Test
     void flowFileTokenMatchesClip() {
         VideoBatchPlan.ClipRange clip = new VideoBatchPlan.ClipRange(0, 0, 839);
-        assertTrue(VideoBatchPlan.flowFileMatchesClip("video_raft_512x384_f0-839_optical_flow.npz", clip));
-        assertFalse(VideoBatchPlan.flowFileMatchesClip("video_raft_512x384_optical_flow.npz", clip));
+        assertTrue(VideoBatchPlan.flowFileMatchesClip("video_dis_512x384_ds2_f0-839_optical_flow.npz", clip));
+        assertFalse(VideoBatchPlan.flowFileMatchesClip("video_dis_512x384_ds2_optical_flow.npz", clip));
     }
 
     @Test

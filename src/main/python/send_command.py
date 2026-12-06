@@ -246,20 +246,14 @@ def parse_args():
         else:
             i += 1
     
-    # Post-processing: route compute_flow to the correct handler based on method
-    # The server has separate handlers: compute_flow (RAFT), compute_dis_flow, 
-    # compute_locotrack_flow, compute_trackpy_flow
+    # Route compute_flow to the engine's handler for the chosen method
+    # (DIS by default; DIS Ultrafast with --flow-method dis_fast).
     if command.get("command") == "compute_flow":
-        method = command.get("method", "raft")
-        if method == "dis":
-            command["command"] = "compute_dis_flow"
-        elif method == "dis_fast":
-            command["command"] = "compute_dis_fast_flow"
-        elif method == "locotrack":
-            command["command"] = "compute_locotrack_flow"
-        elif method == "trackpy":
-            command["command"] = "compute_trackpy_flow"
-        # else: keep as compute_flow for RAFT
+        method = str(command.get("method", "dis"))
+        routes = {"dis": "compute_dis_flow", "dis_fast": "compute_dis_fast_flow"}
+        if method not in routes:
+            raise ValueError(f"Unknown flow method '{method}'. Use dis or dis_fast.")
+        command["command"] = routes[method]
 
     # Post-processing: allow load_flow to work with either:
     #  1) explicit --flow-path
@@ -268,7 +262,7 @@ def parse_args():
         output_path = command.get("output_path")
         video_path = command.get("video_path")
         video_name = command.get("video_name")
-        method = str(command.get("method", "raft"))
+        method = str(command.get("method", "dis"))
         target_w = command.get("target_width")
         target_h = command.get("target_height")
 

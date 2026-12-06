@@ -18,10 +18,10 @@ class VideoBatchHelpersTest(unittest.TestCase):
         )
 
     def test_filename_range_filter(self):
-        self.assertTrue(video_batch.filename_matches_range("vid_raft_512x384_f0-839_optical_flow.npz", 0, 839))
-        self.assertFalse(video_batch.filename_matches_range("vid_raft_512x384_optical_flow.npz", 0, 839))
-        self.assertTrue(video_batch.filename_matches_range("vid_raft_512x384_optical_flow.npz", None, None))
-        self.assertFalse(video_batch.filename_matches_range("vid_raft_512x384_f0-839_optical_flow.npz", None, None))
+        self.assertTrue(video_batch.filename_matches_range("vid_dis_512x384_f0-839_optical_flow.npz", 0, 839))
+        self.assertFalse(video_batch.filename_matches_range("vid_dis_512x384_optical_flow.npz", 0, 839))
+        self.assertTrue(video_batch.filename_matches_range("vid_dis_512x384_optical_flow.npz", None, None))
+        self.assertFalse(video_batch.filename_matches_range("vid_dis_512x384_f0-839_optical_flow.npz", None, None))
 
     def test_slice_and_remap(self):
         import numpy as np

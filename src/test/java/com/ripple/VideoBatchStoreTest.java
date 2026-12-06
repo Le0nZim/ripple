@@ -31,7 +31,6 @@ class VideoBatchStoreTest {
         snap.optimized.put("Track1", true);
         snap.completed.put("Track1", true);
         snap.timeMs.put("Track1", 1234L);
-        snap.smoothing.put("Track1", true);
         List<int[]> occlusions = new ArrayList<>();
         occlusions.add(new int[]{12, 14, 2});
         snap.occlusions.put("Track1", occlusions);
@@ -53,7 +52,6 @@ class VideoBatchStoreTest {
         assertTrue(loaded.optimized.get("Track1"));
         assertTrue(loaded.completed.get("Track1"));
         assertEquals(1234L, loaded.timeMs.get("Track1"));
-        assertTrue(loaded.smoothing.get("Track1"));
         assertArrayEquals(new int[]{12, 14, 2}, loaded.occlusions.get("Track1").get(0));
         assertArrayEquals(new int[]{10, 20}, loaded.trimRange.get("Track1"));
         assertEquals(new Point(1, 2), loaded.untrimmedAnnotations.get("Track1").get(8));
@@ -67,7 +65,8 @@ class VideoBatchStoreTest {
             + "  \"tracks\": [{\n"
             + "    \"track_id\": \"Track3\",\n"
             + "    \"annotations\": [{\"frame\": 12, \"x\": 3, \"y\": 4}],\n"
-            + "    \"optimized\": false\n"
+            + "    \"optimized\": false,\n"
+            + "    \"smoothing\": true\n"
             + "  }]\n"
             + "}\n";
         File file = tempDir.resolve("legacy.json").toFile();
@@ -78,6 +77,5 @@ class VideoBatchStoreTest {
         assertEquals(new Point(3, 4), loaded.tracks.get("Track3").get(12));
         assertTrue(loaded.occlusions.isEmpty());
         assertFalse(loaded.completed.getOrDefault("Track3", false));
-        assertFalse(loaded.smoothing.getOrDefault("Track3", false));
     }
 }

@@ -10,8 +10,6 @@ setlocal EnableDelayedExpansion
 
 set "ASSUME_YES=%RIPPLE_ASSUME_YES%"
 if "%ASSUME_YES%"=="" set "ASSUME_YES=0"
-set "FORCE_CPU=0"
-set "FORCE_GPU=0"
 set "CHECK_ONLY=0"
 set "NO_LAUNCH=%RIPPLE_NO_LAUNCH%"
 if "%NO_LAUNCH%"=="" set "NO_LAUNCH=0"
@@ -20,8 +18,10 @@ if "%NO_LAUNCH%"=="" set "NO_LAUNCH=0"
 if "%~1"=="" goto args_done
 if /i "%~1"=="--yes" set "ASSUME_YES=1"
 if /i "%~1"=="-y" set "ASSUME_YES=1"
-if /i "%~1"=="--cpu" set "FORCE_CPU=1"
-if /i "%~1"=="--gpu" set "FORCE_GPU=1"
+REM RIPPLE no longer has a GPU mode. Older versions (and their updater) pass
+REM --cpu or --gpu, so accept them and carry on.
+if /i "%~1"=="--cpu" echo Note: --cpu is no longer needed; ignoring it.
+if /i "%~1"=="--gpu" echo Note: --gpu is no longer needed, RIPPLE runs on the CPU. Ignoring it.
 if /i "%~1"=="--check" set "CHECK_ONLY=1"
 if /i "%~1"=="--no-launch" set "NO_LAUNCH=1"
 if /i "%~1"=="--help" goto show_help
@@ -36,8 +36,6 @@ echo One-command RIPPLE setup for Windows. Missing JDK 17+, Maven, and
 echo Miniconda are downloaded into tools\ or %%USERPROFILE%%\miniconda3.
 echo.
 echo   --yes, -y       Install missing tools without prompting
-echo   --cpu           Force CPU mode
-echo   --gpu           Prefer GPU mode when an NVIDIA GPU is available
 echo   --check         Doctor mode: report tools, do not install or launch
 echo   --no-launch     Set up but do not start RIPPLE
 echo   --help, -h      Show this help
@@ -60,7 +58,7 @@ set "PS_BOOTSTRAP=%PROJECT_DIR%\scripts\lib\bootstrap_tools.ps1"
 set "TOOLCHAIN_CMD=%PROJECT_DIR%\tools\ripple-toolchain.cmd"
 set "PREFLIGHT_ENV=%PROJECT_DIR%\tools\ripple-preflight.env"
 
-echo [1/6] Checking system requirements...
+echo [1/4] Checking system requirements...
 echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action Preflight -ProjectDir "%PROJECT_DIR%"
@@ -202,95 +200,10 @@ if errorlevel 1 (
 echo   [OK] Maven found
 
 REM =============================================================================
-REM STEP 2: Detect GPU
+REM STEP 2: Setup Conda Environment
 REM =============================================================================
 echo.
-echo [2/6] Detecting GPU...
-
-set GPU_AVAILABLE=false
-nvidia-smi >nul 2>&1
-if not errorlevel 1 (
-    echo   [OK] NVIDIA GPU detected
-    set GPU_AVAILABLE=true
-) else (
-    echo   [INFO] No NVIDIA GPU detected
-)
-
-REM =============================================================================
-REM STEP 3: User Selection
-REM =============================================================================
-echo.
-echo [3/6] Installation mode selection...
-
-if "%FORCE_CPU%"=="1" goto mode_forced_cpu
-if "%FORCE_GPU%"=="1" goto mode_forced_gpu
-if not "%GPU_AVAILABLE%"=="true" goto mode_no_gpu
-if "%ASSUME_YES%"=="1" goto mode_auto_gpu
-
-echo.
-echo   Please select installation mode:
-echo.
-echo     [1] GPU mode ^(recommended^)
-echo         - Full functionality: RAFT, LocoTrack, TrackPy, DIS
-echo         - Requires NVIDIA GPU with CUDA support
-echo.
-echo     [2] CPU mode
-echo         - Limited functionality: TrackPy, DIS optical flow
-echo         - Works on any system
-echo.
-
-:choice_loop
-set "choice="
-set /p "choice=  Enter your choice [1/2]: "
-if "!choice!"=="1" goto mode_chose_gpu
-if "!choice!"=="2" goto mode_chose_cpu
-echo   [ERROR] Invalid choice. Please enter 1 or 2.
-goto choice_loop
-
-:mode_chose_gpu
-set "GPU_MODE=gpu"
-echo.
-echo   [OK] GPU mode selected
-goto conda_setup
-
-:mode_chose_cpu
-set "GPU_MODE=cpu"
-echo.
-echo   [OK] CPU mode selected
-goto conda_setup
-
-:mode_auto_gpu
-set "GPU_MODE=gpu"
-echo   [OK] GPU mode selected ^(--yes with an NVIDIA GPU^)
-goto conda_setup
-
-:mode_forced_cpu
-set "GPU_MODE=cpu"
-echo   [OK] CPU mode selected ^(--cpu^)
-goto conda_setup
-
-:mode_forced_gpu
-if not "%GPU_AVAILABLE%"=="true" goto mode_forced_gpu_missing
-set "GPU_MODE=gpu"
-echo   [OK] GPU mode selected ^(--gpu^)
-goto conda_setup
-
-:mode_forced_gpu_missing
-set "GPU_MODE=cpu"
-echo   [!] --gpu requested but no NVIDIA GPU found; using CPU mode
-goto conda_setup
-
-:mode_no_gpu
-set "GPU_MODE=cpu"
-echo   CPU mode will be used ^(no NVIDIA GPU available^)
-echo   Note: RAFT and LocoTrack require an NVIDIA GPU
-
-:conda_setup
-REM =============================================================================
-REM STEP 4: Setup Conda Environment
-REM =============================================================================
-echo.
-echo [4/6] Setting up conda environment...
+echo [2/4] Setting up conda environment...
 
 call conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main >nul 2>&1
 call conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r >nul 2>&1
@@ -301,18 +214,10 @@ call conda env list | findstr /C:"%CONDA_ENV_NAME%" >nul 2>&1
 if errorlevel 1 (
     echo   Creating new environment '%CONDA_ENV_NAME%'...
     set "ENV_CREATED=1"
-    if "%GPU_MODE%"=="gpu" (
-        if exist "conda\environment.yml" (
-            call conda env create -f conda\environment.yml -n %CONDA_ENV_NAME% -y
-        ) else (
-            call conda create -n %CONDA_ENV_NAME% python=3.11 pip -y
-        )
+    if exist "conda\environment.yml" (
+        call conda env create -f conda\environment.yml -n %CONDA_ENV_NAME% -y
     ) else (
-        if exist "conda\environment-cpu.yml" (
-            call conda env create -f conda\environment-cpu.yml -n %CONDA_ENV_NAME% -y
-        ) else (
-            call conda create -n %CONDA_ENV_NAME% python=3.11 pip -y
-        )
+        call conda create -n %CONDA_ENV_NAME% python=3.11 pip -y
     )
     if errorlevel 1 (
         echo   [ERROR] Failed to create conda environment.
@@ -334,21 +239,21 @@ if errorlevel 1 (
 )
 
 REM =============================================================================
-REM STEP 5: Install Dependencies
+REM STEP 3: Install Dependencies
 REM =============================================================================
 echo.
-echo [5/6] Installing dependencies...
+echo [3/4] Installing dependencies...
 
 REM A new environment has none of the packages yet: install them without checking.
 set "ENV_STATUS=2"
 if "%ENV_CREATED%"=="1" goto env_status_known
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action ValidateConda -ProjectDir "%PROJECT_DIR%" -GpuMode "%GPU_MODE%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action ValidateConda -ProjectDir "%PROJECT_DIR%"
 set "ENV_STATUS=%ERRORLEVEL%"
 :env_status_known
 if "%ENV_STATUS%"=="0" (
     echo   [OK] Dependencies already installed
 ) else if "%ENV_STATUS%"=="2" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action RepairConda -ProjectDir "%PROJECT_DIR%" -GpuMode "%GPU_MODE%"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action RepairConda -ProjectDir "%PROJECT_DIR%"
     if errorlevel 1 (
         echo   [ERROR] Failed to install Python dependencies.
         pause
@@ -359,12 +264,13 @@ if "%ENV_STATUS%"=="0" (
     pause
     exit /b 1
 )
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action NoteUnusedPackages -ProjectDir "%PROJECT_DIR%"
 
 REM =============================================================================
-REM STEP 6: Build and Launch
+REM STEP 4: Build and Launch
 REM =============================================================================
 echo.
-echo [6/6] Building and launching RIPPLE...
+echo [4/4] Building and launching RIPPLE...
 
 if exist "%TOOLCHAIN_CMD%" call "%TOOLCHAIN_CMD%"
 
@@ -448,7 +354,6 @@ echo     if exist "^^!CONDA_DIR^^!\Scripts\activate.bat" call "^^!CONDA_DIR^^!\S
 echo ^)
 echo.
 echo call conda activate %CONDA_ENV_NAME%
-echo set RIPPLE_MODE=%GPU_MODE%
 echo java -jar target\ripple.jar
 echo if errorlevel 1 ^(
 echo     echo.
@@ -471,8 +376,6 @@ echo   Launch options:
 echo     1. Double-click RIPPLE.bat in this folder
 echo     2. Use the desktop shortcut
 echo.
-echo   Mode: %GPU_MODE%
-echo.
 
 if "%NO_LAUNCH%"=="1" (
     echo Setup finished without launching (--no-launch^).
@@ -483,7 +386,6 @@ if "%NO_LAUNCH%"=="1" (
 echo RIPPLE is ready! Launching now...
 echo.
 
-set RIPPLE_MODE=%GPU_MODE%
 java -jar target\ripple.jar
 
 if errorlevel 1 (

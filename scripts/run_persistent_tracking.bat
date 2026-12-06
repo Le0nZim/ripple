@@ -12,7 +12,7 @@ REM   Every other command (compute_flow, track_seed, track_anchors, load_flow,
 REM   clear_cache, clear_memory, optimize_tracks, ping, ...) is forwarded to
 REM   send_command.py after making sure the server is running.
 REM
-REM Environment overrides: SOCKET_HOST, SOCKET_PORT, CONDA_ENV, MODEL_SIZE,
+REM Environment overrides: SOCKET_HOST, SOCKET_PORT, CONDA_ENV,
 REM   LOG_FILE, PID_FILE, SERVER_SCRIPT, SEND_CMD_SCRIPT,
 REM   RIPPLE_SERVER_START_TIMEOUT (seconds, default 180)
 REM
@@ -31,7 +31,6 @@ if not defined SOCKET_PORT set "SOCKET_PORT=9876"
 if not defined SERVER_SCRIPT set "SERVER_SCRIPT=%PROJECT_DIR%\src\main\python\tracking_server.py"
 if not defined SEND_CMD_SCRIPT set "SEND_CMD_SCRIPT=%PROJECT_DIR%\src\main\python\send_command.py"
 if not defined CONDA_ENV set "CONDA_ENV=ripple-env"
-if not defined MODEL_SIZE set "MODEL_SIZE=large"
 if not defined LOG_FILE set "LOG_FILE=%TEMP%\ripple-env.log"
 if not defined PID_FILE set "PID_FILE=%TEMP%\ripple-env.pid"
 if not defined RIPPLE_SERVER_START_TIMEOUT set "RIPPLE_SERVER_START_TIMEOUT=180"
@@ -133,7 +132,7 @@ REM Start fully detached with PowerShell. Paths are read from environment
 REM variables, so spaces, parentheses, or apostrophes in them cannot break the
 REM command. The new process id is written to PID_FILE.
 del "%PID_FILE%" 2>nul
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[char]34; $a=$q+$env:SERVER_SCRIPT+$q+' --tcp-host '+$env:SOCKET_HOST+' --tcp-port '+$env:SOCKET_PORT+' --model '+$env:MODEL_SIZE+' --device auto'; $p=Start-Process -FilePath $env:CONDA_PYTHON -ArgumentList $a -RedirectStandardOutput $env:ACTUAL_LOG_FILE -RedirectStandardError ($env:ACTUAL_LOG_FILE+'.err') -WindowStyle Hidden -PassThru; $p.Id" > "%PID_FILE%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$q=[char]34; $a=$q+$env:SERVER_SCRIPT+$q+' --tcp-host '+$env:SOCKET_HOST+' --tcp-port '+$env:SOCKET_PORT; $p=Start-Process -FilePath $env:CONDA_PYTHON -ArgumentList $a -RedirectStandardOutput $env:ACTUAL_LOG_FILE -RedirectStandardError ($env:ACTUAL_LOG_FILE+'.err') -WindowStyle Hidden -PassThru; $p.Id" > "%PID_FILE%"
 set "SERVER_PID="
 if exist "%PID_FILE%" set /p SERVER_PID=<"%PID_FILE%"
 if not defined SERVER_PID (
@@ -142,7 +141,7 @@ if not defined SERVER_PID (
 )
 
 REM The first start after an install or reboot can take a minute or more while
-REM PyTorch and OpenCV load (Windows Defender scans them). Wait patiently, but
+REM NumPy and OpenCV load (Windows Defender scans them). Wait patiently, but
 REM stop at once if the Python process has exited.
 echo [INFO] Waiting for server to start...
 set /a WAIT_COUNT=0

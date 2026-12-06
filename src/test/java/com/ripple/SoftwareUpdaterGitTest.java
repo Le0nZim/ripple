@@ -224,21 +224,24 @@ class SoftwareUpdaterGitTest {
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyScriptTreatsUnknownModeAsCpu() throws Exception {
-        Path install = createScriptInstall("apply-mode");
-        CommandResult ran = runApply(install, "", "not-a-mode");
-        assertEquals(0, ran.exitCode, ran.output);
-        assertTrue(ran.output.contains("Mode: cpu"), ran.output);
+    void applyScriptIgnoresTheModeArgumentOfOlderVersions() throws Exception {
+        // RIPPLE versions with a GPU mode pass "cpu" or "gpu"; the app now passes nothing.
+        for (String mode : List.of("gpu", "cpu", "not-a-mode", "")) {
+            Path install = createScriptInstall("apply-mode-" + (mode.isEmpty() ? "none" : mode));
+            CommandResult ran = runApply(install, "", mode);
+            assertEquals(0, ran.exitCode, ran.output);
+            assertFalse(ran.output.contains("Mode:"), ran.output);
+        }
     }
 
     @Test
     @EnabledOnOs({OS.LINUX, OS.MAC})
-    void applyScriptKeepsGpuModeAndNeedsNoGit() throws Exception {
+    void applyScriptNeedsNoGit() throws Exception {
         // A ZIP install: no .git folder. The script must not require git.
         Path install = createScriptInstall("apply-zip");
-        CommandResult ran = runApply(install, "", "gpu");
+        CommandResult ran = runApply(install, "", "");
         assertEquals(0, ran.exitCode, ran.output);
-        assertTrue(ran.output.contains("Mode: gpu"), ran.output);
+        assertTrue(ran.output.contains("Skipping relaunch"), ran.output);
     }
 
     private RepoPair createPair(String name) throws Exception {

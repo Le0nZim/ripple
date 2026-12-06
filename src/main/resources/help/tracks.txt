@@ -30,16 +30,11 @@ between your clicks:
 
 Full-Blend  Follows the optical flow forward from one click and back
   from the next, and blends the two. Fastest; the default.
-Corridor-DP  Searches for the best path inside a corridor around the
-  flow. Can help when the track drifts slowly.
 Blob-Assisted  Like Full-Blend, but snaps to detected bright spots
   near the predicted position. For particle-like objects.
 AnchorTrack  Also compares every frame with what the object looks
   like at your clicks, and picks the best path over the whole
   segment. Best for fast, small, or blinking objects; slower.
-
-Short Gap Interp joins anchors that are only a few frames apart with a
-straight line instead of the optical flow (0 turns it off).
 
 ANCHORTRACK
 
@@ -73,9 +68,6 @@ the start and end and to mark occlusions:
 - Object Occlusion: the object is hidden behind another one.
 - Low-Quality Tracking: frames you do not trust, excluded from analysis.
 
-The smoothing button on a track smooths its trajectory. Right-click it
-to compare the original and smoothed track side by side (Esc exits).
-
 CLIP MODE
 
 In a split video, you can create and edit tracks only after Switch
@@ -92,5 +84,5 @@ When you Switch into a clip:
   does not undo your corrections.
 
 Track IDs and colors are global. Deleting a track can remove it from
-this clip only or from every clip. Smoothing, trim, and occlusions
-only edit frames in the working clip.
+this clip only or from every clip. Trim and occlusions only edit
+frames in the working clip.

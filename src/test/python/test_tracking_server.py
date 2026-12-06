@@ -11,7 +11,6 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -29,7 +28,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
         self.output = Path(self.temp.name)
         self.video = str(self.output / "neurons.tif")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.server = backend.TrackingServer(None, backend.CPUModelManager())
+            self.server = backend.TrackingServer(None)
         self.addCleanup(self.server._clear_video_accessor_cache)
 
     def cache_flow(self, start=10, end=13, dx=1):
@@ -76,9 +75,9 @@ class TrackingServerRegressionTest(unittest.TestCase):
                          self.server._memory_status({})["flow_cache_bytes"])
 
     def test_full_video_disk_lookup_rejects_clip_only_cache(self):
-        (self.output / "neurons_raft_32x32_f10-13_optical_flow.npz").touch()
+        (self.output / "neurons_dis_32x32_ds2_f10-13_optical_flow.npz").touch()
         found = self.server._find_existing_flow_file(
-            str(self.output / "neurons_raft_optical_flow.npz"), "raft")
+            str(self.output / "neurons_dis_optical_flow.npz"), "dis", downsample_factor=2)
         self.assertIsNone(found)
 
     def test_batch_anchors_keep_global_frame_numbers(self):
@@ -157,36 +156,38 @@ class TrackingServerRegressionTest(unittest.TestCase):
         self.assertEqual("ok", result["status"])
         self.assertEqual(2, result["flow_to_input_scale"])
 
-    def test_cached_raft_clip_does_not_recompute_or_lose_frame_range(self):
-        flow_file = self.output / "neurons_raft_32x32_f10-13_optical_flow.npz"
-        flows = np.random.default_rng(0).normal(size=(3, 32, 32, 2)).astype(np.float32)
-        np.savez(flow_file, flows=flows,
-                 original_shape=(20, 32, 32), resized_shape=(4, 32, 32), is_avi=False, method="raft")
+    def test_dis_lookup_ignores_dis_ultrafast_files(self):
+        (self.output / "neurons_dis_fast_32x32_optical_flow.npz").touch()
+        base = str(self.output / "neurons_dis_optical_flow.npz")
+        self.assertIsNone(self.server._find_existing_flow_file(base, "dis", downsample_factor=2))
+        (self.output / "neurons_dis_32x32_ds2_optical_flow.npz").touch()
+        found = self.server._find_existing_flow_file(base, "dis", downsample_factor=2)
+        self.assertEqual("neurons_dis_32x32_ds2_optical_flow.npz", os.path.basename(found))
+
+    def test_cached_dis_clip_does_not_recompute_or_lose_frame_range(self):
+        flow_file = self.output / "neurons_dis_32x32_ds2_f10-13_optical_flow.npz"
+        flows = np.random.default_rng(0).normal(size=(3, 16, 16, 2)).astype(np.float32)
+        np.savez(flow_file, flows=flows, original_shape=(20, 32, 32), resized_shape=(4, 32, 32),
+                 is_avi=False, method="dis", downsample_factor=2, flow_to_input_scale=2.0)
         # A long video's flow (over FLOAT16_THRESHOLD_MB) and a computer with little
-        # free RAM both load the file as float16; that used to force a recompute.
+        # free RAM both load the file as float16; neither may force a recompute.
         plenty = lambda: 64_000  # noqa: E731 - MB free, whatever this machine has
         conditions = {"small flow, plenty of RAM": {"get_available_memory_mb": plenty},
                       "large flow": {"FLOAT16_THRESHOLD_MB": 0, "get_available_memory_mb": plenty},
                       "little free RAM": {"get_available_memory_mb": lambda: 1000}}
         for name, patches in conditions.items():
             with self.subTest(name), patch.multiple(backend, **patches), \
-                    patch.object(self.server, "_compute_flow_from_video",
+                    patch.object(self.server, "_open_dis_frames",
                                  side_effect=AssertionError("Unneeded recompute")):
                 self.server.flow_cache.clear()
-                result = self.server._compute_flow(self.request(output_path=str(self.output)))
+                result = self.server._compute_dis_flow(
+                    self.request(output_path=str(self.output), downsample_factor=2))
                 self.assertEqual("ok", result["status"])
-                cached = self.server._get_cached_flow(self.video, self.request())["flows_np"]
-                self.assertEqual((3, 32, 32, 2), cached.shape)
-                np.testing.assert_allclose(np.asarray(cached), flows, atol=1e-2)
-
-    def test_segment_cache_invalidated_when_flow_changes(self):
-        self.cache_flow()
-        self.server._get_cached_flow(self.video, self.request())
-        key = self.server.segment_cache.make_key(0, 8, 8, 3, 11, 8, None)
-        self.server.segment_cache.put(key, np.array([[8, 8], [11, 8]]))
-        self.cache_flow(dx=2)
-        self.server._get_cached_flow(self.video, self.request())
-        self.assertIsNone(self.server.segment_cache.get(key))
+                entry = self.server._get_cached_flow(self.video, self.request())
+                self.assertEqual((10, 13), (entry["metadata"]["frame_start"], entry["metadata"]["frame_end"]))
+                self.assertEqual(2.0, entry["metadata"]["flow_to_input_scale"])
+                self.assertEqual((3, 16, 16, 2), entry["flows_np"].shape)
+                np.testing.assert_allclose(np.asarray(entry["flows_np"]), flows, atol=1e-2)
 
     def test_same_filename_in_other_directory_clears_previous_video(self):
         self.cache_flow()
@@ -194,31 +195,6 @@ class TrackingServerRegressionTest(unittest.TestCase):
         self.server._clear_flow_cache_for_new_video(str(self.output / "other" / "neurons.tif"))
         self.assertEqual({}, self.server.flow_cache)
         self.assertEqual({}, self.server.video_metadata)
-
-    def test_particle_flow_adapters_keep_clip_metadata_and_restore_selected_cache(self):
-        # Exercise adapter/cache plumbing without invoking optional particle models.
-        # The actual CPU flow algorithms are exercised separately below.
-        volume = np.zeros((20, 32, 32), np.uint8)
-        tifffile.imwrite(self.video, volume, photometric="minisblack")
-        for method in ("trackpy", "locotrack"):
-            with self.subTest(method=method):
-                module = types.ModuleType(method + "_flow")
-                compute = Mock(return_value=(np.zeros((3, 32, 32, 2), np.float32), {}))
-                setattr(module, "compute_" + method + "_optical_flow", compute)
-                handler = getattr(self.server, "_compute_" + method + "_flow")
-                request = self.request(output_path=None, save_to_disk=False)
-                with patch.dict(sys.modules, {method + "_flow": module}), \
-                        patch.object(self.server, "_get_locotrack_manager", return_value=Mock()):
-                    response = handler(request)
-                    self.assertEqual("ok", response["status"], response)
-                    entry = self.server._get_cached_flow(self.video, request)
-                    self.assertIsNotNone(entry)
-                    self.assertEqual((10, 13), (entry["metadata"]["frame_start"], entry["metadata"]["frame_end"]))
-                    self.cache_flow(dx=2)  # Simulate choosing another method, then reselecting this one.
-                    handler(request)
-                    selected = self.server._get_cached_flow(self.video, request)
-                    self.assertEqual(method, selected["metadata"]["method"])
-                    compute.assert_called_once()
 
     def test_batch_cli_transport_handles_unicode_and_explicit_temporary_output(self):
         self.cache_flow()
@@ -273,7 +249,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
         self.server._operation_lock.acquire()
         self.addCleanup(self.server._operation_lock.release)
         self.server._operation_in_progress.set()
-        for command in ("clear_cache", "clear_memory", "load_flow", "physics_optimize_global"):
+        for command in ("clear_cache", "clear_memory", "load_flow", "compress_video"):
             with self.subTest(command=command):
                 result = self.exchange({"command": command})
                 self.assertTrue(result.get("busy"), result)
@@ -306,7 +282,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
                         "downsample_factor": 1})
                     self.assertEqual("ok", flow["status"], flow)
                     self.assertEqual([4, 64, 64, 2], flow["shape"])
-                    for correction in ("full_blend", "blob_assisted", "corridor_dp", "anchortrack"):
+                    for correction in ("full_blend", "blob_assisted", "anchortrack"):
                         result = self.exchange({"command": "optimize_tracks", "video_path": self.video,
                             "frame_start": start, "frame_end": end, "correction_method": correction,
                             "tracks": [{"track_id": "neuron α", "anchors": [
@@ -369,93 +345,39 @@ class TrackingServerRegressionTest(unittest.TestCase):
                 self.assertIn("Split video into clips", result["message"])
                 self.assertFalse(self.server._operation_in_progress.is_set())
 
-    def test_raft_on_cpu_engine_explains_instead_of_saving_dis_as_raft(self):
+    def test_tracking_before_any_flow_computes_dis_without_saving_it(self):
         tifffile.imwrite(self.video, self.moving_blob())
-        result = self.exchange({"command": "compute_flow", "video_path": self.video,
-                                "output_path": str(self.output), "save_to_disk": True})
-        self.assertEqual("error", result["status"])
-        self.assertIn("RAFT optical flow needs an NVIDIA GPU", result["message"])
-        self.assertFalse(result["message"].startswith("UserFacingError"), result["message"])
-        self.assertEqual([], list(self.output.glob("*_raft_*")))
+        result = self.exchange({"command": "optimize_tracks", "video_path": self.video,
+            "frame_start": 2, "frame_end": 9, "output_path": str(self.output),
+            "tracks": [{"track_id": "blob", "anchors": [{"frame": 2, "x": 22, "y": 24}]}]})
+        self.assertEqual("ok", result["status"], result)
+        frames = result["tracks"][0]["frames"]
+        self.assertEqual(list(range(2, 10)), [p["frame"] for p in frames])
+        self.assertLessEqual(abs(frames[-1]["x"] - 29), 1)  # the blob moves 1 px per frame
+        self.assertEqual([], list(self.output.glob("*optical_flow*")))
 
-    def test_status_reports_engine_mode_and_python(self):
-        self.server.execution_mode = "cpu"
+    def test_removed_commands_fail_cleanly(self):
+        for command in ("compute_flow", "compute_locotrack_flow", "compute_trackpy_flow",
+                        "physics_optimize_global", "finetune_locotrack", "preview_dog_detection",
+                        "get_gpu_info"):
+            with self.subTest(command=command):
+                result = self.exchange({"command": command, "video_path": self.video})
+                self.assertEqual("error", result["status"])
+                self.assertEqual(f"Unknown command: {command}", result["message"])
+                self.assertFalse(self.server._operation_lock.locked())
+
+    def test_status_reports_python_and_pid(self):
         result = self.exchange({"command": "status"})
-        self.assertEqual("cpu", result["execution_mode"])
+        self.assertEqual("ok", result["status"])
+        self.assertFalse(result["busy"])
         self.assertEqual(sys.executable, result["python"])
-        self.assertIn("pid", result)
+        self.assertEqual(os.getpid(), result["pid"])
 
     def test_loading_float16_flow_does_not_copy_it(self):
         flows = np.zeros((3, 8, 8, 2), dtype=np.float16)
         with patch.object(backend, "FLOAT16_THRESHOLD_MB", 0):
             loaded = backend.load_flows_memory_efficient(flows)
         self.assertIs(flows, loaded.get_raw())
-
-
-
-class RaftCompiledModelTest(unittest.TestCase):
-    """torch.compile compiles on first use; RAFT must survive that failing."""
-
-    class Eager(backend.torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.batches = []
-
-        def forward(self, i0, i1):
-            self.batches.append(i0.shape[0])
-            return [backend.torch.zeros(i0.shape[0], 2, i0.shape[2], i0.shape[3])]
-
-    class Compiled:
-        """Stands in for torch.compile's wrapper (which keeps the original as _orig_mod)."""
-
-        def __init__(self, eager, error=None):
-            self._orig_mod, self.error, self.batches = eager, error, []
-
-        def __call__(self, i0, i1):
-            if self.error:
-                raise self.error
-            self.batches.append(i0.shape[0])
-            return self._orig_mod(i0, i1)
-
-    def manager(self, model, min_pairs=0):
-        m = backend.RAFTModelManager.__new__(backend.RAFTModelManager)
-        m.device, m.model, m._model_compiled = backend.torch.device("cpu"), model, True
-        m._compile_min_pairs = min_pairs
-        return m
-
-    def test_short_requests_skip_the_compiled_model(self):
-        eager = self.Eager()
-        compiled = self.Compiled(eager)
-        m = self.manager(compiled, min_pairs=500)
-        with contextlib.redirect_stdout(io.StringIO()):
-            m.compute_optical_flow(np.zeros((6, 16, 24), np.float32), batch_pairs=2)
-        self.assertEqual([], compiled.batches)  # never compiled for 5 pairs
-        self.assertEqual([2, 2, 1], eager.batches)
-        self.assertIs(compiled, m.model)  # still available for long requests
-
-    def test_compile_failure_on_first_use_falls_back_to_the_plain_model(self):
-        eager = self.Eager()
-        m = self.manager(self.Compiled(eager, RuntimeError("Cannot find a working triton installation")))
-        with contextlib.redirect_stdout(io.StringIO()):
-            flows = m.compute_optical_flow(np.zeros((4, 16, 24), np.float32), batch_pairs=2)
-        self.assertEqual((3, 16, 24, 2), flows.shape)
-        self.assertIs(eager, m.model)
-        self.assertFalse(m._model_compiled)
-        self.assertEqual([2, 1], eager.batches)  # the plain model needs no padding
-
-    def test_compiled_model_always_sees_full_batches(self):
-        compiled = self.Compiled(self.Eager())
-        m = self.manager(compiled)
-        with contextlib.redirect_stdout(io.StringIO()):
-            flows = m.compute_optical_flow(np.zeros((6, 16, 24), np.float32), batch_pairs=2)
-        self.assertEqual((5, 16, 24, 2), flows.shape)
-        self.assertEqual([2, 2, 2], compiled.batches)
-
-    def test_out_of_memory_is_not_mistaken_for_a_compile_failure(self):
-        m = self.manager(self.Compiled(self.Eager(), backend.torch.cuda.OutOfMemoryError("out of memory")))
-        with self.assertRaises(backend.torch.cuda.OutOfMemoryError):
-            m.compute_optical_flow(np.zeros((3, 16, 24), np.float32), batch_pairs=2)
-        self.assertTrue(m._model_compiled)
 
 
 @unittest.skipIf(sys.platform == "win32", "Unix-socket server lifecycle")
@@ -478,9 +400,9 @@ class ServerProcessTest(unittest.TestCase):
                 proc.kill()
                 proc.wait(10)
 
-    def start_server(self):
+    def start_server(self, *extra_args):
         proc = subprocess.Popen(
-            [sys.executable, str(self.SERVER), "--socket", self.sock, "--mode", "cpu", "--device", "cpu"],
+            [sys.executable, str(self.SERVER), "--socket", self.sock, *extra_args],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
         self.procs.append(proc)
         return proc
@@ -521,6 +443,12 @@ class ServerProcessTest(unittest.TestCase):
         output, _ = second.communicate(timeout=90)
         self.assertNotEqual(0, second.returncode)
         self.assertIn("already listening", output)
+        self.assertEqual("pong", self.send({"command": "ping"})["message"])
+
+    def test_options_of_the_removed_gpu_engine_are_ignored(self):
+        # An older launcher still passes these; the engine must start anyway.
+        proc = self.start_server("--mode", "gpu", "--device", "cuda", "--gpu", "0", "--model", "large")
+        self.wait_until_listening(proc)
         self.assertEqual("pong", self.send({"command": "ping"})["message"])
 
     def test_socket_left_by_a_dead_server_is_replaced(self):

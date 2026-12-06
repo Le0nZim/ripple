@@ -1,0 +1,25 @@
+# =============================================================================
+# RIPPLE - Python requirements
+# =============================================================================
+# Everything the tracking engine needs. It runs on the CPU on Windows, macOS
+# and Linux; no graphics card or CUDA is needed.
+#
+# Install with: pip install -r requirements/requirements.txt
+# (quickstart does this for you)
+# =============================================================================
+
+# Core scientific computing
+# Intel Macs stay on NumPy 1.x, the set RIPPLE has been tested with there.
+numpy>=2.0.0; sys_platform != "darwin" or platform_machine != "x86_64"
+numpy>=1.24,<2; sys_platform == "darwin" and platform_machine == "x86_64"
+scipy>=1.10.0
+
+# Image processing and video input
+tifffile>=2023.2.0
+mediapy>=1.2.0
+opencv-contrib-python-headless>=4.7.0
+scikit-image>=0.20.0
+pillow>=10.0.0
+
+# System utilities
+psutil>=5.9.0

@@ -28,7 +28,7 @@ Ctrl+wheel       Zoom the image (or the timeline when over the slider)
 Right-drag       Pan
 Shift+click      Switch the active track
 Ctrl+click       Toggle track multi-select
-Esc              Cancel trim, exit smoothing comparison, or close Help
+Esc              Cancel trim or close Help
 
 REVIEW
 N and P walk problems on the selected track, or every track if none is

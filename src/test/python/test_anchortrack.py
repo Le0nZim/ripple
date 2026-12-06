@@ -139,7 +139,7 @@ class AnchorTrackServerTest(unittest.TestCase):
 
     def setUp(self):
         with quiet():
-            self.server = backend.TrackingServer(None, backend.CPUModelManager())
+            self.server = backend.TrackingServer(None)
         self.addCleanup(self.server._clear_video_accessor_cache)
 
     def exchange(self, request):

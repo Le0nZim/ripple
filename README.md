@@ -36,7 +36,6 @@ The **git repository is only ~2–3 MB**. Most slow downloads come from copying 
 |------|--------------|-------------------|
 | `.venv/` | ~460 MB | **No** — use `bash quickstart.sh` (creates conda `ripple-env`) |
 | `tools/` | ~200 MB | **No** — portable JDK/Maven downloaded by quickstart if needed |
-| `locotrack_pytorch/weights/*.ckpt` | ~76 MB | **No** for CPU; optional for GPU ([download links](locotrack_pytorch/weights/README.md)) |
 | `target/` | ~5 MB | **No** — rebuilt by Maven |
 
 **Recommended:**
@@ -68,7 +67,7 @@ cd ripple
 bash quickstart.sh
 ```
 
-If macOS Gatekeeper quarantines the folder, the script offers to clear it (`xattr -cr`). On Apple Silicon Macs it offers GPU mode, which runs RAFT and LocoTrack on the Mac's GPU. After setup, double-click `RIPPLE.command` or run `./RIPPLE.sh`.
+If macOS Gatekeeper quarantines the folder, the script offers to clear it (`xattr -cr`). After setup, double-click `RIPPLE.command` or run `./RIPPLE.sh`.
 
 ### Linux (including WSL)
 
@@ -78,7 +77,7 @@ cd ripple
 bash quickstart.sh
 ```
 
-GPU mode is offered only when `nvidia-smi` works. Quickstart then installs the PyTorch build that matches your GPU and NVIDIA driver. After setup, use `./RIPPLE.sh` or the desktop / applications-menu shortcut.
+After setup, use `./RIPPLE.sh` or the desktop / applications-menu shortcut.
 
 ### Windows
 
@@ -92,16 +91,16 @@ After setup, double-click `RIPPLE.bat` or the Desktop shortcut.
 
 ```bash
 bash quickstart.sh --help
-bash quickstart.sh --yes --cpu --no-launch   # non-interactive setup
+bash quickstart.sh --yes --no-launch         # non-interactive setup
 bash quickstart.sh --check                   # doctor: report tools only
 ```
 
-Windows accepts the same flags: `quickstart.bat --yes`, `--cpu`, `--gpu`, `--check`, `--no-launch`.
+Windows accepts the same flags: `quickstart.bat --yes`, `--check`, `--no-launch`.
 
 That's it! The script will:
 1. Detect or download JDK 17+, Maven 3.8+, and Miniconda
 2. Create a conda environment `ripple-env` (or reuse it)
-3. Install Python dependencies (GPU or CPU)
+3. Install Python dependencies
 4. Build the Java application
 5. Create launchers / shortcuts and start RIPPLE
 
@@ -149,7 +148,7 @@ mvn exec:java
 
 ## 🧠 Tracking Engine
 
-Tracking runs in a separate Python process, the tracking engine, which keeps models and optical flow in memory between requests. RIPPLE starts it when it opens, talks to it directly over a local socket (TCP `127.0.0.1:9876` on Windows, a Unix socket on macOS and Linux), and stops it when RIPPLE closes, including when the terminal or console it runs in is closed.
+Tracking runs in a separate Python process, the tracking engine, which keeps the optical flow in memory between requests. RIPPLE starts it when it opens, talks to it directly over a local socket (TCP `127.0.0.1:9876` on Windows, a Unix socket on macOS and Linux), and stops it when RIPPLE closes, including when the terminal or console it runs in is closed.
 
 If the engine cannot start, RIPPLE shows the engine's own log lines (for example a missing package). The full log is in `%TEMP%\ripple-env.log` (Windows), `$XDG_RUNTIME_DIR/ripple-env.log` (Linux) or `/tmp/ripple-env.log` (macOS).
 
@@ -167,7 +166,7 @@ scripts\run_persistent_tracking.bat status
 scripts\run_persistent_tracking.bat stop
 ```
 
-Environment overrides: `CONDA_ENV` (default `ripple-env`), `MODEL_SIZE` (default `large`), `RIPPLE_TRANSPORT` (`unix` or `tcp`), `SOCKET_PATH`, `SOCKET_HOST` / `SOCKET_PORT`, and `RIPPLE_SERVER_START_TIMEOUT` (seconds to wait for the first start, default 180).
+Environment overrides: `CONDA_ENV` (default `ripple-env`), `RIPPLE_TRANSPORT` (`unix` or `tcp`), `SOCKET_PATH`, `SOCKET_HOST` / `SOCKET_PORT`, and `RIPPLE_SERVER_START_TIMEOUT` (seconds to wait for the first start, default 180).
 
 On Windows, RIPPLE uses the native engine. To use a Linux engine inside WSL instead, set `tracking.backend=wsl` in `config.properties` (the `ripple-env` environment must then exist inside WSL).
 
@@ -185,12 +184,10 @@ RIPPLE/
 │   └── python/                  # Python tracking backend
 │
 ├── requirements/                # Python dependencies
-│   ├── requirements-cpu.txt     # CPU-only packages
-│   └── requirements-gpu.txt     # GPU packages (NVIDIA or Apple Silicon)
+│   └── requirements.txt         # Packages the tracking engine needs
 │
-├── conda/                       # Conda environment files
-│   ├── environment.yml          # GPU environment
-│   └── environment-cpu.yml      # CPU-only environment
+├── conda/                       # Conda environment file
+│   └── environment.yml          # Python 3.11 + ffmpeg
 │
 └── scripts/                     # Build, doctor tests, and portable-tool bootstrap
 ```
@@ -202,28 +199,16 @@ RIPPLE/
 - **Conda**: Miniconda or Anaconda. Quickstart can install Miniconda to `~/miniconda3` (or `%USERPROFILE%\miniconda3`).
 - **Maven**: 3.8+ (for building from source). Quickstart can download a portable copy into `tools/maven`.
 
-### GPU Support
+### Hardware
 
-| Platform | GPU | Mode | Available Features |
-|----------|-----|------|-------------------|
-| Linux/Windows | NVIDIA (CUDA) | GPU | RAFT, LocoTrack, TrackPy, DIS |
-| macOS (Apple Silicon) | Apple GPU (Metal) | GPU | RAFT, LocoTrack, TrackPy, DIS |
-| Any | None | CPU | TrackPy, DIS |
-
-> **Note:** RAFT and LocoTrack need an NVIDIA GPU or an Apple Silicon Mac. Without one, RIPPLE runs in CPU mode with TrackPy and DIS optical flow.
-> If RIPPLE is in GPU mode but the engine cannot use the GPU, RIPPLE says why when it starts.
+RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no graphics card or CUDA is needed. Long videos are split into clips so their optical flow fits in memory.
 
 ## 📖 Features
 
 - **Video Annotation**: Load and annotate TIFF video stacks
-- **Particle Tracking**:
-  - RAFT optical flow (GPU only)
-  - LocoTrack point tracking (GPU only)
-  - TrackPy (CPU/GPU)
-  - DIS optical flow (CPU)
+- **Optical Flow**: DIS (OpenCV) with a Downsample setting (1 = full resolution, most accurate), and the faster DIS Ultrafast preset
 - **Track Correction Methods**:
   - Full-Blend: Pure optical flow with bidirectional blending
-  - Corridor-DP: Dynamic programming with adaptive corridor search
   - Blob-Assisted: Flow + blob detection for particle-like objects
   - AnchorTrack: Global path solver that also matches the object's appearance at your clicks ([AnchorTrack](https://github.com/Le0nZim/AnchorTrack)); best for fast, small, or blinking objects. Set **Object Radius** in Track Refinement; on large videos, **Search window only** makes it several times faster.
 - **Trajectory Editing**: Multi-anchor trajectory optimization
@@ -251,17 +236,6 @@ bash quickstart.sh --check
 quickstart.bat --check
 ```
 
-### GPU not detected
-Ensure NVIDIA drivers are installed and `nvidia-smi` works:
-
-```bash
-nvidia-smi  # Should show GPU info
-```
-
-With several GPUs, choose one in Settings (GPU Device); the numbers match `nvidia-smi`. Leave it on Auto otherwise.
-
-On Apple Silicon Macs, GPU mode uses the Mac's GPU. Intel Macs run in CPU mode (TrackPy and DIS).
-
 ### "RIPPLE is already open"
 
 RIPPLE is still running, perhaps behind other windows or still closing. Switch to it, or wait a few seconds after closing it and open it again.
@@ -277,7 +251,5 @@ MIT License. See [LICENSE](https://github.com/Le0nZim/ripple/blob/main/LICENCE).
 ## 🙏 Acknowledgments
 
 - [ImageJ](https://fiji.sc/) - Image analysis platform
-- [RAFT](https://github.com/princeton-vl/RAFT) - Optical flow
-- [LocoTrack](https://github.com/cvlab-kaist/locotrack) - Point tracking
-- [TrackPy](https://soft-matter.github.io/trackpy/v0.7/) - Particle tracking
+- [OpenCV](https://opencv.org/) - DIS optical flow
 - [TAP-Vid](https://github.com/google-deepmind/tapnet/blob/main/tapnet/tapvid/README.md) - Track Assist

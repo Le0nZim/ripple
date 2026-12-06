@@ -64,10 +64,6 @@ env/
 .venv/
 .ripple-env.stamp
 
-# ==== Downloaded model weights (optional for GPU; see locotrack_pytorch/weights/README.md) ====
-locotrack_pytorch/weights/*
-!locotrack_pytorch/weights/README.md
-
 # ==== Local sample / working videos (not required for build) ====
 video/
 
@@ -110,8 +106,7 @@ desktop.ini
 *.orig
 *.lst
 
-# ==== Model weights (large files - download from Hugging Face) ====
-# See locotrack_pytorch/README.md for download links
+# ==== Model weight files (large; never commit them) ====
 *.ckpt
 *.pt
 *.pth

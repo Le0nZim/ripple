@@ -29,7 +29,6 @@ public final class VideoBatchStore {
         public final Map<String, List<Anchor>> untrimmedAnchors = new LinkedHashMap<>();
         public final Map<String, Boolean> completed = new LinkedHashMap<>();
         public final Map<String, Long> timeMs = new LinkedHashMap<>();
-        public final Map<String, Boolean> smoothing = new LinkedHashMap<>();
         public int batchIndex = -1;
         public int startFrame = -1;
         public int endFrame = -1;
@@ -99,7 +98,6 @@ public final class VideoBatchStore {
             if (track.has("time_ms")) {
                 snapshot.timeMs.put(trackId, track.optLong("time_ms", 0L));
             }
-            snapshot.smoothing.put(trackId, track.optBoolean("smoothing", false));
 
             List<int[]> occlusions = readOcclusions(track.optJSONArray("occlusion_segments"));
             if (!occlusions.isEmpty()) {
@@ -175,7 +173,6 @@ public final class VideoBatchStore {
             if (snapshot.timeMs.containsKey(entry.getKey())) {
                 track.put("time_ms", snapshot.timeMs.get(entry.getKey()));
             }
-            track.put("smoothing", snapshot.smoothing.getOrDefault(entry.getKey(), false));
 
             List<int[]> occlusions = snapshot.occlusions.get(entry.getKey());
             if (occlusions != null && !occlusions.isEmpty()) {

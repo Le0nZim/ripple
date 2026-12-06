@@ -11,11 +11,10 @@ macOS / Linux  Run: bash quickstart.sh
 
 The installer downloads what is missing (Java 17, Maven, Miniconda)
 into the RIPPLE folder without admin rights, creates the ripple-env
-Python environment, builds RIPPLE, and adds a desktop shortcut. It asks
-whether to use GPU or CPU mode if it finds an NVIDIA GPU.
+Python environment, builds RIPPLE, and adds a desktop shortcut.
 
-Useful options: --yes (no questions), --cpu, --gpu, --check (report
-what is installed, change nothing), --no-launch.
+Useful options: --yes (no questions), --check (report what is
+installed, change nothing), --no-launch.
 
 START RIPPLE
 

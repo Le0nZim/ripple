@@ -104,8 +104,8 @@ class TrackingEngineIntegrationTest {
     @Order(1)
     void statusReportsTheEngine() throws Exception {
         JSONObject status = client.send(new JSONObject().put("command", "status"), 5_000);
-        assertEquals("cpu", status.getString("execution_mode"));
         assertFalse(status.getString("python").isEmpty());
+        assertTrue(status.getLong("pid") > 0);
         assertFalse(status.getBoolean("busy"));
     }
 

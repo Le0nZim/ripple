@@ -9,22 +9,23 @@ CHOOSING A METHOD
 
 Settings > Tracking Method > Method:
 
-DIS (Fast)  CPU. Fast and a good default for most videos.
-DIS (Ultrafast)  CPU. Faster and less accurate; for quick looks.
-Trackpy (Particles)  CPU. For bright spot-like particles.
-RAFT (Original)  NVIDIA GPU only. Most accurate; uses more memory.
-LocoTrack (Points)  NVIDIA GPU only. Learned point tracking.
+DIS (Fast)  The default. Its Downsample setting (below) trades speed
+  for accuracy.
+DIS (Ultrafast)  The fastest DIS preset, always at full resolution.
+  About as accurate as DIS at Downsample 2, with less computing.
 
-GPU methods appear only when RIPPLE runs in GPU mode. For a video that
-is already open, Change Tracking Method (Quick Actions) switches it to
-another method. Recalculate Motion Field recomputes the flow for the
+Both run on the CPU; no graphics card is needed. For a video that is
+already open, Change Tracking Method (Quick Actions) switches it to the
+other method. Recalculate Motion Field recomputes the flow for the
 current video or clip.
 
 DOWNSAMPLE (DIS)
 
 Advanced Settings > Downsample computes DIS flow on a smaller copy of
 each frame (2 = half size). It is faster and uses a quarter of the
-memory; tracks are still placed at full resolution.
+memory; tracks are still placed at full resolution. Downsample 1 (full
+size) is the slowest and the most accurate; use it when the video fits
+in memory.
 
 MEMORY
 
@@ -40,7 +41,7 @@ RIPPLE saves the flow in the output folder (next to the video by
 default) as {video}_{method}_..._optical_flow.npz and offers to reuse
 it the next time you open the video (Load Existing). In clip mode each
 clip has its own file, for example
-  video_raft_512x384_f0-839_optical_flow.npz
+  video_dis_512x384_ds2_f0-839_optical_flow.npz
 
 Flow (bottom bar) shows the flow as a color map, which helps to see
 where the motion estimate is poor.

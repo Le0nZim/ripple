@@ -21,7 +21,9 @@ class TrackingParametersTest {
         assertEquals("Blob-Assisted", TrackingParameters.correctionMethodLabel("blob_assisted"));
         assertEquals("Full-Blend", TrackingParameters.correctionMethodLabel("no-such-method"));
         assertEquals("full_blend", TrackingParameters.correctionMethodId(null));
-        assertEquals(Constants.ALL_CORRECTION_METHODS.length, TrackingParameters.CORRECTION_METHOD_LABELS.length);
+        assertEquals(3, TrackingParameters.CORRECTION_METHOD_LABELS.length);
+        // Corridor-DP was removed: a config that still names it shows (and runs) as Full-Blend.
+        assertEquals("Full-Blend", TrackingParameters.correctionMethodLabel("corridor_dp"));
     }
 
     @Test

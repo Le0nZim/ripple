@@ -1,18 +1,13 @@
 # =============================================================================
-# RIPPLE - Conda Environment Configuration (GPU Mode)
+# RIPPLE - Conda environment
 # =============================================================================
-# Minimal conda environment: Python runtime + ffmpeg only.
-# Heavy Python packages (PyTorch, OpenCV, etc.) are installed once via
-# requirements/requirements-gpu.txt in quickstart.sh step 5.
+# Minimal conda environment: Python runtime + ffmpeg only. The Python packages
+# are installed from requirements/requirements.txt (quickstart does both).
 #
-# Installation:
-#   bash quickstart.sh
-#   # or manually:
+# Manual installation:
 #   conda env create -f conda/environment.yml -n ripple-env
 #   conda activate ripple-env
-#   pip install -r requirements/requirements-gpu.txt
-#
-# For CPU-only systems, use environment-cpu.yml instead.
+#   pip install -r requirements/requirements.txt
 # =============================================================================
 
 name: ripple-env
@@ -28,4 +23,3 @@ dependencies:
 
 variables:
   RIPPLE_ENV: "conda"
-  RIPPLE_MODE: "gpu"

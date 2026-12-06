@@ -4,12 +4,11 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("Preflight", "Install", "ValidateJava", "ValidateConda", "RepairConda", "Shortcut", "Urls")]
+    [ValidateSet("Preflight", "Install", "ValidateJava", "ValidateConda", "RepairConda", "NoteUnusedPackages", "Shortcut", "Urls")]
     [string]$Action,
 
     [string]$ProjectDir = "",
     [string]$ToolsDir = "",
-    [string]$GpuMode = "cpu",
     [string]$ShortcutTarget = "",
     [string]$Os = "",
     [string]$Arch = "",
@@ -385,10 +384,7 @@ function Install-RippleMiniconda {
 }
 
 function Get-RippleReqFile {
-    if ($GpuMode -eq "gpu") {
-        return (Join-Path $ProjectDir "requirements\requirements-gpu.txt")
-    }
-    return (Join-Path $ProjectDir "requirements\requirements-cpu.txt")
+    return (Join-Path $ProjectDir "requirements\requirements.txt")
 }
 
 function Get-RippleReqHash {
@@ -410,16 +406,13 @@ function Write-RippleCondaStamp {
     $utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     @(
         "requirements_hash=$hash",
-        "gpu_mode=$GpuMode",
         "generated_utc=$utc"
     ) | Set-Content -Path $StampFile -Encoding ASCII
 }
 
 function Get-RippleMissingModules {
-    # Everything the tracking server imports when it starts, checked in one
-    # Python process (importing torch once is slow enough).
-    $modules = @("numpy", "scipy", "pandas", "tifffile", "cv2", "trackpy", "torch", "mediapy", "psutil", "skimage")
-    if ($GpuMode -eq "gpu") { $modules += "torchvision" }
+    # Everything the tracking engine imports, checked in one Python process.
+    $modules = @("numpy", "scipy", "tifffile", "cv2", "mediapy", "psutil", "skimage", "PIL")
     $checker = Join-Path $ProjectDir "scripts\lib\check_modules.py"
     $out = Invoke-RippleNative "python" (@($checker) + $modules)
     $line = $out -split "`n" | Where-Object { $_ -match '^MISSING:' } | Select-Object -Last 1
@@ -427,11 +420,6 @@ function Get-RippleMissingModules {
         $missing = $modules  # no working Python in the environment
     } else {
         $missing = @(($line -replace '^MISSING:', '').Trim() -split '\s+' | Where-Object { $_ })
-    }
-    # GPU mode needs a PyTorch build that can use this GPU and driver.
-    if ($GpuMode -eq "gpu") {
-        Invoke-RippleNative "python" @((Join-Path $ProjectDir "scripts\lib\ensure_torch.py"), "--check") | Out-Null
-        if ($LASTEXITCODE -ne 0) { $missing += "torch-for-this-GPU" }
     }
     return $missing
 }
@@ -518,23 +506,23 @@ switch ($Action) {
         Write-Host "  Upgrading pip/wheel/setuptools..."
         & python -m pip install --upgrade pip wheel setuptools -q
         $req = Get-RippleReqFile
-        if ($GpuMode -eq "gpu" -and (Test-Path $req)) {
-            Write-Host "  Installing GPU packages (this may take a few minutes)..."
-            # PyPI only has CPU-only PyTorch for Windows. Install a CUDA build
-            # that matches this GPU and driver first; the requirements below
-            # then treat torch as already satisfied.
-            & python (Join-Path $ProjectDir "scripts\lib\ensure_torch.py") --install
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-        } else {
-            Write-Host "  Installing CPU packages..."
-            if (-not (Test-Path $req)) {
-                $req = Join-Path $ProjectDir "requirements\requirements-cpu.txt"
-            }
-        }
+        Write-Host "  Installing Python packages..."
         & python -m pip install -r $req -q
         if ($LASTEXITCODE -ne 0) { exit 1 }
         Write-RippleCondaStamp
         Write-Host "  [OK] Dependencies installed"
+        exit 0
+    }
+    "NoteUnusedPackages" {
+        # RIPPLE versions with a GPU mode installed PyTorch (gigabytes with CUDA)
+        # and trackpy. RIPPLE no longer uses them; say how to free the space.
+        # No double quotes inside: Windows PowerShell 5.1 strips them from native arguments.
+        $find = "import importlib.util as u; print(' '.join(m for m in ('torch', 'torchvision', 'trackpy') if u.find_spec(m)))"
+        $leftovers = ((Invoke-RippleNative "python" @("-c", $find)) -split "`n" | Select-Object -Last 1).Trim()
+        if ($LASTEXITCODE -eq 0 -and $leftovers) {
+            Write-Host "  Note: RIPPLE no longer uses $($leftovers -replace ' ', ', '). To free disk space:"
+            Write-Host "        conda run -n ripple-env pip uninstall -y $leftovers"
+        }
         exit 0
     }
     "Shortcut" {

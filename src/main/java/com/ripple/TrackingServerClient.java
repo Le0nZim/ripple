@@ -219,9 +219,7 @@ final class TrackingServerClient {
 
     private static final Map<String, String> FLOW_COMMANDS = Map.of(
         "dis", "compute_dis_flow",
-        "dis_fast", "compute_dis_fast_flow",
-        "locotrack", "compute_locotrack_flow",
-        "trackpy", "compute_trackpy_flow");
+        "dis_fast", "compute_dis_fast_flow");
 
     private static final Pattern INTEGER = Pattern.compile("[+-]?\\d+");
     private static final Pattern DECIMAL = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?");
@@ -307,8 +305,11 @@ final class TrackingServerClient {
         }
 
         if ("compute_flow".equals(request.getString("command"))) {
-            String method = String.valueOf(request.opt("method") == null ? "raft" : request.opt("method"));
-            request.put("command", FLOW_COMMANDS.getOrDefault(method, "compute_flow"));
+            String method = String.valueOf(request.opt("method") == null ? "dis" : request.opt("method"));
+            if (!FLOW_COMMANDS.containsKey(method)) {
+                throw new IOException("Unknown flow method '" + method + "'. Use dis or dis_fast.");
+            }
+            request.put("command", FLOW_COMMANDS.get(method));
         }
         if ("load_flow".equals(request.getString("command")) && !request.has("flow_path")) {
             request.put("flow_path", newestCachedFlow(request));
@@ -351,7 +352,7 @@ final class TrackingServerClient {
         Object outputPath = request.opt("output_path");
         Object videoPath = request.opt("video_path");
         Object videoNameValue = request.opt("video_name");
-        String method = String.valueOf(request.opt("method") == null ? "raft" : request.opt("method"));
+        String method = String.valueOf(request.opt("method") == null ? "dis" : request.opt("method"));
         String videoName = videoNameValue == null || Boolean.FALSE.equals(videoNameValue) ? "" : String.valueOf(videoNameValue);
         if (videoName.isEmpty() && videoPath instanceof String && !((String) videoPath).isEmpty()) {
             String base = Paths.get((String) videoPath).getFileName().toString();

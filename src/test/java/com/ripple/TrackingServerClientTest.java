@@ -202,7 +202,7 @@ class TrackingServerClientTest {
     void scriptArgumentsBecomeTheServersRequest() throws Exception {
         JSONObject request = TrackingServerClient.requestFromArgs(List.of(
             "compute_flow", "--tiff", "C:\\Lab Data\\video (1).tif", "--flow-method", "dis",
-            "--dis-downsample-factor", "1", "--locotrack-dog-radius", "3.0", "--save-to-disk", "true",
+            "--dis-downsample-factor", "1", "--blob-radius", "3.0", "--save-to-disk", "true",
             "--working-width", "1536", "--crop-detection"));
         assertEquals("compute_dis_flow", request.getString("command"));
         assertEquals("C:\\Lab Data\\video (1).tif", request.getString("video_path"));
@@ -211,10 +211,17 @@ class TrackingServerClientTest {
         assertEquals(Boolean.TRUE, request.get("save_to_disk"));
         assertEquals(Boolean.TRUE, request.get("crop_detection"));
         // Floats must stay floats on the wire (org.json would write 3.0 as 3).
-        assertTrue(request.toString().contains("\"locotrack_dog_radius\":3.0"), request.toString());
+        assertTrue(request.toString().contains("\"blob_radius\":3.0"), request.toString());
         assertEquals("propagate_track", TrackingServerClient.requestFromArgs(List.of("track_seed")).getString("command"));
-        assertEquals("compute_flow", TrackingServerClient.requestFromArgs(
-            List.of("compute_flow", "--flow-method", "raft")).getString("command"));
+        assertEquals("compute_dis_flow", TrackingServerClient.requestFromArgs(
+            List.of("compute_flow", "--tiff", "v.tif")).getString("command"));
+        assertEquals("compute_dis_fast_flow", TrackingServerClient.requestFromArgs(
+            List.of("compute_flow", "--flow-method", "dis_fast")).getString("command"));
+        for (String removed : List.of("raft", "locotrack", "trackpy")) {
+            IOException error = assertThrows(IOException.class, () -> TrackingServerClient.requestFromArgs(
+                List.of("compute_flow", "--flow-method", removed)));
+            assertTrue(error.getMessage().contains("Use dis or dis_fast"), error.getMessage());
+        }
     }
 
     @Test
@@ -231,7 +238,7 @@ class TrackingServerClientTest {
             "--output-dir", dir.toString(), "--flow-method", "dis", "--frame-start", "0", "--frame-end", "9"));
         assertEquals(clip.toString(), clipRequest.getString("flow_path"));
         IOException none = assertThrows(IOException.class, () -> TrackingServerClient.requestFromArgs(List.of(
-            "load_flow", "--tiff", "/data/v.tif", "--output-dir", dir.toString(), "--flow-method", "raft")));
+            "load_flow", "--tiff", "/data/v.tif", "--output-dir", dir.toString(), "--flow-method", "dis_fast")));
         assertTrue(none.getMessage().startsWith("No cached flow files found"), none.getMessage());
     }
 }

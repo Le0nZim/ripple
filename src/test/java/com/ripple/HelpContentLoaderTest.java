@@ -11,7 +11,7 @@ class HelpContentLoaderTest {
     @Test
     void everyHelpPageIsPackagedAndRenders() {
         Map<String, String> pages = HelpContentLoader.loadAllHelpContent();
-        assertTrue(pages.size() >= 12, "tabs: " + pages.keySet());
+        assertTrue(pages.size() >= 9, "tabs: " + pages.keySet());
         assertEquals("Getting Started", pages.keySet().iterator().next());
         for (Map.Entry<String, String> page : pages.entrySet()) {
             assertFalse(page.getValue().contains("This help page is missing"), page.getKey() + " not packaged");

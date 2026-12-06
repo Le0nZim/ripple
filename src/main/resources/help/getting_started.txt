@@ -40,8 +40,8 @@ Clip  A part of a long video. RIPPLE can split long videos so they fit
 
 WHAT TO TRY NEXT
 
-- Many similar objects: try Detection to preview them, or Trackpy to
-  create many tracks at once.
+- Bright, round objects (such as cells): try Correction Style
+  Blob-Assisted, which snaps the track to detected bright spots.
 - Fast, small, or blinking objects: set Correction Style to AnchorTrack.
 - Finished a track: mark it complete with the check mark in the track
   list, then trim it or mark occlusions.

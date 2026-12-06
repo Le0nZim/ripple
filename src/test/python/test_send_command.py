@@ -28,6 +28,25 @@ class SendCommandTest(unittest.TestCase):
             self.assertEqual((10, 13), (request["frame_start"], request["frame_end"]))
             self.assertNotIn("anchors_bundle", request)
 
+    def test_compute_flow_goes_to_dis_and_rejects_removed_methods(self):
+        for flow_method, expected in ((None, "compute_dis_flow"), ("dis", "compute_dis_flow"),
+                                      ("dis_fast", "compute_dis_fast_flow")):
+            argv = ["send_command.py", "compute_flow", "--tiff", "neurons.tif"]
+            if flow_method:
+                argv += ["--flow-method", flow_method]
+            with self.subTest(flow_method=flow_method), patch.object(sys, "argv", argv):
+                request, _ = send_command.parse_args()
+                self.assertEqual(expected, request["command"])
+        for removed in ("raft", "locotrack", "trackpy"):
+            stderr = io.StringIO()
+            argv = ["send_command.py", "compute_flow", "--tiff", "neurons.tif", "--flow-method", removed]
+            with self.subTest(removed=removed), patch.object(sys, "argv", argv), \
+                    patch.object(send_command, "send_command") as send, contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit):
+                    send_command.main()
+                send.assert_not_called()
+                self.assertIn("Use dis or dis_fast", json.loads(stderr.getvalue())["message"])
+
     def test_invalid_bundle_reports_local_error_without_contacting_server(self):
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory) / "bundle.json"

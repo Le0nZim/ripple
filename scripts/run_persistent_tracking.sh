@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Persistent RAFT Tracking Service Management Interface (Linux/macOS)
+# RIPPLE tracking engine management (Linux/macOS)
 # ==============================================================================
 #
 # Linux/macOS equivalent of run_persistent_tracking.bat
@@ -20,15 +20,11 @@
 #   compress_video     - Compress video for faster processing
 #   clear_cache        - Clear server's flow cache
 #   clear_memory       - Clear server's memory
-#   preview_dog_detection     - Preview DoG detection
-#   preview_trackpy_trajectories - Preview TrackPy trajectories
 #   optimize_tracks    - Optimize track positions
 #   ping               - Test server connection
 #
 # Environment variables (override as needed):
 #   CONDA_ENV        (default: ripple-env)
-#   MODEL_SIZE       (default: large)
-#   SELECTED_GPU     (default: auto - use 0, 1, etc. for specific GPU)
 #   SERVER_SCRIPT    (default: <repo>/src/main/python/tracking_server.py)
 #   SEND_CMD_SCRIPT  (default: <repo>/src/main/python/send_command.py)
 #   LOG_FILE         (default: /tmp/ripple-env.log)
@@ -44,8 +40,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 CONDA_ENV="${CONDA_ENV:-ripple-env}"
-MODEL_SIZE="${MODEL_SIZE:-large}"
-SELECTED_GPU="${SELECTED_GPU:-auto}"
 SERVER_SCRIPT="${SERVER_SCRIPT:-${PROJECT_DIR}/src/main/python/tracking_server.py}"
 SEND_CMD_SCRIPT="${SEND_CMD_SCRIPT:-${PROJECT_DIR}/src/main/python/send_command.py}"
 
@@ -176,7 +170,7 @@ activate_conda() {
     echo ""
     echo "  Or create it manually:"
     echo ""
-    echo "    conda env create -f \"${PROJECT_DIR}/conda/environment-cpu.yml\" -n ${CONDA_ENV}"
+    echo "    conda env create -f \"${PROJECT_DIR}/conda/environment.yml\" -n ${CONDA_ENV}"
     echo ""
     exit 1
   fi
@@ -267,7 +261,7 @@ is_server_running() {
 }
 
 # Print what the server wrote to its log since byte offset $1, so the real
-# Python error (missing package, bad CUDA install...) reaches the RIPPLE window.
+# Python error (a missing package, for example) reaches the RIPPLE window.
 print_log_since() {
   local offset="${1:-0}"
   [[ -f "${LOG_FILE}" ]] || return 0
@@ -316,34 +310,18 @@ start_server() {
     args=("--socket" "${SOCKET_PATH}")
   fi
 
-  # Build GPU arguments
-  local gpu_args=()
-  if [[ "${SELECTED_GPU}" != "auto" && -n "${SELECTED_GPU}" ]]; then
-    gpu_args=("--gpu" "${SELECTED_GPU}")
-    info "Using GPU: ${SELECTED_GPU}"
-  else
-    info "Using GPU: auto (automatic selection)"
-  fi
-
   local log_offset
   log_offset="$( (wc -c <"${LOG_FILE}") 2>/dev/null | tr -d '[:space:]' || true)"
   [[ "${log_offset}" =~ ^[0-9]+$ ]] || log_offset=0
 
   # Start detached
-  # Note: ${gpu_args[@]+"${gpu_args[@]}"} is required for bash 3.2 (macOS default)
-  # where expanding an empty array with set -u triggers "unbound variable".
-  nohup "${py}" "${SERVER_SCRIPT}" \
-    "${args[@]}" \
-    --model "${MODEL_SIZE}" \
-    --device auto \
-    ${gpu_args[@]+"${gpu_args[@]}"} \
-    >>"${LOG_FILE}" 2>&1 &
+  nohup "${py}" "${SERVER_SCRIPT}" "${args[@]}" >>"${LOG_FILE}" 2>&1 &
   local server_pid=$!
 
   echo "${server_pid}" >"${PID_FILE}" 2>/dev/null || true
 
   # The first start after an install or reboot can take a minute or more while
-  # PyTorch and OpenCV load (and macOS Gatekeeper or antivirus scans them).
+  # NumPy and OpenCV load (and macOS Gatekeeper or antivirus scans them).
   # Wait patiently, but stop at once if the Python process has exited.
   local limit="${RIPPLE_SERVER_START_TIMEOUT:-180}"
   local waited=0
@@ -481,8 +459,7 @@ Lifecycle:
 
 All other commands are forwarded to send_command.py (same as Windows):
   compute_flow, track_seed, track_anchors, visualize_flow, load_flow,
-  compress_video, clear_cache, clear_memory, preview_dog_detection,
-  preview_trackpy_trajectories, optimize_tracks, ping, etc.
+  compress_video, clear_cache, clear_memory, optimize_tracks, ping, etc.
 
 Transport:
   Default: Unix socket (SOCKET_PATH), as RIPPLE uses on macOS and Linux

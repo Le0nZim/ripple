@@ -4,17 +4,14 @@
 # installed the new source files (git fast-forward or GitHub ZIP download).
 # Waits for the Java process to exit, rebuilds with quickstart, then relaunches.
 #
-# Usage: apply_update.sh <RIPPLE PID or ""> <cpu|gpu>
-# Keep these arguments stable: the running (older) RIPPLE starts the newly
-# installed copy of this script.
+# Usage: apply_update.sh <RIPPLE PID or "">
+# Keep this argument stable: the running (older) RIPPLE starts the newly
+# installed copy of this script. Versions that had a GPU mode also pass
+# "cpu" or "gpu" as a second argument; it is ignored.
 # =============================================================================
 set -e
 
 PID="${1:-}"
-MODE="${2:-cpu}"
-if [[ "$MODE" != "gpu" ]]; then
-    MODE="cpu"
-fi
 
 WAIT_SECONDS="${RIPPLE_UPDATE_WAIT_SECONDS:-120}"
 SKIP_QUICKSTART="${RIPPLE_UPDATE_SKIP_QUICKSTART:-0}"
@@ -32,7 +29,6 @@ log() {
 
 log "=== RIPPLE update $(date) ==="
 log "Install: ${REPO_ROOT}"
-log "Mode: ${MODE}"
 
 if [[ -n "$PID" ]]; then
     log "Waiting for RIPPLE (PID ${PID}) to exit..."
@@ -50,7 +46,7 @@ fi
 
 if [[ "$SKIP_QUICKSTART" != "1" ]]; then
     log "Rebuilding RIPPLE..."
-    if ! RIPPLE_FORCE_REBUILD=1 bash "${REPO_ROOT}/quickstart.sh" --yes "--${MODE}" --no-launch; then
+    if ! RIPPLE_FORCE_REBUILD=1 bash "${REPO_ROOT}/quickstart.sh" --yes --no-launch; then
         log "Rebuild failed. Run quickstart.sh in ${REPO_ROOT} to see the error."
         exit 1
     fi

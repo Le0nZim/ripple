@@ -32,10 +32,10 @@ public final class TrackingParameters {
 
     /** Correction style labels shown in the UI, in the same order as their IDs. */
     public static final String[] CORRECTION_METHOD_LABELS = {
-        "Full-Blend", "Corridor-DP", "Blob-Assisted", "AnchorTrack"};
+        "Full-Blend", "Blob-Assisted", "AnchorTrack"};
     private static final String[] CORRECTION_METHOD_IDS = {
-        Constants.CORRECTION_METHOD_FULL_BLEND, Constants.CORRECTION_METHOD_CORRIDOR_DP,
-        Constants.CORRECTION_METHOD_BLOB_ASSISTED, Constants.CORRECTION_METHOD_ANCHORTRACK};
+        Constants.CORRECTION_METHOD_FULL_BLEND, Constants.CORRECTION_METHOD_BLOB_ASSISTED,
+        Constants.CORRECTION_METHOD_ANCHORTRACK};
 
     private TrackingParameters() {
     }

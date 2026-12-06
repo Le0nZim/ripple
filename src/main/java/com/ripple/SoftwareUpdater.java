@@ -518,14 +518,6 @@ public final class SoftwareUpdater {
         return new File(System.getProperty("user.dir")).getAbsoluteFile();
     }
 
-    static String resolveInstallMode() {
-        String env = System.getenv(Constants.ENV_RIPPLE_MODE);
-        if (env != null && env.equalsIgnoreCase(Constants.MODE_GPU)) {
-            return Constants.MODE_GPU;
-        }
-        return Constants.MODE_CPU;
-    }
-
     // ------------------------------------------------------------------
     // Applying an update
     // ------------------------------------------------------------------
@@ -642,7 +634,6 @@ public final class SoftwareUpdater {
             throw new IOException("Update script not found: " + script.getAbsolutePath());
         }
         long pid = ProcessHandle.current().pid();
-        String mode = resolveInstallMode();
         File logFile = new File(repoRoot, UPDATE_LOG_PATH);
         File logDir = logFile.getParentFile();
         if (logDir != null) {
@@ -653,12 +644,12 @@ public final class SoftwareUpdater {
         if (windows) {
             pb = new ProcessBuilder(
                 "cmd.exe", "/c", "start", "RIPPLE Update",
-                script.getAbsolutePath(), Long.toString(pid), mode);
+                script.getAbsolutePath(), Long.toString(pid));
         } else {
             pb = new ProcessBuilder(
                 "bash", "-c",
-                "nohup bash \"$0\" \"$1\" \"$2\" >> \"$3\" 2>&1 < /dev/null &",
-                script.getAbsolutePath(), Long.toString(pid), mode, logFile.getAbsolutePath());
+                "nohup bash \"$0\" \"$1\" >> \"$2\" 2>&1 < /dev/null &",
+                script.getAbsolutePath(), Long.toString(pid), logFile.getAbsolutePath());
         }
         pb.directory(repoRoot);
         pb.start();

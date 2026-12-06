@@ -288,7 +288,8 @@ public final class VideoBatchPlan {
     public static long bytesPerPair(int width, int height, String method, int disDownsample, boolean float16) {
         int w = Math.max(1, width);
         int h = Math.max(1, height);
-        String normalized = method == null ? "raft" : method.toLowerCase();
+        // Only DIS stores flow downsampled; anything else is full resolution.
+        String normalized = method == null ? "" : method.toLowerCase();
         if ("dis".equals(normalized)) {
             int ds = Math.max(1, disDownsample);
             w = Math.max(1, w / ds);

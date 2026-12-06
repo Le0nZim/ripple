@@ -45,11 +45,6 @@ The first request on a clip loads its frames; that is normal. On large
 videos, turn on Search window only (Track Refinement). Compressing the
 video or splitting it into clips also helps.
 
-RIPPLE STARTED IN CPU MODE ON A GPU COMPUTER
-
-The Help window header shows GPU Mode or CPU Mode. Check that the
-NVIDIA driver works (nvidia-smi), then run the installer with --gpu.
-
 UPDATE DOES NOT WORK
 
 See Install & Update. If RIPPLE did not reopen after an update, run the

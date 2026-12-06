@@ -4,9 +4,10 @@ REM RIPPLE in-place updater, second stage. Started by the app after it has
 REM installed the new source files (git fast-forward or GitHub ZIP download).
 REM Waits for the Java process to exit, rebuilds with quickstart, then relaunches.
 REM
-REM Usage: apply_update.bat <RIPPLE PID or ""> <cpu|gpu>
-REM Keep these arguments stable: the running (older) RIPPLE starts the newly
-REM installed copy of this script.
+REM Usage: apply_update.bat <RIPPLE PID or "">
+REM Keep this argument stable: the running (older) RIPPLE starts the newly
+REM installed copy of this script. Versions that had a GPU mode also pass
+REM "cpu" or "gpu" as a second argument; it is ignored.
 REM
 REM NOTE: inside ( ... ) blocks cmd.exe treats any unescaped ")" as the end of
 REM the block, even inside echo text. Escape parentheses in echo as ^( and ^).
@@ -15,8 +16,6 @@ REM ============================================================================
 setlocal EnableDelayedExpansion
 
 set "PID=%~1"
-set "MODE=%~2"
-if /i not "%MODE%"=="gpu" set "MODE=cpu"
 if not defined RIPPLE_UPDATE_WAIT_SECONDS set "RIPPLE_UPDATE_WAIT_SECONDS=120"
 if not defined RIPPLE_UPDATE_SKIP_QUICKSTART set "RIPPLE_UPDATE_SKIP_QUICKSTART=0"
 if not defined RIPPLE_UPDATE_SKIP_RELAUNCH set "RIPPLE_UPDATE_SKIP_RELAUNCH=0"
@@ -30,8 +29,6 @@ echo === RIPPLE update %DATE% %TIME% ===
 echo === RIPPLE update %DATE% %TIME% ===>> "%LOG%"
 echo Install: "%REPO_ROOT%"
 echo Install: "%REPO_ROOT%">> "%LOG%"
-echo Mode: %MODE%
-echo Mode: %MODE%>> "%LOG%"
 
 if "%PID%"=="" goto wait_done
 echo Waiting for RIPPLE to exit...
@@ -60,7 +57,7 @@ if "%RIPPLE_UPDATE_SKIP_QUICKSTART%"=="1" goto skip_quickstart
 echo Rebuilding RIPPLE...
 echo Rebuilding RIPPLE...>> "%LOG%"
 set "RIPPLE_FORCE_REBUILD=1"
-call "%REPO_ROOT%\quickstart.bat" --yes --%MODE% --no-launch
+call "%REPO_ROOT%\quickstart.bat" --yes --no-launch
 if errorlevel 1 goto rebuild_failed
 goto relaunch
 
