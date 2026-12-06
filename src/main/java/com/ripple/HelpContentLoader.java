@@ -43,6 +43,8 @@ public class HelpContentLoader {
         HELP_TABS.put("Optical Flow", "optical_flow.txt");
         HELP_TABS.put("Long Videos", "long_videos.txt");
         HELP_TABS.put("Saving & Export", "import_export.txt");
+        HELP_TABS.put("Labels & Analysis", "analysis.txt");
+        HELP_TABS.put("Activity Log", "activity_log.txt");
         HELP_TABS.put("Install & Update", "install_update.txt");
         HELP_TABS.put("Troubleshooting", "troubleshooting.txt");
         HELP_TABS.put("Shortcuts", "shortcuts.txt");

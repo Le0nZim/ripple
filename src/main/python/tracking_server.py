@@ -45,23 +45,8 @@ except ImportError:
 import cv2  # For DIS optical flow
 
 
-class _LazyModule:
-    """Import a module on first use."""
-
-    def __init__(self, name):
-        self._name = name
-        self._module = None
-
-    def __getattr__(self, attr):
-        if self._module is None:
-            import importlib
-            self._module = importlib.import_module(self._name)
-        return getattr(self._module, attr)
-
-
-# mediapy pulls in IPython and matplotlib (about half a second, much longer on a
-# cold start) and is only needed for AVI files.
-media = _LazyModule("mediapy")
+# AVI files are read by video_batch.read_avi, which imports mediapy (IPython and
+# matplotlib: about half a second) only when it is used.
 
 # For blob detection in auto-track propagation (similar to jellyfish_tracker)
 try:
@@ -404,8 +389,7 @@ class MemoryMappedVideoAccessor:
         
         if self.is_avi:
             # AVI: Load into memory (usually smaller than TIFFs)
-            import mediapy as media
-            video = media.read_video(self.video_path)
+            video = video_batch.read_avi(self.video_path)
             if video.ndim == 4 and video.shape[-1] == 3:
                 # Convert to grayscale
                 self._video_array = np.mean(video[..., :3], axis=-1).astype(np.float32)
@@ -2235,8 +2219,8 @@ class TrackingServer:
                 print(f"Loading AVI slice {frame_start}-{frame_end} with OpenCV: {path}")
                 video, full_t = video_batch.load_avi_range(path, frame_start, frame_end)
             else:
-                print(f"Loading AVI with mediapy: {path}")
-                video = media.read_video(path)
+                print(f"Loading AVI: {path}")
+                video = video_batch.read_avi(path)
                 full_t = video.shape[0]
             H, W = video.shape[1], video.shape[2]
         else:

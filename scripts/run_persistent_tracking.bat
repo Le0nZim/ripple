@@ -90,6 +90,11 @@ REM ============================================================================
 REM FIND CONDA PYTHON
 REM =============================================================================
 :find_conda_python
+REM Installed RIPPLE (and anyone who sets RIPPLE_PYTHON) brings its own Python: no conda.
+if defined RIPPLE_PYTHON if exist "%RIPPLE_PYTHON%" (
+    set "CONDA_PYTHON=%RIPPLE_PYTHON%"
+    goto :eof
+)
 REM The launcher activates the environment, so use it wherever conda lives.
 if defined CONDA_PREFIX if /i "%CONDA_DEFAULT_ENV%"=="%CONDA_ENV%" if exist "%CONDA_PREFIX%\python.exe" (
     set "CONDA_PYTHON=%CONDA_PREFIX%\python.exe"

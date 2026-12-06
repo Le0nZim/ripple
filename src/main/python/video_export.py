@@ -12,7 +12,7 @@ It supports:
 Dependencies (already in ripple-env):
 - numpy: Array operations
 - tifffile: TIFF file reading
-- mediapy: AVI file reading
+- mediapy (with ffmpeg) or OpenCV: AVI file reading (video_batch.read_avi)
 - opencv-python: Frame drawing and video writing
 - pillow: Image processing
 
@@ -84,12 +84,6 @@ try:
     HAS_TIFFFILE = True
 except ImportError:
     HAS_TIFFFILE = False
-
-try:
-    import mediapy as media
-    HAS_MEDIAPY = True
-except ImportError:
-    HAS_MEDIAPY = False
 
 from PIL import Image, ImageDraw
 
@@ -168,11 +162,10 @@ def load_video_frames(video_path: str) -> Tuple[np.ndarray, Dict[str, Any]]:
             raise ValueError(f"Unexpected TIFF shape: {frames.shape}")
             
     elif ext == '.avi':
-        if not HAS_MEDIAPY:
-            raise ImportError("mediapy is required to load AVI files")
-        
+        from video_batch import read_avi
+
         print(f"  Loading AVI: {video_path}")
-        frames = media.read_video(video_path)
+        frames = read_avi(video_path)
         
         # mediapy returns (T, H, W, C) in [0, 1] range
         if frames.dtype == np.float32 or frames.dtype == np.float64:

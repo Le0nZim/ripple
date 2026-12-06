@@ -31,6 +31,23 @@ In a split video:
 - A clip JSON is applied to the matching clip.
 - Opening a {video}_ripple_batches.json file resumes the clip session.
 
+EXPORTS FOR OTHER TOOLS
+
+File menu:
+- Export tracks for Fiji (TrackMate): a TrackMate XML file. In Fiji,
+  open it with Plugins > Tracking > Load a TrackMate file to measure
+  and plot the tracks there. Hidden frames become gaps in the track,
+  and the scale (Tools > Set scale and frame interval) is included.
+- Export tracks as NumPy arrays (.npz): for Python. numpy.load gives
+  tracks (track x frame x 2, NaN where a track has no point),
+  occluded (track x frame), track_ids, pixel_size, space_unit,
+  frame_interval, time_unit and video_name. Positions are in pixels
+  of the original video.
+- Save view as image: a PNG of the video as shown, with the tracks.
+
+Tools > Track statistics can also export its table as CSV (see
+Labels & Analysis).
+
 EXPORT A VIDEO
 
 Export (bottom bar, or File > Export video) writes a movie of the video

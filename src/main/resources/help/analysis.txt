@@ -1,0 +1,56 @@
+LABELS & ANALYSIS
+
+LABELS AND NOTES
+
+Right-click a track in the Tracks list:
+- Label: give the track a type (for example neuron or rhopalium). Pick
+  one you used before or choose New label. Each label gets its own
+  color badge on the track card.
+- Add note: free text about the track (what is odd about it, what to
+  check later). Tracks with a note show a note badge; hover over it to
+  read the note.
+
+Labels and notes are saved in JSON and CSV files, kept for every clip
+of a split video, and can be undone like any other change.
+
+SCALE AND FRAME INTERVAL
+
+Tools > Set scale and frame interval sets the size of a pixel (for
+example 0.65 µm) and the time between frames (for example 0.5 s).
+When a TIFF file carries this information (as ImageJ and Fiji save
+it), RIPPLE reads it when the video opens. The scale is saved with
+your annotations and used by the statistics and the Fiji and NumPy
+exports. Without it, distances are in pixels and times in frames.
+
+TRACK STATISTICS
+
+Tools > Track statistics (or right-click a track) measures every track:
+Points  frames that have a position
+Visible  frames where the object is not hidden
+First frame, Last frame  where the track starts and ends
+Duration  time from the first to the last frame
+Path  length of the path, summed frame by frame
+Net displacement  straight-line distance from the start to the end
+Mean speed, Max speed  path length per unit of time
+Straightness  net displacement divided by path (1 is a straight line)
+Anchors  points you clicked: the first click and every correction
+Time spent  annotation time on the track
+
+Frames where the object is hidden are left out of paths and speeds.
+Double-click a row to show that track. Export CSV saves the table;
+Copy puts it on the clipboard for a spreadsheet. In a split video the
+statistics cover the whole video (all clips).
+
+CHECK TRACKS FOR PROBLEMS
+
+Tools > Check tracks for problems lists frames worth a second look:
+Jump  a step much longer than the track's usual step (by default over
+  5 times its median step and at least 5 px): the track may have
+  slipped to another object.
+Tracks touch  two tracks closer than 3 px: check that they did not
+  swap objects.
+At the edge  the track runs along the image border, where objects
+  often leave the field of view.
+
+Double-click a row to go to that track and frame. Change the
+thresholds at the top and click Check again; RIPPLE remembers them.

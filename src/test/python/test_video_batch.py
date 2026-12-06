@@ -71,6 +71,30 @@ class VideoBatchHelpersTest(unittest.TestCase):
                 self.assertEqual("pages", reader.mode)
                 np.testing.assert_array_equal(stack[1:4], reader.read_range(1, 3))
 
+    def test_avi_reads_with_opencv_when_there_is_no_ffmpeg(self):
+        """The installers ship no ffmpeg program: read_avi must fall back to OpenCV."""
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        import cv2
+        import numpy as np
+
+        frames = [np.full((24, 32, 3), 40 * i, dtype=np.uint8) for i in range(5)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "clip.avi")
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 10, (32, 24))
+            self.assertTrue(writer.isOpened())
+            for frame in frames:
+                writer.write(frame)
+            writer.release()
+            real_which = shutil.which
+            with mock.patch("shutil.which", lambda name, *a, **k: None if name == "ffmpeg" else real_which(name, *a, **k)):
+                video = video_batch.read_avi(path)
+        self.assertEqual((5, 24, 32, 3), video.shape)
+        self.assertEqual(np.uint8, video.dtype)
+        self.assertLess(abs(float(video[4].mean()) - 160), 8, "frames come back in order, as RGB")
+
 
 if __name__ == "__main__":
     unittest.main()

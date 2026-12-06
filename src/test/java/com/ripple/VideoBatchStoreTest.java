@@ -59,6 +59,24 @@ class VideoBatchStoreTest {
     }
 
     @Test
+    void labelsAndNotesOfEveryTrackSurviveAClipFile(@TempDir Path tempDir) throws Exception {
+        VideoBatchStore.ClipSnapshot snap = new VideoBatchStore.ClipSnapshot();
+        HashMap<Integer, Point> points = new HashMap<>();
+        points.put(3, new Point(1, 2));
+        snap.tracks.put("Track1", points);
+        snap.labels.put("Track1", "neuron");
+        snap.labels.put("Track7", "glia");          // a track of another clip
+        snap.notes.put("Track1", "dim; check frames 3=4\nsecond line");
+        File file = tempDir.resolve("clip.json").toFile();
+        VideoBatchStore.save(file, snap, "cells.tif", new VideoBatchPlan.ClipRange(0, 0, 10), 20);
+
+        VideoBatchStore.ClipSnapshot loaded = VideoBatchStore.load(file);
+        assertEquals("neuron", loaded.labels.get("Track1"));
+        assertEquals("glia", loaded.labels.get("Track7"));
+        assertEquals("dim; check frames 3=4\nsecond line", loaded.notes.get("Track1"));
+    }
+
+    @Test
     void loadsLegacyClipFilesWithoutRichFields(@TempDir Path tempDir) throws Exception {
         String legacy = "{\n"
             + "  \"metadata\": {\"batch_index\": 1, \"start_frame\": 10, \"end_frame\": 20},\n"
@@ -77,5 +95,7 @@ class VideoBatchStoreTest {
         assertEquals(new Point(3, 4), loaded.tracks.get("Track3").get(12));
         assertTrue(loaded.occlusions.isEmpty());
         assertFalse(loaded.completed.getOrDefault("Track3", false));
+        assertTrue(loaded.labels.isEmpty());
+        assertTrue(loaded.notes.isEmpty());
     }
 }

@@ -516,6 +516,18 @@ public class VideoAnnotationTool {
     private final Map<String, List<int[]>> trackOcclusionSegments = new HashMap<>();  // List of [start, end, type] occlusion segments
     // Legacy alias for compatibility - now refers to occlusion segments (inverted logic handled in code)
     private final Map<String, List<int[]>> trackVisibleSegments = trackOcclusionSegments;  // Alias for backward compatibility
+
+    // Track label (a category from the label list) and free-text note, by track
+    private final Map<String, String> trackLabels = new HashMap<>();
+    private final Map<String, String> trackNotes = new HashMap<>();
+    // Physical scale of the open video (pixel size, frame interval)
+    private Calibration calibration = Calibration.NONE;
+
+    // What the annotator does, for the activity log and the tutorial
+    private final AnnotationEvents events = new AnnotationEvents();
+    private String navigationSource = null;  // how the next frame change was made (slider, step, review...)
+    private Tutorial tutorial;
+    private int lastEventFrame = -1;
     
     // Occlusion mode state (in-place multi-segment editor)
     private boolean occlusionModeActive = false;           // Whether occlusion mode is currently active
@@ -677,6 +689,8 @@ public class VideoAnnotationTool {
         Map<String, int[]> trackTrimRange;  // Trim range per track
         // Occlusion segments state
         Map<String, List<int[]>> trackVisibleSegments;  // Visible segments per track
+        Map<String, String> trackLabels;
+        Map<String, String> trackNotes;
         int trackCounter;
         int colorIndex;
         boolean correctionMode;
@@ -693,6 +707,8 @@ public class VideoAnnotationTool {
                        Map<String, List<Anchor>> untrimmedAnchors,
                        Map<String, int[]> trimRange,
                        Map<String, List<int[]>> visibleSegments,
+                       Map<String, String> labels,
+                       Map<String, String> notes,
                        int counter,
                        int colorIdx, 
                        boolean corrMode,
@@ -708,6 +724,8 @@ public class VideoAnnotationTool {
             this.trackUntrimmedAnchors = deepCopyAnchors(untrimmedAnchors);
             this.trackTrimRange = deepCopyTrimRange(trimRange);
             this.trackVisibleSegments = deepCopyVisibleSegments(visibleSegments);
+            this.trackLabels = new HashMap<>(labels);
+            this.trackNotes = new HashMap<>(notes);
             this.trackCounter = counter;
             this.colorIndex = colorIdx;
             this.correctionMode = corrMode;
@@ -774,6 +792,7 @@ public class VideoAnnotationTool {
                                            trackTotalTime, trackStartTime, trackCompleted,
                                            trackUntrimmedAnnotations, trackUntrimmedAnchors, trackTrimRange,
                                            trackVisibleSegments,
+                                           trackLabels, trackNotes,
                                            trackCounter, colorIndex, correctionMode, description));
         while (undoStack.size() > MAX_UNDO_LEVELS) {
             undoStack.remove(0);
@@ -811,6 +830,7 @@ public class VideoAnnotationTool {
                                            trackTotalTime, trackStartTime, trackCompleted,
                                            trackUntrimmedAnnotations, trackUntrimmedAnchors, trackTrimRange,
                                            trackVisibleSegments,
+                                           trackLabels, trackNotes,
                                            trackCounter, colorIndex, correctionMode, "Redo point"));
         
         AnnotationState state = undoStack.pop();
@@ -839,6 +859,10 @@ public class VideoAnnotationTool {
         trackTrimRange.putAll(state.trackTrimRange);
         trackVisibleSegments.clear();
         trackVisibleSegments.putAll(state.trackVisibleSegments);
+        trackLabels.clear();
+        trackLabels.putAll(state.trackLabels);
+        trackNotes.clear();
+        trackNotes.putAll(state.trackNotes);
         // NOTE: selectedTrackId is NOT restored - selection is not undoable
         // But if the selected track was deleted, we need to clear selection
         if (selectedTrackId != null && !trackAnnotations.containsKey(selectedTrackId)) {
@@ -854,6 +878,7 @@ public class VideoAnnotationTool {
         
         // Show what was undone
         setStatus("Undo: " + state.operationDescription);
+        events.emit(AnnotationEvents.Type.UNDO, "operation", state.operationDescription);
         markAnnotationsDirty();
         updateUndoRedoMenuItems();
         
@@ -882,6 +907,7 @@ public class VideoAnnotationTool {
                                            trackTotalTime, trackStartTime, trackCompleted,
                                            trackUntrimmedAnnotations, trackUntrimmedAnchors, trackTrimRange,
                                            trackVisibleSegments,
+                                           trackLabels, trackNotes,
                                            trackCounter, colorIndex, correctionMode, "Undo point"));
         
         AnnotationState state = redoStack.pop();
@@ -910,6 +936,10 @@ public class VideoAnnotationTool {
         trackTrimRange.putAll(state.trackTrimRange);
         trackVisibleSegments.clear();
         trackVisibleSegments.putAll(state.trackVisibleSegments);
+        trackLabels.clear();
+        trackLabels.putAll(state.trackLabels);
+        trackNotes.clear();
+        trackNotes.putAll(state.trackNotes);
         // NOTE: selectedTrackId is NOT restored - selection is not undoable
         // But if the selected track was deleted, we need to handle it
         if (selectedTrackId != null && !trackAnnotations.containsKey(selectedTrackId)) {
@@ -924,6 +954,7 @@ public class VideoAnnotationTool {
         
         // Show what was redone
         setStatus("Redo: " + state.operationDescription);
+        events.emit(AnnotationEvents.Type.REDO, "operation", state.operationDescription);
         markAnnotationsDirty();
         updateUndoRedoMenuItems();
         
@@ -1035,6 +1066,9 @@ public class VideoAnnotationTool {
     }
 
     private void rememberRecentVideo(String path) {
+        if (tutorial != null && tutorial.isSampleFile(path)) {
+            return;  // the tutorial's practice copy
+        }
         if (path == null || path.trim().isEmpty()) {
             return;
         }
@@ -1187,6 +1221,7 @@ public class VideoAnnotationTool {
             anchorTrackSuggestions.remove(trackId);
         } else {
             anchorTrackSuggestions.put(trackId, new FrameSuggestion(currentVideoPath, frame));
+            events.emit(AnnotationEvents.Type.SUGGESTION_SHOWN, "track", trackId, "target", frame);
         }
         if (frameSlider != null) {
             frameSlider.repaint();
@@ -1240,6 +1275,8 @@ public class VideoAnnotationTool {
                 + " (it appears after tracking with Correction Style: AnchorTrack)");
             return;
         }
+        navigateVia("suggestion");
+        events.emit(AnnotationEvents.Type.SUGGESTION_FOLLOWED, "track", selectedTrackId, "target", frame);
         goToFrame(frame + 1);
         setStatus("AnchorTrack: check " + selectedTrackId + " at frame " + (frame + 1)
             + ". Click the object to correct the track, or move on if it is right.");
@@ -1280,6 +1317,9 @@ public class VideoAnnotationTool {
                 target = sorted.get(sorted.size() - 1).frame;
             }
         }
+        navigateVia("anchor");
+        events.emit(AnnotationEvents.Type.REVIEW_JUMP, "kind", "anchor", "direction", next ? "next" : "previous",
+            "track", selectedTrackId, "target", target);
         goToFrame(target + 1);
         if (followTrackDuringPlayback) {
             focusOnTrack(selectedTrackId);
@@ -1302,6 +1342,9 @@ public class VideoAnnotationTool {
             return;
         }
         selectedTrackId = issue.trackId;
+        navigateVia("review");
+        events.emit(AnnotationEvents.Type.REVIEW_JUMP, "kind", issue.statusLabel(), "direction", next ? "next" : "previous",
+            "track", issue.trackId, "target", issue.frame);
         goToFrame(issue.frame + 1);
         if (followTrackDuringPlayback) {
             focusOnTrack(issue.trackId);
@@ -1366,13 +1409,48 @@ public class VideoAnnotationTool {
     
     
 
-    /** config.properties in the RIPPLE folder, wherever RIPPLE was started from. */
+    /**
+     * config.properties in the RIPPLE folder, wherever RIPPLE was started from; for an
+     * installed copy (which may not write to its own folder), in the user's data folder.
+     */
     private static File configFile() {
-        return new File(getApplicationDirectory(), CONFIG_FILE);
+        return isInstalledApp() ? new File(AppDirs.dataDir(), CONFIG_FILE)
+            : new File(getApplicationDirectory(), CONFIG_FILE);
+    }
+
+    /** True for RIPPLE installed with an installer (the launcher sets ripple.installed). */
+    static boolean isInstalledApp() {
+        return Boolean.getBoolean("ripple.installed");
+    }
+
+    /** The Python that comes with installed RIPPLE, or null (source installs use conda). */
+    private static File bundledPython() {
+        File dir = new File(getApplicationDirectory(), "python");
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        File exe = windows ? new File(dir, "python.exe") : new File(dir, "bin/python3");
+        return exe.isFile() ? exe : null;
+    }
+
+    /** Where file dialogs start: the RIPPLE folder of a source install, else the home folder. */
+    private static File defaultChooserDirectory() {
+        return isInstalledApp() ? new File(System.getProperty("user.home", ".")) : getApplicationDirectory();
     }
 
     private void loadConfig() {
         File configFile = configFile();
+        File bundledDefaults = new File(getApplicationDirectory(), CONFIG_FILE);
+        boolean haveDefaults = false;
+        if (isInstalledApp() && bundledDefaults.isFile()) {
+            try (FileInputStream fis = new FileInputStream(bundledDefaults)) {
+                config.load(fis);
+                haveDefaults = true;
+            } catch (IOException e) {
+                System.err.println("Failed to load default settings: " + e.getMessage());
+            }
+        }
+        if (!configFile.exists() && haveDefaults) {
+            return;
+        }
         if (configFile.exists()) {
             try (FileInputStream fis = new FileInputStream(configFile)) {
                 config.load(fis);
@@ -1400,7 +1478,11 @@ public class VideoAnnotationTool {
     }
 
     private void saveConfig() {
-        try (FileOutputStream fos = new FileOutputStream(configFile())) {
+        File file = configFile();
+        if (file.getParentFile() != null) {
+            file.getParentFile().mkdirs();
+        }
+        try (FileOutputStream fos = new FileOutputStream(file)) {
             config.store(fos, "RIPPLE settings");
         } catch (IOException e) {
             System.err.println("Failed to save config: " + e.getMessage());
@@ -1581,6 +1663,8 @@ public class VideoAnnotationTool {
         } else if (choice == JOptionPane.NO_OPTION) {
             // Mark complete without occlusions (object always visible)
             trackCompleted.put(trackId, true);
+            events.emit(AnnotationEvents.Type.TRACK_COMPLETED, "track", trackId, "occluded_frames", 0,
+                "time_ms", getTrackTotalTime(trackId));
             refreshAnnotationList();
             imageLabel.repaint();
             long totalTime = trackTotalTime.getOrDefault(trackId, 0L);
@@ -1631,6 +1715,7 @@ public class VideoAnnotationTool {
         
         // Store the trim range
         trackTrimRange.put(trackId, new int[]{trimStart, trimEnd});
+        events.emit(AnnotationEvents.Type.TRIM_APPLIED, "track", trackId, "start", trimStart, "end", trimEnd);
         
         // Remove frames outside the trim range
         List<Integer> framesToRemove = new ArrayList<>();
@@ -1754,6 +1839,7 @@ public class VideoAnnotationTool {
         trackOcclusionSegments.remove(trackId);
         
         trackCompleted.put(trackId, false);
+        events.emit(AnnotationEvents.Type.TRACK_RESUMED, "track", trackId, "had_occlusions", hadOcclusions);
         startTrackTimer(trackId);
         refreshAnnotationList();
         imageLabel.repaint();
@@ -2609,9 +2695,16 @@ public class VideoAnnotationTool {
             }
             trackOcclusionSegments.put(trackId, segments);
         }
+        JSONArray loggedSegments = new JSONArray();
+        for (int[] seg : trackOcclusionSegments.getOrDefault(trackId, Collections.emptyList())) {
+            loggedSegments.put(new JSONArray(new int[]{seg[0], seg[1], seg.length >= 3 ? seg[2] : OCCLUSION_OUT_OF_PLANE}));
+        }
+        events.emit(AnnotationEvents.Type.OCCLUSION_SAVED, "track", trackId, "segments", loggedSegments);
         
         // Mark track as complete
         trackCompleted.put(trackId, true);
+        events.emit(AnnotationEvents.Type.TRACK_COMPLETED, "track", trackId,
+            "occluded_frames", calculateOccludedFrames(trackId), "time_ms", getTrackTotalTime(trackId));
         
         // Exit occlusion mode
         exitOcclusionMode();
@@ -2887,6 +2980,8 @@ public class VideoAnnotationTool {
                 trackUntrimmedAnchors.remove(trackId);
                 trackTrimRange.remove(trackId);
                 trackOcclusionSegments.remove(trackId);
+                trackLabels.remove(trackId);
+                trackNotes.remove(trackId);
             }
             
             if (!uninitializedTracks.isEmpty()) {
@@ -2946,6 +3041,8 @@ public class VideoAnnotationTool {
                         trackTrimRange.remove(trackId);
                         // Clean up occlusion data
                         trackOcclusionSegments.remove(trackId);
+                        trackLabels.remove(trackId);
+                        trackNotes.remove(trackId);
                     }
                     
                     if (toRemove.contains(selectedTrackId)) {
@@ -3205,6 +3302,8 @@ public class VideoAnnotationTool {
     private void initUI() {
         loadConfig();
         loadUiPreferences();
+        events.setStateProvider(this::eventState);
+        startActivityLog("app_started");
         
         // Set theme Look and Feel
         try {
@@ -3312,6 +3411,17 @@ public class VideoAnnotationTool {
         JMenuItem exportVideoMenuItem = createStyledMenuItem("  Export video...  ");
         exportVideoMenuItem.addActionListener(e -> showExportVideoDialog());
         fileMenu.add(exportVideoMenuItem);
+        JMenuItem trackMateMenuItem = createStyledMenuItem("  Export tracks for Fiji (TrackMate)...  ");
+        trackMateMenuItem.setToolTipText("TrackMate XML: open in Fiji with Plugins > Tracking > Load a TrackMate file");
+        trackMateMenuItem.addActionListener(e -> exportTrackMateXml());
+        fileMenu.add(trackMateMenuItem);
+        JMenuItem npzMenuItem = createStyledMenuItem("  Export tracks as NumPy arrays (.npz)...  ");
+        npzMenuItem.setToolTipText("Point-tracking arrays for Python: tracks (N, T, 2), occluded (N, T), track_ids");
+        npzMenuItem.addActionListener(e -> exportNpz());
+        fileMenu.add(npzMenuItem);
+        JMenuItem snapshotMenuItem = createStyledMenuItem("  Save view as image...  ");
+        snapshotMenuItem.addActionListener(e -> saveViewAsImage());
+        fileMenu.add(snapshotMenuItem);
         fileMenu.addSeparator();
         JMenuItem quitMenuItem = createStyledMenuItem("  Quit  ");
         quitMenuItem.addActionListener(e -> frame.dispatchEvent(new WindowEvent(frame, WindowEvent.WINDOW_CLOSING)));
@@ -3389,7 +3499,28 @@ public class VideoAnnotationTool {
         toolsMenu.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         toolsMenu.setForeground(TEXT_PRIMARY);
         toolsMenu.setOpaque(false);
-        
+
+        for (Object[] entry : new Object[][]{
+                {"  Track statistics...  ", "Length, speed and straightness of every track, in calibrated units",
+                    (Runnable) this::showTrackStatistics},
+                {"  Check tracks for problems...  ", "Find sudden jumps, tracks that touch, and tracks at the image edge",
+                    (Runnable) this::showQualityCheck},
+                {"  Set scale and frame interval...  ", "Pixel size and time between frames, for statistics and exports",
+                    (Runnable) this::showCalibrationDialog},
+                {"  Annotation activity...  ", "How you annotated: time, clicks, the order you went through the video; "
+                    + "recording settings", (Runnable) this::showActivityDialog}}) {
+            JMenuItem item = new JMenuItem((String) entry[0]);
+            item.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+            item.setBackground(PANEL_DARK);
+            item.setForeground(TEXT_PRIMARY);
+            item.setBorder(BorderFactory.createEmptyBorder(8, 12, 8, 12));
+            item.setToolTipText((String) entry[1]);
+            Runnable action = (Runnable) entry[2];
+            item.addActionListener(e -> action.run());
+            toolsMenu.add(item);
+        }
+        toolsMenu.addSeparator();
+
         splitClipsMenuItem = new JMenuItem("  Split video into clips...");
         splitClipsMenuItem.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         splitClipsMenuItem.setBackground(PANEL_DARK);
@@ -3424,6 +3555,16 @@ public class VideoAnnotationTool {
         toolsMenu.add(restartEngineItem);
         
         menuBar.add(toolsMenu);
+
+        JMenu helpMenu = createStyledMenu("  Help  ");
+        JMenuItem tutorialItem = createStyledMenuItem("  Interactive tutorial...  ");
+        tutorialItem.setToolTipText("Track a structure in a short jellyfish clip, step by step (about 5 minutes)");
+        tutorialItem.addActionListener(e -> startTutorial());
+        helpMenu.add(tutorialItem);
+        JMenuItem helpTopicsItem = createStyledMenuItem("  Help topics...  ");
+        helpTopicsItem.addActionListener(e -> showInstructions());
+        helpMenu.add(helpTopicsItem);
+        menuBar.add(helpMenu);
         
         frame.setJMenuBar(menuBar);
 
@@ -3508,6 +3649,10 @@ public class VideoAnnotationTool {
                 double pixelWidth = (double) dstW / imgW;
                 double pixelHeight = (double) dstH / imgH;
                 
+                if (tutorial != null && tutorial.isActive()) {
+                    tutorial.paintOverlay(g2d, currentSlice - 1, dstX, dstY, pixelWidth, pixelHeight);
+                }
+
                 // Draw hover preview (on all frames) - pixel-aligned cursor (square or circle)
                 if (hoverPoint != null && selectedTrackId != null) {
                     Color trackColor = getTrackColor(selectedTrackId);
@@ -4365,6 +4510,7 @@ public class VideoAnnotationTool {
             
             int newSlice = frameSlider.getValue();
             if (newSlice != currentSlice && imp != null) {
+                navigateVia("slider");
                 currentSlice = clampNavigationSlice(newSlice);
                 updateFrameStatus();
                 
@@ -4433,6 +4579,10 @@ public class VideoAnnotationTool {
             @Override
             public void mouseReleased(MouseEvent e) {
                 if (SwingUtilities.isRightMouseButton(e)) {
+                    if (dragStartMouse != null && imp != null
+                            && (imageOffsetX != dragStartOffsetX || imageOffsetY != dragStartOffsetY)) {
+                        events.emit(AnnotationEvents.Type.VIEW_CHANGED, "action", "pan");
+                    }
                     dragStartMouse = null;
                     // Restore appropriate cursor based on switch mode
                     if (trackSwitchModeActive) {
@@ -4924,6 +5074,7 @@ public class VideoAnnotationTool {
                 if (!offerPreviewForOutOfClipFrame(frameNum)) {
                     return;
                 }
+                navigateVia("goto");
                 currentSlice = clampNavigationSlice(frameNum);
                 loadSliceImage();
                 refreshAnnotationList();
@@ -4966,9 +5117,11 @@ public class VideoAnnotationTool {
                             if (slice >= playEnd) {
                                 ((Timer) evt.getSource()).stop();
                                 playButton.setText("▶");
+                                events.emit(AnnotationEvents.Type.PLAYBACK, "state", "ended");
                                 return;
                             }
                             slice++;
+                            navigateVia("playback");
                             currentSlice = clampNavigationSlice(slice);
                             loadSliceImage();
                             if (followTrackDuringPlayback && selectedTrackId != null) {
@@ -4981,11 +5134,13 @@ public class VideoAnnotationTool {
                     });
                     playTimer.start();
                     playButton.setText("❚❚");
+                    events.emit(AnnotationEvents.Type.PLAYBACK, "state", "started", "fps", fps);
                 } else { 
                     if (playTimer != null && playTimer.isRunning()) {
                         playTimer.stop();
                     }
                     playButton.setText("▶");
+                    events.emit(AnnotationEvents.Type.PLAYBACK, "state", "stopped");
                 }
             } catch (NumberFormatException ex) {
                 JOptionPane.showMessageDialog(frame, "Invalid FPS value", "Error", JOptionPane.ERROR_MESSAGE);
@@ -5048,10 +5203,16 @@ public class VideoAnnotationTool {
         startAutosaveTimer();
         updateWindowTitle();
 
+        installActivityHooks();
+
         SwingUtilities.invokeLater(() -> {
+            // Starting the engine shows a modal progress dialog and returns when the
+            // engine is up (or has failed and said so).
             checkServerOnStartup();
+            // First launch: offer the interactive tutorial once RIPPLE is ready to use.
+            SwingUtilities.invokeLater(this::maybeOfferTutorial);
         });
-        
+
         SwingUtilities.invokeLater(() -> {
             if (currentImage != null) {
                 fitImageToPanel(scrollPane);
@@ -5089,7 +5250,64 @@ public class VideoAnnotationTool {
         imageOffsetY = (viewSize.height - imageHeight) / 2.0;
     }
 
+    /** Installed copy: is there a newer release? Offers the download page if so. */
+    private void checkForNewRelease() {
+        if (updateButton != null) {
+            updateButton.setEnabled(false);
+        }
+        setStatus("Checking for a new version...");
+        new SwingWorker<ReleaseChecker.Release, Void>() {
+            @Override
+            protected ReleaseChecker.Release doInBackground() throws Exception {
+                return ReleaseChecker.latest();
+            }
+
+            @Override
+            protected void done() {
+                if (updateButton != null) {
+                    updateButton.setEnabled(true);
+                }
+                String current = ReleaseChecker.currentVersion();
+                ReleaseChecker.Release latest;
+                try {
+                    latest = get();
+                } catch (Exception e) {
+                    setStatus("Could not check for updates");
+                    JOptionPane.showMessageDialog(frame, "Could not reach GitHub to check for a new version.\n\n"
+                        + "Downloads: " + ReleaseChecker.DOWNLOAD_PAGE, "Update", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+                if (latest == null || ReleaseChecker.compare(latest.version, current) <= 0) {
+                    setStatus("RIPPLE is up to date");
+                    JOptionPane.showMessageDialog(frame, "You have the newest version of RIPPLE (" + current + ").",
+                        "Update", JOptionPane.INFORMATION_MESSAGE);
+                    return;
+                }
+                setStatus("RIPPLE " + latest.version + " is available");
+                Object[] options = {"Open the download page", "Later"};
+                int choice = JOptionPane.showOptionDialog(frame, "<html><body style='width:380px'>RIPPLE "
+                        + escapeHtml(latest.version) + " is available (you have " + escapeHtml(current) + ").<br><br>"
+                        + "Download the installer and run it: it replaces this version and keeps your settings, "
+                        + "tracks and activity logs.</body></html>", "Update",
+                    JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, options, options[0]);
+                if (choice == 0) {
+                    try {
+                        Desktop.getDesktop().browse(java.net.URI.create(ReleaseChecker.DOWNLOAD_PAGE));
+                    } catch (Exception e) {
+                        JTextField link = new JTextField(ReleaseChecker.DOWNLOAD_PAGE, 40);
+                        link.setEditable(false);
+                        JOptionPane.showMessageDialog(frame, link, "Download page", JOptionPane.INFORMATION_MESSAGE);
+                    }
+                }
+            }
+        }.execute();
+    }
+
     private void startSoftwareUpdate() {
+        if (isInstalledApp()) {
+            checkForNewRelease();
+            return;
+        }
         if (!confirmDiscardOrSave("updating RIPPLE")) {
             return;
         }
@@ -5128,6 +5346,7 @@ public class VideoAnnotationTool {
      * @param initialTab tab to open, or null for the first one
      */
     private void showInstructions(String initialTab) {
+        events.emit(AnnotationEvents.Type.HELP_OPENED, "topic", initialTab);
         Map<String, String> helpContent = HelpContentLoader.loadAllHelpContent();
 
         JDialog helpDialog = new JDialog(frame, "RIPPLE Help", true);
@@ -5514,6 +5733,9 @@ public class VideoAnnotationTool {
 
     /** "RIPPLE version abc1234 (2026-11-30)" when known, else "RIPPLE". */
     private String helpVersionText() {
+        if (isInstalledApp()) {
+            return "RIPPLE " + ReleaseChecker.currentVersion();
+        }
         try {
             java.nio.file.Path root = SoftwareUpdater.resolveRepoRoot().toPath();
             String sha = SourceArchiveUpdater.readInstalledVersion(root);
@@ -6250,6 +6472,8 @@ public class VideoAnnotationTool {
         
         // Switch to the new track
         String previousTrackId = selectedTrackId;
+        events.emit(AnnotationEvents.Type.TRACK_SELECTED, "track", trackAtPoint, "previous", selectedTrackId,
+            "via", "canvas");
         selectedTrackId = trackAtPoint;
         
         // Start timer for the newly selected track if it's not completed
@@ -6362,6 +6586,9 @@ public class VideoAnnotationTool {
         
         // Add first anchor at current frame (for bidirectional propagation)
         trackAnchors.get(selectedTrackId).add(new Anchor(frameIndex, imgX, imgY));
+        events.emit(AnnotationEvents.Type.POINT_ADDED, "kind", "seed", "track", selectedTrackId, "frame", frameIndex,
+            "x", imgX, "y", imgY, "scale_x", scaleFactorX, "scale_y", scaleFactorY, "anchors", 1,
+            "multi_seed", isMultiSeedMode(), "style", config.getProperty("correction.method", "full_blend"));
         
         boolean multiSeedMode = isMultiSeedMode();
         
@@ -6426,8 +6653,17 @@ public class VideoAnnotationTool {
             anchors.removeIf(a -> a.frame == frameIndex);
         }
         
-        // Add new anchor
+        // Add new anchor; log where the tracker had the object before this click
+        Map<Integer, Point> trackBefore = trackAnnotations.get(selectedTrackId);
+        Point estimate = trackBefore == null ? null : trackBefore.get(frameIndex);
         anchors.add(new Anchor(frameIndex, imgX, imgY));
+        events.emit(AnnotationEvents.Type.POINT_ADDED, "kind", "correction", "track", selectedTrackId,
+            "frame", frameIndex, "x", imgX, "y", imgY, "scale_x", scaleFactorX, "scale_y", scaleFactorY,
+            "estimate_x", estimate == null ? null : estimate.x, "estimate_y", estimate == null ? null : estimate.y,
+            "error_px", estimate == null ? null : Math.round(estimate.distance(imgX, imgY) * 100) / 100.0,
+            "replaced", hasAnchor, "anchors", anchors.size(), "multi_seed", isMultiSeedMode(),
+            "style", config.getProperty("correction.method", "full_blend"),
+            "local", Boolean.parseBoolean(config.getProperty("correction.local.mode", "false")));
         
         // Sort anchors by frame
         anchors.sort((a, b) -> Integer.compare(a.frame, b.frame));
@@ -6817,10 +7053,12 @@ public class VideoAnnotationTool {
                         // Global mode: Replace entire track
                         finalPoints = optimizedPoints;
                         
-                        setStatus("Track optimized successfully with " + anchors.size() + " corrections");
+                        setStatus("Track optimized successfully with " + plural(anchors.size(), "anchor"));
                     }
                     
                     trackAnnotations.put(trackId, finalPoints);
+                    emitTrackUpdated(trackId, finalLocalMode ? "local_correction" : "correction", originalTrackData,
+                        finalPoints, System.currentTimeMillis() - startTime, anchors.size());
                     recordAnchorTrackSuggestion(trackId, anchorTrackSuggestionRef.get());
                     if (anchorTrackSuggestion(trackId) != null) {
                         setStatus(withAnchorTrackSuggestion(trackId, lastStatusMessage));
@@ -7068,8 +7306,12 @@ public class VideoAnnotationTool {
                         String trackId = entry.getKey();
                         Map<Integer, Point> points = entry.getValue();
                         
+                        Map<Integer, Point> previousPoints = trackAnnotations.get(trackId);
                         trackAnnotations.put(trackId, points);
                         trackOptimized.put(trackId, true);
+                        List<Anchor> trackAnchorList = trackAnchors.get(trackId);
+                        emitTrackUpdated(trackId, "batch", previousPoints, points, System.currentTimeMillis() - startTime,
+                            trackAnchorList == null ? 0 : trackAnchorList.size());
                         
                     }
                     
@@ -7809,12 +8051,13 @@ public class VideoAnnotationTool {
                 "Tracking Unavailable",
                 JOptionPane.YES_NO_OPTION,
                 JOptionPane.QUESTION_MESSAGE);
-            if (choice == JOptionPane.YES_OPTION) {
-                restartServer();
-                // Return after starting - user needs to try again after server starts
-                return;
-            } else {
+            if (choice != JOptionPane.YES_OPTION) {
                 setStatus("Optical flow computation cancelled - tracking unavailable");
+                return;
+            }
+            // restartServer returns once the engine is up (or has failed and said so).
+            restartServer();
+            if (!serverAvailable) {
                 return;
             }
         }
@@ -7925,6 +8168,9 @@ public class VideoAnnotationTool {
                         opticalFlowComputed = true;
                         markWorkingClipFlowComputed();
                         setStatus("Optical flow computed successfully");
+                        events.emit(AnnotationEvents.Type.FLOW_READY, "source", "computed", "method", getConfiguredFlowMethod(),
+                            "downsample", config.getProperty("dis.downsample.factor", "2"),
+                            "ms", System.currentTimeMillis() - startTime);
                         
                         // Enable flow visualization button
                         Component[] components = frame.getContentPane().getComponents();
@@ -7934,7 +8180,7 @@ public class VideoAnnotationTool {
                             }
                         }
                         
-                        JOptionPane.showMessageDialog(frame,
+                        if (!tutorialActive()) JOptionPane.showMessageDialog(frame,
                             "Optical flow computed successfully!\n" +
                             "The flow has been cached for reuse.\n" +
                             "You can now create tracks by clicking on any frame.\n\n" +
@@ -8175,6 +8421,7 @@ public class VideoAnnotationTool {
                     Boolean success = get();
                     if (success) {
                         opticalFlowComputed = true;
+                        events.emit(AnnotationEvents.Type.FLOW_READY, "source", "loaded", "method", getConfiguredFlowMethod());
                         markWorkingClipFlowComputed();
                         setStatus("Optical flow loaded from cache (" + flowMethod + ")");
                         
@@ -8243,12 +8490,13 @@ public class VideoAnnotationTool {
                 "Tracking Unavailable",
                 JOptionPane.YES_NO_OPTION,
                 JOptionPane.QUESTION_MESSAGE);
-            if (choice == JOptionPane.YES_OPTION) {
-                restartServer();
-                // Return after starting - user needs to try again after server starts
-                return;
-            } else {
+            if (choice != JOptionPane.YES_OPTION) {
                 setStatus("Track propagation cancelled - tracking unavailable");
+                return;
+            }
+            // restartServer returns once the engine is up (or has failed and said so).
+            restartServer();
+            if (!serverAvailable) {
                 return;
             }
         }
@@ -8392,6 +8640,7 @@ public class VideoAnnotationTool {
                     setStatus("Track propagated successfully (" + points.size() + " frames)");
                     
                     trackAnnotations.put(trackId, points);
+                    emitTrackUpdated(trackId, "propagation", null, points, System.currentTimeMillis() - startTime, 1);
                     recordAnchorTrackSuggestion(trackId, anchorTrackSuggestionRef.get());
                     if (anchorTrackSuggestion(trackId) != null) {
                         setStatus(withAnchorTrackSuggestion(trackId, lastStatusMessage));
@@ -8407,7 +8656,7 @@ public class VideoAnnotationTool {
                     refreshAnnotationList();
                     imageLabel.repaint();
                     
-                    JOptionPane.showMessageDialog(frame,
+                    if (!tutorialActive()) JOptionPane.showMessageDialog(frame,
                         "Track propagated successfully through " + points.size() + " frames!\n\n" +
                         "✓ You can now click on any other frame to add corrections.\n" +
                         "✓ Each correction will optimize the entire track.",
@@ -10320,7 +10569,17 @@ public class VideoAnnotationTool {
      * Save configuration from the left panel fields.
      * Note: Environment settings are only in Advanced Configuration dialog.
      */
+    /** Settings that change how tracks come out; changes to them are logged. */
+    private static final String[] LOGGED_SETTINGS = {"flow.method", "dis.downsample.factor", "correction.method",
+        "tracking.mode", "correction.local.mode", "correction.local.window", "dis.use.blob.detection",
+        "dis.blob.search.radius", "dis.blob.radius", TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS,
+        TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION};
+
     private void saveConfigurationFromPanel() {
+        Map<String, String> settingsBefore = new HashMap<>();
+        for (String key : LOGGED_SETTINGS) {
+            settingsBefore.put(key, config.getProperty(key));
+        }
         String oldTrackingMode = config.getProperty("tracking.mode", "single-seed");
         String newTrackingMode = (String) cfgTrackingModeCombo.getSelectedItem();
         
@@ -10359,6 +10618,12 @@ public class VideoAnnotationTool {
         config.setProperty("correction.local.window", String.valueOf(windowVal));
         
         saveConfig();
+        for (String key : LOGGED_SETTINGS) {
+            String now = config.getProperty(key);
+            if (!Objects.equals(settingsBefore.get(key), now)) {
+                events.emit(AnnotationEvents.Type.SETTING_CHANGED, "key", key, "from", settingsBefore.get(key), "to", now);
+            }
+        }
         handleTrackingModeChange(oldTrackingMode, newTrackingMode);
         
         // No status message for auto-save (would be too noisy)
@@ -10515,6 +10780,7 @@ public class VideoAnnotationTool {
             // Pause timer for the track being deleted to properly accumulate time
             pauseTrackTimer(selectedTrackId);
             saveState("Delete " + selectedTrackId);
+            events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(List.of(selectedTrackId)));
             trackAnnotations.remove(selectedTrackId);
             trackColors.remove(selectedTrackId);
             trackAnchors.remove(selectedTrackId);
@@ -10530,6 +10796,8 @@ public class VideoAnnotationTool {
             trackTrimRange.remove(selectedTrackId);
             // Clean up occlusion data
             trackOcclusionSegments.remove(selectedTrackId);
+            trackLabels.remove(selectedTrackId);
+            trackNotes.remove(selectedTrackId);
             if (deleteAllClips) {
                 deleteTrackFromAllClipFiles(selectedTrackId);
             }
@@ -10678,6 +10946,7 @@ public class VideoAnnotationTool {
             trackSelected.put(trackId, false);
         }
         trackSelected.put(selectedTrackId, true);
+        events.emit(AnnotationEvents.Type.TRACK_CREATED, "track", selectedTrackId);
         // Initialize time tracking for new track
         trackTotalTime.put(selectedTrackId, 0L);
         trackStartTime.put(selectedTrackId, 0L);
@@ -10897,6 +11166,19 @@ public class VideoAnnotationTool {
                 infoRow.add(timeBadge);
             }
             
+            String label = trackLabels.get(trackId);
+            if (label != null) {
+                infoRow.add(createInfoBadge(label, labelColor(label)));
+            }
+            String note = trackNotes.get(trackId);
+            if (note != null) {
+                JLabel noteBadge = createInfoBadge("\u270e note", new Color(90, 80, 60));
+                noteBadge.setToolTipText("<html>" + escapeHtml(note).replace("\n", "<br>") + "</html>");
+                infoRow.add(noteBadge);
+            }
+            row.setToolTipText(note == null ? "Right-click to label the track or add a note"
+                : "<html>" + escapeHtml(note).replace("\n", "<br>") + "</html>");
+
             contentPanel.add(Box.createVerticalStrut(2));
             contentPanel.add(infoRow);
             
@@ -10905,6 +11187,10 @@ public class VideoAnnotationTool {
             row.addMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseClicked(MouseEvent e) {
+                    if (SwingUtilities.isRightMouseButton(e)) {
+                        showTrackContextMenu(trackId, rowRef, e.getX(), e.getY());
+                        return;
+                    }
                     // Block track switching during trim mode
                     if (trimModeActive) {
                         setStatus("Complete or cancel trim mode before switching tracks");
@@ -10953,6 +11239,10 @@ public class VideoAnnotationTool {
                     // Pause timer for the previously selected track
                     if (selectedTrackId != null && !selectedTrackId.equals(trackId)) {
                         pauseTrackTimer(selectedTrackId);
+                    }
+                    if (!trackId.equals(selectedTrackId)) {
+                        events.emit(AnnotationEvents.Type.TRACK_SELECTED, "track", trackId, "previous", selectedTrackId,
+                            "via", "list");
                     }
                     selectedTrackId = trackId;
                     // Only the current track should be selected - deselect all others
@@ -11320,6 +11610,8 @@ public class VideoAnnotationTool {
         for (String trackId : toComplete) {
             pauseTrackTimer(trackId);
             trackCompleted.put(trackId, true);
+                events.emit(AnnotationEvents.Type.TRACK_COMPLETED, "track", trackId, "batch", true,
+                    "time_ms", getTrackTotalTime(trackId));
         }
         
         refreshAnnotationList();
@@ -11394,6 +11686,7 @@ public class VideoAnnotationTool {
         
         saveState("Delete " + toRemove.size() + " selected tracks");
         
+        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(toRemove));
         for (String trackId : toRemove) {
             trackAnnotations.remove(trackId);
             trackColors.remove(trackId);
@@ -11408,6 +11701,8 @@ public class VideoAnnotationTool {
             trackTrimRange.remove(trackId);
             // Clean up occlusion data
             trackOcclusionSegments.remove(trackId);
+            trackLabels.remove(trackId);
+            trackNotes.remove(trackId);
             
             if (trackId.equals(selectedTrackId)) {
                 selectedTrackId = null;
@@ -11457,6 +11752,8 @@ public class VideoAnnotationTool {
         
         saveState("Remove all tracks");
         
+        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(trackAnnotations.keySet()),
+            "all", true);
         trackAnnotations.clear();
         trackColors.clear();
         trackAnchors.clear();
@@ -11470,6 +11767,8 @@ public class VideoAnnotationTool {
         trackTrimRange.clear();
         // Clean up occlusion data
         trackOcclusionSegments.clear();
+        trackLabels.clear();
+        trackNotes.clear();
         selectedTrackId = null;
         trackCounter = 1;
         
@@ -12709,10 +13008,11 @@ public class VideoAnnotationTool {
             int origWidth = dimensions[0];
             int origHeight = dimensions[1];
             
+            // The tutorial clip is 100 x 100 pixels: open it as it is, without asking about compression.
+            int[] targetRes = tutorial != null && tutorial.isSampleFile(path) ? new int[] {0, 0} : null;
             // Inner loop: allows returning from resolution dialog to compression dialog
-            int[] targetRes = null;
             compressionDialogLoop:
-            while (true) {
+            while (targetRes == null) {
                 // Show compression dialog
                 int[] compressionResult = showCompressionDialog(origWidth, origHeight);
                 
@@ -12750,6 +13050,7 @@ public class VideoAnnotationTool {
             
             // If we get here, we have a valid selection - proceed with loading
             currentVideoPath = path;
+            calibration = Calibration.readFromFile(path);
             
             // Clean up previous temp file if exists
             cleanupTempVideoFile();
@@ -12921,6 +13222,11 @@ public class VideoAnnotationTool {
             rememberRecentVideo(path);
             annotationsDirty = false;
             updateWindowTitle();
+            lastEventFrame = currentSlice - 1;
+            events.emit(AnnotationEvents.Type.VIDEO_OPENED, "path", path, "name", new File(path).getName(),
+                "frames", totalSlices, "width", (int) Math.round(imp.getWidth() * scaleFactorX),
+                "height", (int) Math.round(imp.getHeight() * scaleFactorY), "working_width", imp.getWidth(),
+                "working_height", imp.getHeight(), "calibration", calibration.toJson());
             offerAutosaveRestore();
 
             boolean startedBatches = maybeOfferOrResumeBatches();
@@ -13122,6 +13428,10 @@ public class VideoAnnotationTool {
         env.put("SOCKET_HOST", config.getProperty("local.tcp.host", "127.0.0.1"));
         env.put("SOCKET_PORT", config.getProperty("local.tcp.port", "9876"));
         env.put("RIPPLE_TRANSPORT", getTrackingTransport());
+        File python = bundledPython();
+        if (python != null) {
+            env.put("RIPPLE_PYTHON", python.getAbsolutePath());
+        }
         // Python's output must be UTF-8: Windows pipes default to cp1252, which
         // cannot encode the symbols the scripts print.
         env.put("PYTHONIOENCODING", "utf-8");
@@ -13452,6 +13762,10 @@ public class VideoAnnotationTool {
         for (String trackId : trackAnnotations.keySet()) {
             pauseTrackTimer(trackId);
         }
+        if (tutorialActive()) {
+            tutorial.close(false);
+        }
+        events.emit(AnnotationEvents.Type.SESSION_END, "reason", "exit");
         // Clean up temp compressed video file
         cleanupTempVideoFile();
         promptServerShutdownOnExit();
@@ -13477,6 +13791,9 @@ public class VideoAnnotationTool {
         int newSlice = clampNavigationSlice(currentSlice + delta);
         if (newSlice == currentSlice) return;
         
+        if (navigationSource == null) {
+            navigateVia("step");
+        }
         currentSlice = newSlice;
         loadSliceImageFast();  // Fast update during wheel scroll
         updateFrameStatus();
@@ -13530,6 +13847,9 @@ public class VideoAnnotationTool {
         if (zoomLabel != null) {
             int zoomPercent = (int) Math.round(zoomFactor * 100);
             zoomLabel.setText(zoomPercent + "%");
+        }
+        if (imp != null) {
+            events.emit(AnnotationEvents.Type.VIEW_CHANGED, "action", "zoom");
         }
     }
     
@@ -14272,6 +14592,10 @@ public class VideoAnnotationTool {
         } catch (IOException ignored) {
             // Engine not running; look for the environment below.
         }
+        File bundled = bundledPython();
+        if (bundled != null) {
+            return bundled.getAbsolutePath();
+        }
         String condaPrefix = System.getenv("CONDA_PREFIX");
         if (condaPrefix != null && !condaPrefix.isEmpty()) {
             File pythonExe = isWindowsOS() ? new File(condaPrefix, "python.exe") : new File(condaPrefix, "bin/python");
@@ -14528,11 +14852,18 @@ public class VideoAnnotationTool {
         }
         
         JFileChooser chooser = createStyledFileChooser();
-        // Use last export annotations directory if available, then startDir parameter, then default
-        if (lastExportAnnotationsDirectory != null && lastExportAnnotationsDirectory.exists()) {
-            chooser.setCurrentDirectory(lastExportAnnotationsDirectory);
-        } else if (startDir != null && startDir.isDirectory()) {
+        // Start in: the folder of the first file of this export, the tutorial clip's folder (practice
+        // files stay with it), the folder used last time, or else the video's folder.
+        File videoDir = currentVideoPath == null ? null : new File(currentVideoPath).getAbsoluteFile().getParentFile();
+        boolean practice = tutorialActive() && tutorial.isSampleFile(currentVideoPath);
+        if (startDir != null && startDir.isDirectory()) {
             chooser.setCurrentDirectory(startDir);
+        } else if (practice && videoDir != null) {
+            chooser.setCurrentDirectory(videoDir);
+        } else if (lastExportAnnotationsDirectory != null && lastExportAnnotationsDirectory.exists()) {
+            chooser.setCurrentDirectory(lastExportAnnotationsDirectory);
+        } else if (videoDir != null && videoDir.isDirectory()) {
+            chooser.setCurrentDirectory(videoDir);
         }
         
         if (format == ExportFormat.JSON) {
@@ -14541,13 +14872,17 @@ public class VideoAnnotationTool {
             chooser.setFileFilter(new FileNameExtensionFilter("CSV Files (*.csv)", "csv"));
         }
         
-        chooser.setSelectedFile(new File(exportFileName));
+        chooser.setSelectedFile(new File(chooser.getCurrentDirectory(), exportFileName));
         
         if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) return null;
         
         File outputFile = chooser.getSelectedFile();
+        if (!outputFile.isAbsolute()) {
+            // A bare file name belongs in the folder the dialog shows, not RIPPLE's working folder.
+            outputFile = new File(chooser.getCurrentDirectory(), outputFile.getPath());
+        }
         // Remember this directory for next export annotations operation
-        if (outputFile.getParentFile() != null && outputFile.getParentFile().exists()) {
+        if (!practice && outputFile.getParentFile() != null && outputFile.getParentFile().exists()) {
             lastExportAnnotationsDirectory = outputFile.getParentFile();
             persistChooserDirectories();
         }
@@ -14573,6 +14908,9 @@ public class VideoAnnotationTool {
         } else {
             exportToCsv(outputFile, content);
         }
+        events.emit(AnnotationEvents.Type.ANNOTATIONS_SAVED, "path", outputFile.getAbsolutePath(),
+            "format", format == ExportFormat.JSON ? "json" : "csv",
+            "content", content == ExportContent.RICH ? "rich" : "trajectories", "tracks", trackAnnotations.size());
         
         String contentDesc = content == ExportContent.RICH ? "rich format" : "trajectories only";
         
@@ -14586,6 +14924,1258 @@ public class VideoAnnotationTool {
         return outputFile.getParentFile();
     }
     
+    // =====================================================================
+    // Activity log (Tools > Annotation activity)
+    // =====================================================================
+
+    private InteractionLog activityLog;
+    private volatile boolean pointerLogging;
+
+    private boolean activityLogEnabled() {
+        return Boolean.parseBoolean(config.getProperty("activity.log.enabled", "true"));
+    }
+
+    /** A random pseudonym made once per installation; the annotator can replace it (for example with a lab code). */
+    private String annotatorId() {
+        String id = config.getProperty("activity.annotator", "").trim();
+        if (id.isEmpty()) {
+            id = "annotator-" + UUID.randomUUID().toString().substring(0, 6);
+            config.setProperty("activity.annotator", id);
+            saveConfig();
+        }
+        return id;
+    }
+
+    private void startActivityLog(String reason) {
+        if (activityLog != null || !activityLogEnabled()) {
+            return;
+        }
+        try {
+            JSONObject info = new JSONObject();
+            info.put("experience", config.getProperty("activity.experience", ""));
+            info.put("software", softwareInfo());
+            info.put("system", systemInfo());
+            info.put("settings", loggedSettingsNow());
+            pointerLogging = Boolean.parseBoolean(config.getProperty("activity.log.pointer", "true"));
+            info.put("pointer_logged", pointerLogging);
+            activityLog = InteractionLog.start(AppDirs.activityDir(), annotatorId(), info, new InteractionLog.Host() {
+                @Override
+                public Map<String, Map<Integer, Point>> tracks() {
+                    return trackAnnotations;
+                }
+
+                @Override
+                public Set<Integer> hiddenFrames(String trackId) {
+                    Map<String, Set<Integer>> hidden = new HashMap<>();
+                    addHidden(hidden, trackId, trackOcclusionSegments.get(trackId));
+                    return hidden.getOrDefault(trackId, Collections.emptySet());
+                }
+            });
+            events.addListener(activityLog);
+            events.emit(AnnotationEvents.Type.SESSION_START, "reason", reason);
+        } catch (IOException | RuntimeException e) {
+            activityLog = null;
+            System.err.println("[RIPPLE] Activity log unavailable: " + e.getMessage());
+        }
+    }
+
+    private void stopActivityLog(String reason) {
+        InteractionLog log = activityLog;
+        if (log == null) {
+            return;
+        }
+        events.emit(AnnotationEvents.Type.SESSION_END, "reason", reason);
+        events.removeListener(log);
+        log.close();
+        activityLog = null;
+    }
+
+    private JSONObject softwareInfo() {
+        JSONObject s = new JSONObject();
+        Package pkg = VideoAnnotationTool.class.getPackage();
+        String version = pkg == null ? null : pkg.getImplementationVersion();
+        s.put("version", version == null ? "dev" : version);
+        try {
+            s.put("commit", SourceArchiveUpdater.readInstalledVersion(getApplicationDirectory().toPath()));
+        } catch (RuntimeException e) {
+            s.put("commit", "");
+        }
+        return s;
+    }
+
+    private JSONObject systemInfo() {
+        JSONObject s = new JSONObject();
+        s.put("os", System.getProperty("os.name", "") + " " + System.getProperty("os.version", ""));
+        s.put("arch", System.getProperty("os.arch", ""));
+        s.put("java", System.getProperty("java.version", ""));
+        s.put("cores", Runtime.getRuntime().availableProcessors());
+        try {
+            GraphicsConfiguration gc = GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice()
+                .getDefaultConfiguration();
+            Rectangle bounds = gc.getBounds();
+            s.put("screen_w", bounds.width);
+            s.put("screen_h", bounds.height);
+            s.put("screen_scale", gc.getDefaultTransform().getScaleX());
+        } catch (HeadlessException | NullPointerException e) {
+            // No screen information.
+        }
+        return s;
+    }
+
+    private JSONObject loggedSettingsNow() {
+        JSONObject s = new JSONObject();
+        for (String key : LOGGED_SETTINGS) {
+            s.put(key, config.getProperty(key, ""));
+        }
+        return s;
+    }
+
+    /** Cursor over the video, and RIPPLE becoming or ceasing to be the active window. */
+    private void installActivityHooks() {
+        MouseAdapter pointer = new MouseAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                recordPointer("move", e);
+            }
+
+            @Override
+            public void mouseDragged(MouseEvent e) {
+                recordPointer("drag", e);
+            }
+
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                recordPointer("enter", e);
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                recordPointer("exit", e);
+            }
+        };
+        imageLabel.addMouseListener(pointer);
+        imageLabel.addMouseMotionListener(pointer);
+        // RIPPLE as a whole losing focus to another program. Focus passes through "no window"
+        // for a moment when RIPPLE's own dialogs open and close, so "lost" is recorded only
+        // after a second with no active RIPPLE window (delay_ms says how late that is).
+        boolean[] away = {false};
+        Timer lostTimer = new Timer(FOCUS_GRACE_MS, ev -> {
+            if (KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow() == null && !away[0]) {
+                away[0] = true;
+                events.emit(AnnotationEvents.Type.FOCUS, "state", "lost", "delay_ms", FOCUS_GRACE_MS);
+            }
+        });
+        lostTimer.setRepeats(false);
+        Toolkit.getDefaultToolkit().addAWTEventListener(event -> {
+            if (!(event instanceof WindowEvent)) {
+                return;
+            }
+            if (event.getID() == WindowEvent.WINDOW_GAINED_FOCUS) {
+                lostTimer.stop();
+                if (away[0]) {
+                    away[0] = false;
+                    events.emit(AnnotationEvents.Type.FOCUS, "state", "gained");
+                }
+            } else if (event.getID() == WindowEvent.WINDOW_LOST_FOCUS
+                    && ((WindowEvent) event).getOppositeWindow() == null) {
+                lostTimer.restart();
+            }
+        }, AWTEvent.WINDOW_FOCUS_EVENT_MASK);
+    }
+
+    private static final int FOCUS_GRACE_MS = 1000;
+
+    private void recordPointer(String kind, MouseEvent e) {
+        InteractionLog log = activityLog;
+        if (log == null || !pointerLogging || currentImage == null) {
+            return;
+        }
+        double[] p = screenToImageExact(e.getX(), e.getY());
+        log.pointer(kind, currentSlice - 1, p[0], p[1]);
+    }
+
+    /** Screen to image coordinates without rounding (the inverse of the mapping drawImage uses). */
+    private double[] screenToImageExact(double screenX, double screenY) {
+        int imgW = currentImage.getWidth();
+        int imgH = currentImage.getHeight();
+        double dstW = Math.ceil(imgW * zoomFactor);
+        double dstH = Math.ceil(imgH * zoomFactor);
+        return new double[]{(screenX - Math.floor(imageOffsetX)) * imgW / dstW,
+            (screenY - Math.floor(imageOffsetY)) * imgH / dstH};
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10) / 10.0;
+    }
+
+    /** Tells people who update RIPPLE about the activity log, once (new users read it on the welcome card). */
+    private void maybeShowActivityNotice() {
+        if (Boolean.parseBoolean(config.getProperty("activity.notice.shown", "false"))) {
+            return;
+        }
+        config.setProperty("activity.notice.shown", "true");
+        saveConfig();
+        if (activityLog == null) {
+            return;
+        }
+        Object[] options = {"OK", "Turn recording off"};
+        int choice = JOptionPane.showOptionDialog(frame,
+            "<html><body style='width:430px'>" + ACTIVITY_NOTICE
+                + "<br><br>Tools › Annotation activity shows it, and turns it off at any time.</body></html>",
+            "Annotation activity", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, options, options[0]);
+        if (choice == 1) {
+            config.setProperty("activity.log.enabled", "false");
+            saveConfig();
+            stopActivityLog("turned_off");
+        }
+    }
+
+    private static final String ACTIVITY_NOTICE = "RIPPLE keeps a record of how you annotate (which frames you "
+        + "view, where you click, how long each track takes) in a folder on this computer. It never leaves the "
+        + "computer unless you export it, and it helps measure and improve annotation, including training "
+        + "software that annotates.";
+
+    private void showActivityDialog() {
+        JDialog dialog = new JDialog(frame, "Annotation activity", false);
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        JPanel content = new JPanel(new BorderLayout(10, 10));
+        content.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
+        content.setBackground(PRIMARY_DARK);
+
+        JLabel summary = new JLabel();
+        summary.setForeground(TEXT_PRIMARY);
+        summary.setVerticalAlignment(SwingConstants.TOP);
+        ActivityTimeline timeline = new ActivityTimeline(PANEL_DARK, TEXT_SECONDARY, new Color(58, 62, 70),
+            new Color(150, 160, 178));
+        String[] columns = {"Track", "Active time (s)", "First clicks", "Corrections", "Median correction (px)",
+            "Frames viewed", "Completed at (s)"};
+        List<Object[]> rows = new ArrayList<>();
+        JTable table = createDataTable(columns, rows);
+
+        Runnable refresh = () -> {
+            InteractionLog log = activityLog;
+            ActivityStats st = log == null ? null
+                : ActivityStats.compute(log.eventsSoFar(), log.pointerTimes(), ActivityStats.DEFAULT_IDLE_MS);
+            summary.setText(activitySummaryHtml(st, log));
+            timeline.setStats(st);
+            rows.clear();
+            if (st != null) {
+                for (ActivityStats.TrackRow r : st.tracks.values()) {
+                    rows.add(new Object[]{r.track, round1(r.activeSeconds), r.seeds, r.corrections, r.medianError(),
+                        r.framesVisited.size(), r.completedAt});
+                }
+            }
+            ((javax.swing.table.AbstractTableModel) table.getModel()).fireTableDataChanged();
+        };
+
+        JPanel center = new JPanel(new BorderLayout(8, 8));
+        center.setOpaque(false);
+        JPanel timelineBox = new JPanel(new BorderLayout());
+        timelineBox.setBackground(PANEL_DARK);
+        timelineBox.setBorder(BorderFactory.createTitledBorder(BorderFactory.createLineBorder(new Color(58, 62, 70)),
+            "Order of work: the frame on screen over time", 0, 0, null, TEXT_SECONDARY));
+        timelineBox.add(timeline, BorderLayout.CENTER);
+        center.add(timelineBox, BorderLayout.NORTH);
+        JScrollPane tableScroll = new JScrollPane(table);
+        tableScroll.setPreferredSize(new Dimension(760, 150));
+        center.add(tableScroll, BorderLayout.CENTER);
+
+        // Settings: recording, cursor, annotator ID, experience.
+        JCheckBox record = new JCheckBox("Record my annotation activity on this computer", activityLogEnabled());
+        JCheckBox cursor = new JCheckBox("Include the cursor over the video",
+            Boolean.parseBoolean(config.getProperty("activity.log.pointer", "true")));
+        JTextField annotator = new JTextField(annotatorId(), 14);
+        annotator.setToolTipText("A code for you, not your name (for example the code your lab gave you)");
+        String[] levels = {"not set", "new to annotation", "some experience", "expert"};
+        JComboBox<String> experience = new JComboBox<>(levels);
+        String savedLevel = config.getProperty("activity.experience", "");
+        experience.setSelectedItem(savedLevel.isEmpty() ? "not set" : savedLevel);
+        experience.setToolTipText("Optional; stored with each session");
+        Runnable restart = () -> {
+            stopActivityLog("settings_changed");
+            startActivityLog("settings_changed");
+            refresh.run();
+        };
+        record.addActionListener(e -> {
+            config.setProperty("activity.log.enabled", String.valueOf(record.isSelected()));
+            saveConfig();
+            if (record.isSelected()) {
+                startActivityLog("turned_on");
+            } else {
+                stopActivityLog("turned_off");
+            }
+            cursor.setEnabled(record.isSelected());
+            refresh.run();
+        });
+        cursor.setEnabled(record.isSelected());
+        cursor.addActionListener(e -> {
+            config.setProperty("activity.log.pointer", String.valueOf(cursor.isSelected()));
+            saveConfig();
+            pointerLogging = cursor.isSelected();
+        });
+        ActionListener applyProfile = e -> {
+            String id = InteractionLog.safeName(annotator.getText());
+            annotator.setText(id);
+            String level = "not set".equals(experience.getSelectedItem()) ? "" : (String) experience.getSelectedItem();
+            if (id.equals(config.getProperty("activity.annotator", ""))
+                    && Objects.equals(level, config.getProperty("activity.experience", ""))) {
+                return;
+            }
+            config.setProperty("activity.annotator", id);
+            config.setProperty("activity.experience", level == null ? "" : level);
+            saveConfig();
+            if (activityLog != null) {
+                restart.run();  // a new session, filed under the new ID
+            }
+        };
+        annotator.addActionListener(applyProfile);
+        annotator.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusLost(FocusEvent e) {
+                applyProfile.actionPerformed(null);
+            }
+        });
+        experience.addActionListener(applyProfile);
+
+        JPanel settings = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        settings.setOpaque(false);
+        settings.add(record);
+        settings.add(cursor);
+        JPanel profile = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        profile.setOpaque(false);
+        profile.add(new JLabel("Annotator ID:"));
+        profile.add(annotator);
+        profile.add(new JLabel("Experience:"));
+        profile.add(experience);
+
+        JButton open = createStyledButton("Open log folder");
+        open.addActionListener(e -> {
+            InteractionLog log = activityLog;
+            openFolder(log != null ? log.folder() : AppDirs.activityDir());
+        });
+        JButton export = createStyledButton("Export all sessions...");
+        export.addActionListener(e -> exportActivityLogs(dialog));
+        JButton update = createStyledButton("Refresh");
+        update.addActionListener(e -> refresh.run());
+        JButton close = createAccentButton("Close", null);
+        close.addActionListener(e -> dialog.dispose());
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
+        buttons.setOpaque(false);
+        buttons.add(open);
+        buttons.add(export);
+        buttons.add(update);
+        buttons.add(close);
+
+        JPanel south = new JPanel();
+        south.setOpaque(false);
+        south.setLayout(new BoxLayout(south, BoxLayout.Y_AXIS));
+        for (JComponent c : new JComponent[]{settings, profile, buttons}) {
+            c.setAlignmentX(Component.LEFT_ALIGNMENT);
+            south.add(c);
+        }
+        content.add(summary, BorderLayout.NORTH);
+        content.add(center, BorderLayout.CENTER);
+        content.add(south, BorderLayout.SOUTH);
+        dialog.setContentPane(content);
+        styleDialog(dialog);
+        refresh.run();
+        Timer live = new Timer(5000, e -> refresh.run());
+        live.start();
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent e) {
+                live.stop();
+            }
+        });
+        dialog.setSize(900, 720);
+        dialog.setLocationRelativeTo(frame);
+        dialog.setVisible(true);
+    }
+
+    private String activitySummaryHtml(ActivityStats st, InteractionLog log) {
+        if (log == null) {
+            return "<html><body style='width:760px'>Recording is off. Turn it on below to see how you annotate and "
+                + "keep a record of it.<br><br>" + ACTIVITY_NOTICE + "</body></html>";
+        }
+        StringBuilder sb = new StringBuilder("<html><body style='width:760px'>");
+        sb.append("<b>This session</b>: ").append(ActivityStats.duration(st.wallSeconds)).append(", of which ")
+            .append(ActivityStats.duration(st.activeSeconds)).append(" active (pauses over ")
+            .append(st.idleLimitMs / 1000).append(" s and time in other programs are left out).<br>");
+        sb.append("Tracks: ").append(st.tracksCreated).append(" started, ").append(st.tracksCompleted)
+            .append(" completed, ").append(st.tracksDeleted).append(" deleted. Clicks: ")
+            .append(plural(st.seeds, "first click")).append(" and ").append(plural(st.corrections, "correction"));
+        if (!st.correctionErrors.isEmpty()) {
+            sb.append(" (median ").append(ActivityStats.oneDecimal(st.medianCorrectionError()))
+                .append(" px from where the track was)");
+        }
+        sb.append(". Undo ").append(st.undos).append(", redo ").append(st.redos).append(".<br>");
+        sb.append("Frames viewed: ").append(st.framesVisited.size());
+        if (totalSlices > 0) {
+            sb.append(" of ").append(totalSlices);
+        }
+        sb.append(". Moving through the video: ").append(st.navigationSummary()).append('.');
+        if (st.suggestionsShown > 0) {
+            sb.append(" Suggested frames: ").append(st.suggestionsShown).append(" shown, ")
+                .append(st.suggestionsFollowed).append(" followed.");
+        }
+        sb.append("<br><span style='color:#9aa3b2'>Annotator ID ").append(escapeHtml(annotatorId()))
+            .append(" · session ").append(escapeHtml(log.folder().getName()))
+            .append(" (Open log folder shows the files)</span>");
+        return sb.append("</body></html>").toString();
+    }
+
+    private void openFolder(File folder) {
+        try {
+            Files.createDirectories(folder.toPath());
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                Desktop.getDesktop().open(folder);
+                return;
+            }
+        } catch (IOException | RuntimeException e) {
+            // Fall through to showing the path.
+        }
+        JTextField path = new JTextField(folder.getAbsolutePath(), 50);
+        path.setEditable(false);
+        JOptionPane.showMessageDialog(frame, path, "Log folder", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    /** Puts every recorded session into one ZIP file, after saying what is in it. */
+    private void exportActivityLogs(Component parent) {
+        File root = AppDirs.activityDir();
+        List<java.nio.file.Path> files = new ArrayList<>();
+        if (root.isDirectory()) {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = Files.walk(root.toPath())) {
+                walk.filter(Files::isRegularFile).filter(p -> !p.getFileName().toString().endsWith(".tmp"))
+                    .forEach(files::add);
+            } catch (IOException e) {
+                JOptionPane.showMessageDialog(parent, "Could not read " + root + ":\n" + e.getMessage(),
+                    "Export activity", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+        }
+        long sessions = files.stream().filter(p -> p.getFileName().toString().equals("session.json")).count();
+        if (sessions == 0) {
+            JOptionPane.showMessageDialog(parent, "No sessions recorded yet.", "Export activity",
+                JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        long bytes = files.stream().mapToLong(p -> p.toFile().length()).sum();
+        int ok = JOptionPane.showConfirmDialog(parent, "<html><body style='width:420px'>Export "
+                + plural((int) sessions, "session") + " (" + String.format(Locale.ROOT, "%.1f", bytes / 1048576.0)
+                + " MB) as one ZIP file?<br><br>They contain your annotator ID, what you clicked and when, the cursor "
+                + "over the video, the names of the videos (not their folders) and your settings. Look through them "
+                + "before you share them.</body></html>",
+            "Export activity", JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE);
+        if (ok != JOptionPane.OK_OPTION) {
+            return;
+        }
+        JFileChooser chooser = createStyledFileChooser();
+        chooser.setCurrentDirectory(new File(System.getProperty("user.home", ".")));
+        chooser.setSelectedFile(new File("ripple-activity-" + InteractionLog.safeName(annotatorId()) + "-"
+            + java.time.LocalDate.now() + ".zip"));
+        chooser.setFileFilter(new FileNameExtensionFilter("ZIP files (*.zip)", "zip"));
+        if (chooser.showSaveDialog(parent) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        File out = chooser.getSelectedFile();
+        if (!out.getName().toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            out = new File(out.getPath() + ".zip");
+        }
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(
+                new BufferedOutputStream(new FileOutputStream(out)))) {
+            for (java.nio.file.Path p : files) {
+                String name = root.toPath().relativize(p).toString().replace(File.separatorChar, '/');
+                zip.putNextEntry(new java.util.zip.ZipEntry("ripple-activity/" + name));
+                Files.copy(p, zip);
+                zip.closeEntry();
+            }
+        } catch (IOException e) {
+            JOptionPane.showMessageDialog(parent, "Could not write " + out + ":\n" + e.getMessage(),
+                "Export activity", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        events.emit(AnnotationEvents.Type.EXPORTED, "kind", "activity", "path", out.getAbsolutePath(),
+            "sessions", sessions);
+        setStatus("Exported " + plural((int) sessions, "session") + " to " + out.getName());
+    }
+
+    // =====================================================================
+    // Interactive tutorial
+    // =====================================================================
+
+    private boolean tutorialActive() {
+        return tutorial != null && tutorial.isActive();
+    }
+
+    /** Shows the tutorial's welcome card once, on the first launch. */
+    private void maybeOfferTutorial() {
+        if (Boolean.parseBoolean(config.getProperty("tutorial.offered", "false"))) {
+            maybeShowActivityNotice();
+            return;
+        }
+        config.setProperty("tutorial.offered", "true");
+        config.setProperty("activity.notice.shown", "true");  // the welcome card says it
+        saveConfig();
+        startTutorial();
+    }
+
+    private void startTutorial() {
+        if (tutorialActive()) {
+            return;
+        }
+        try {
+            tutorial = new Tutorial(new Tutorial.Host() {
+                @Override public JFrame frame() { return frame; }
+                @Override public void openVideo(File video) { openTiff(pageLabel, video); }
+                @Override public void computeFlow() {
+                    if (!opticalFlowComputed) {
+                        computeOpticalFlowRemote();
+                    }
+                }
+                @Override public Map<Integer, Point> track(String id) {
+                    return id == null ? null : trackAnnotations.get(id);
+                }
+                @Override public int currentFrame() { return currentSlice - 1; }
+                @Override public void showFrame(int frame0) {
+                    navigateVia("tutorial");
+                    goToFrame(frame0 + 1);
+                    refreshAnnotationList();
+                    imageLabel.repaint();
+                }
+                @Override public void repaintVideo() {
+                    if (imageLabel != null) {
+                        imageLabel.repaint();
+                    }
+                }
+                @Override public Map<String, String> settings(Collection<String> keys) {
+                    Map<String, String> values = new LinkedHashMap<>();
+                    for (String key : keys) {
+                        values.put(key, config.getProperty(key));
+                    }
+                    return values;
+                }
+                @Override public void applySettings(Map<String, String> values) {
+                    values.forEach((key, value) -> {
+                        if (value == null) {
+                            config.remove(key);
+                        } else {
+                            config.setProperty(key, value);
+                        }
+                    });
+                    saveConfig();
+                    reloadConfigurationPanel();
+                }
+                @Override public JButton accentButton(String text) { return createAccentButton(text, null); }
+                @Override public JButton plainButton(String text) { return createStyledButton(text); }
+                @Override public void tutorialClosed(boolean finished) {
+                    if (finished) {
+                        config.setProperty("tutorial.completed", "true");
+                        saveConfig();
+                    }
+                }
+            }, events);
+            if (activityLog != null) {
+                tutorial.setWelcomeNote("<span style='color:#9aa3b2'>" + ACTIVITY_NOTICE
+                    + " Tools › Annotation activity shows it and turns it off.</span>");
+            }
+            tutorial.start();
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(frame, "The tutorial could not start:\n" + ex.getMessage(),
+                "Tutorial", JOptionPane.WARNING_MESSAGE);
+        }
+    }
+
+    // =====================================================================
+    // Labels and notes, scale, track statistics, quality checks, exports
+    // =====================================================================
+
+    /** Labels offered in the track menu: the saved label list plus every label in use. */
+    private List<String> knownLabels() {
+        TreeSet<String> labels = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (String label : config.getProperty("track.labels", "").split(",")) {
+            if (!label.trim().isEmpty()) {
+                labels.add(label.trim());
+            }
+        }
+        labels.addAll(trackLabels.values());
+        return new ArrayList<>(labels);
+    }
+
+    private void rememberLabel(String label) {
+        List<String> labels = knownLabels();
+        if (!labels.contains(label)) {
+            labels.add(label);
+        }
+        config.setProperty("track.labels", String.join(",", labels));
+        saveConfig();
+    }
+
+    /** Text for an HTML tooltip: escapes the characters HTML treats specially. */
+    private static String escapeHtml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    /** A stable colour per label, so the same label looks the same in every video. */
+    private static Color labelColor(String label) {
+        float hue = (label.toLowerCase(Locale.ROOT).hashCode() & 0xffff) / 65536f;
+        return Color.getHSBColor(hue, 0.45f, 0.5f);
+    }
+
+    private void showTrackContextMenu(String trackId, Component invoker, int x, int y) {
+        JPopupMenu menu = new JPopupMenu();
+        JMenu labelMenu = new JMenu("Label");
+        ButtonGroup group = new ButtonGroup();
+        String current = trackLabels.get(trackId);
+        JRadioButtonMenuItem none = new JRadioButtonMenuItem("No label", current == null);
+        none.addActionListener(e -> setTrackLabel(trackId, null));
+        group.add(none);
+        labelMenu.add(none);
+        for (String label : knownLabels()) {
+            JRadioButtonMenuItem item = new JRadioButtonMenuItem(label, label.equals(current));
+            item.addActionListener(e -> setTrackLabel(trackId, label));
+            group.add(item);
+            labelMenu.add(item);
+        }
+        labelMenu.addSeparator();
+        JMenuItem newLabel = new JMenuItem("New label...");
+        newLabel.addActionListener(e -> {
+            String name = JOptionPane.showInputDialog(frame, "New label for " + trackId + " (for example neuron):",
+                "New label", JOptionPane.PLAIN_MESSAGE);
+            if (name != null && !name.trim().isEmpty()) {
+                String clean = name.trim().replace(",", " ");
+                rememberLabel(clean);
+                setTrackLabel(trackId, clean);
+            }
+        });
+        labelMenu.add(newLabel);
+        menu.add(labelMenu);
+        JMenuItem note = new JMenuItem(trackNotes.containsKey(trackId) ? "Edit note..." : "Add note...");
+        note.addActionListener(e -> editTrackNote(trackId));
+        menu.add(note);
+        menu.addSeparator();
+        JMenuItem stats = new JMenuItem("Track statistics...");
+        stats.addActionListener(e -> showTrackStatistics());
+        menu.add(stats);
+        JMenuItem check = new JMenuItem("Check tracks for problems...");
+        check.addActionListener(e -> showQualityCheck());
+        menu.add(check);
+        menu.show(invoker, x, y);
+    }
+
+    private void setTrackLabel(String trackId, String label) {
+        if (Objects.equals(trackLabels.get(trackId), label) || !allowBatchAnnotation("label tracks")) {
+            return;
+        }
+        saveState(label == null ? "Remove label of " + trackId : "Label " + trackId);
+        if (label == null) {
+            trackLabels.remove(trackId);
+        } else {
+            trackLabels.put(trackId, label);
+        }
+        events.emit(AnnotationEvents.Type.LABEL_SET, "track", trackId, "label", label);
+        markAnnotationsDirty();
+        refreshAnnotationList();
+        setStatus(label == null ? trackId + ": label removed" : trackId + " labelled \"" + label + "\"");
+    }
+
+    private void editTrackNote(String trackId) {
+        if (!allowBatchAnnotation("edit notes")) {
+            return;
+        }
+        JTextArea area = new JTextArea(trackNotes.getOrDefault(trackId, ""), 6, 40);
+        area.setLineWrap(true);
+        area.setWrapStyleWord(true);
+        int choice = JOptionPane.showConfirmDialog(frame, new JScrollPane(area), "Note for " + trackId,
+            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) {
+            return;
+        }
+        String text = area.getText().trim();
+        String updated = text.isEmpty() ? null : text;
+        if (Objects.equals(trackNotes.get(trackId), updated)) {
+            return;
+        }
+        saveState("Note on " + trackId);
+        if (updated == null) {
+            trackNotes.remove(trackId);
+        } else {
+            trackNotes.put(trackId, updated);
+        }
+        events.emit(AnnotationEvents.Type.NOTE_SET, "track", trackId, "chars", updated == null ? 0 : updated.length());
+        markAnnotationsDirty();
+        refreshAnnotationList();
+        setStatus(updated == null ? trackId + ": note removed" : "Note saved for " + trackId);
+    }
+
+    /** Labels and notes from every clip file, so a resumed clip session shows them all. */
+    private void mergeLabelsFromAllClips() {
+        if (batchCoordinator.getManifest() == null) {
+            return;
+        }
+        for (VideoBatchManifest.ClipEntry entry : batchCoordinator.getManifest().batches) {
+            try {
+                VideoBatchStore.ClipSnapshot snap = VideoBatchStore.load(batchCoordinator.annotationFile(entry.index));
+                snap.labels.forEach(trackLabels::putIfAbsent);
+                snap.notes.forEach(trackNotes::putIfAbsent);
+            } catch (Exception ignored) {
+                // A clip that was never saved has no file yet.
+            }
+        }
+    }
+
+    private void showCalibrationDialog() {
+        JTextField pixel = new JTextField(Calibration.trim(calibration.pixelSize), 8);
+        JComboBox<String> spaceUnit = new JComboBox<>(new String[]{"px", "nm", "µm", "mm"});
+        spaceUnit.setEditable(true);
+        spaceUnit.setSelectedItem(calibration.spaceUnit);
+        JTextField interval = new JTextField(Calibration.trim(calibration.frameInterval), 8);
+        JComboBox<String> timeUnit = new JComboBox<>(new String[]{"frame", "ms", "s", "min", "h"});
+        timeUnit.setEditable(true);
+        timeUnit.setSelectedItem(calibration.timeUnit);
+        JPanel panel = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(4, 4, 4, 4);
+        c.anchor = GridBagConstraints.WEST;
+        c.gridx = 0; c.gridy = 0;
+        panel.add(new JLabel("Pixel size:"), c);
+        c.gridx = 1;
+        panel.add(pixel, c);
+        c.gridx = 2;
+        panel.add(spaceUnit, c);
+        c.gridx = 0; c.gridy = 1;
+        panel.add(new JLabel("Frame interval:"), c);
+        c.gridx = 1;
+        panel.add(interval, c);
+        c.gridx = 2;
+        panel.add(timeUnit, c);
+        c.gridx = 0; c.gridy = 2; c.gridwidth = 3;
+        JLabel hint = new JLabel("<html>Size of one pixel of the original video and the time between frames.<br>"
+            + "RIPPLE reads both from TIFFs that ImageJ or Fiji saved; px and frame mean uncalibrated.<br>"
+            + "Track statistics and exports use them. The scale is saved with the annotations.</html>");
+        hint.setForeground(TEXT_SECONDARY);
+        panel.add(hint, c);
+        int choice = JOptionPane.showConfirmDialog(frame, panel, "Scale and frame interval",
+            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) {
+            return;
+        }
+        try {
+            String sUnit = String.valueOf(spaceUnit.getSelectedItem()).trim();
+            String tUnit = String.valueOf(timeUnit.getSelectedItem()).trim();
+            double size = "px".equals(sUnit) ? 1.0 : Double.parseDouble(pixel.getText().trim().replace(',', '.'));
+            double dt = "frame".equals(tUnit) ? 1.0 : Double.parseDouble(interval.getText().trim().replace(',', '.'));
+            if (!(size > 0) || !(dt > 0)) {
+                throw new NumberFormatException();
+            }
+            Calibration updated = new Calibration(size, sUnit, dt, tUnit);
+            if (!updated.equals(calibration)) {
+                calibration = updated;
+                markAnnotationsDirty();
+            }
+            setStatus("Scale: " + calibration);
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(frame, "Enter a pixel size and a frame interval above zero.",
+                "Scale and frame interval", JOptionPane.WARNING_MESSAGE);
+        }
+    }
+
+    /** Track positions and hidden frames for analysis and export (in clip mode: the whole video). */
+    private static final class AnalysisData {
+        final Map<String, Map<Integer, Point>> tracks;
+        final Map<String, Set<Integer>> hidden;
+        final Map<String, Integer> corrections = new HashMap<>();
+        final Map<String, Long> timeMs = new HashMap<>();
+        final Map<String, Boolean> completed = new HashMap<>();
+
+        AnalysisData(Map<String, Map<Integer, Point>> tracks, Map<String, Set<Integer>> hidden) {
+            this.tracks = tracks;
+            this.hidden = hidden;
+        }
+
+        List<String> sortedIds() {
+            List<String> ids = new ArrayList<>(tracks.keySet());
+            ids.removeIf(id -> tracks.get(id) == null || tracks.get(id).isEmpty());
+            ids.sort(VideoAnnotationTool::compareTrackIds);
+            return ids;
+        }
+    }
+
+    private static int compareTrackIds(String a, String b) {
+        String na = a.replaceAll("\\D", "");
+        String nb = b.replaceAll("\\D", "");
+        if (a.replaceAll("\\d", "").equals(b.replaceAll("\\d", "")) && !na.isEmpty() && !nb.isEmpty()
+                && na.length() < 10 && nb.length() < 10) {
+            return Long.compare(Long.parseLong(na), Long.parseLong(nb));
+        }
+        return a.compareToIgnoreCase(b);
+    }
+
+    private static void addHidden(Map<String, Set<Integer>> hidden, String trackId, List<int[]> segments) {
+        if (segments == null) {
+            return;
+        }
+        Set<Integer> frames = hidden.computeIfAbsent(trackId, k -> new HashSet<>());
+        for (int[] seg : segments) {
+            if (seg != null && seg.length >= 2) {
+                for (int f = seg[0]; f <= seg[1]; f++) {
+                    frames.add(f);
+                }
+            }
+        }
+    }
+
+    /** Returns null (after telling the user) when the working clip could not be saved first. */
+    private AnalysisData collectAnalysisData() {
+        if (!batchCoordinator.isEnabled()) {
+            Map<String, Set<Integer>> hidden = new HashMap<>();
+            trackOcclusionSegments.forEach((id, segments) -> addHidden(hidden, id, segments));
+            AnalysisData data = new AnalysisData(copyTrackMap(trackAnnotations), hidden);
+            for (String id : trackAnnotations.keySet()) {
+                List<Anchor> anchors = trackAnchors.get(id);
+                data.corrections.put(id, anchors == null ? 0 : anchors.size());
+                data.timeMs.put(id, getTrackTotalTime(id));
+                data.completed.put(id, trackCompleted.getOrDefault(id, false));
+            }
+            return data;
+        }
+        if (!saveWorkingClipSilent()) {
+            JOptionPane.showMessageDialog(frame, "Could not save the current clip, so the whole video cannot be read.",
+                "Clips", JOptionPane.WARNING_MESSAGE);
+            return null;
+        }
+        Map<String, Set<Integer>> hidden = new HashMap<>();
+        List<Map<String, Map<Integer, Point>>> clips = new ArrayList<>();
+        List<Long> saved = new ArrayList<>();
+        Map<String, Set<Integer>> anchorFrames = new HashMap<>();
+        Map<String, Long> time = new HashMap<>();
+        Map<String, Boolean> complete = new HashMap<>();
+        for (VideoBatchManifest.ClipEntry entry : batchCoordinator.getManifest().batches) {
+            try {
+                boolean working = batchCoordinator.isWork() && entry.index == batchCoordinator.workingClipIndex();
+                VideoBatchStore.ClipSnapshot snap = working ? snapshotFromMemory()
+                    : VideoBatchStore.load(batchCoordinator.annotationFile(entry.index));
+                clips.add(snap.tracks);
+                saved.add(entry.lastSavedMs);
+                snap.occlusions.forEach((id, segments) -> addHidden(hidden, id, segments));
+                snap.anchors.forEach((id, anchors) -> {
+                    if (anchors != null) {
+                        Set<Integer> frames = anchorFrames.computeIfAbsent(id, k -> new HashSet<>());
+                        anchors.forEach(a -> frames.add(a.frame));
+                    }
+                });
+                for (String id : snap.tracks.keySet()) {
+                    long ms = working ? getTrackTotalTime(id) : snap.timeMs.getOrDefault(id, 0L);
+                    time.merge(id, ms, Long::sum);
+                    complete.merge(id, snap.completed.getOrDefault(id, false), Boolean::logicalAnd);
+                }
+            } catch (Exception ex) {
+                clips.add(Collections.emptyMap());
+                saved.add(0L);
+            }
+        }
+        AnalysisData data = new AnalysisData(VideoBatchPlan.mergeClipTracks(clips, saved), hidden);
+        for (String id : data.tracks.keySet()) {
+            data.corrections.put(id, anchorFrames.getOrDefault(id, Collections.emptySet()).size());
+            data.timeMs.put(id, time.getOrDefault(id, 0L));
+            data.completed.put(id, complete.getOrDefault(id, false));
+        }
+        return data;
+    }
+
+    /** Select a track and show one of its frames (0-indexed), as review navigation does. */
+    private void showTrackAt(String trackId, int frame0) {
+        if (trackId != null && trackAnnotations.containsKey(trackId)) {
+            selectedTrackId = trackId;
+        }
+        navigateVia("table");
+        goToFrame(frame0 + 1);
+        if (currentSlice != frame0 + 1) {
+            setStatus("Frame " + (frame0 + 1) + " is in another clip; switch to that clip to edit it.");
+        } else {
+            focusOnTrack(trackId);
+        }
+        refreshAnnotationList();
+        imageLabel.repaint();
+        frameSlider.repaint();
+    }
+
+    private static String formatNumber(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return "–";
+        }
+        double a = Math.abs(v);
+        if (a != 0 && (a < 0.001 || a >= 1e7)) {
+            return String.format(Locale.ROOT, "%.3g", v);
+        }
+        return String.format(Locale.ROOT, a >= 100 ? "%.1f" : "%.3f", v).replaceAll("\\.?0+$", "");
+    }
+
+    /** A sortable, read-only table; numbers keep their type so columns sort numerically. */
+    private JTable createDataTable(String[] columns, List<Object[]> rows) {
+        javax.swing.table.AbstractTableModel model = new javax.swing.table.AbstractTableModel() {
+            @Override public int getRowCount() { return rows.size(); }
+            @Override public int getColumnCount() { return columns.length; }
+            @Override public String getColumnName(int c) { return columns[c]; }
+            @Override public Object getValueAt(int r, int c) { return rows.get(r)[c]; }
+            @Override public Class<?> getColumnClass(int c) {
+                for (Object[] row : rows) {
+                    if (row[c] != null) {
+                        return row[c].getClass();
+                    }
+                }
+                return Object.class;
+            }
+        };
+        JTable table = new JTable(model) {
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                // Fill the window when the columns fit; otherwise scroll sideways instead of squeezing them.
+                return getParent() == null || getPreferredSize().width <= getParent().getWidth();
+            }
+        };
+        table.setAutoCreateRowSorter(true);
+        table.setFillsViewportHeight(true);
+        table.setRowHeight(24);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
+        table.getModel().addTableModelListener(e -> SwingUtilities.invokeLater(() -> fitColumns(table)));
+        SwingUtilities.invokeLater(() -> fitColumns(table));
+        table.setDefaultRenderer(Double.class, new javax.swing.table.DefaultTableCellRenderer() {
+            @Override
+            protected void setValue(Object value) {
+                setHorizontalAlignment(SwingConstants.RIGHT);
+                setText(value instanceof Double ? formatNumber((Double) value) : String.valueOf(value));
+            }
+        });
+        return table;
+    }
+
+    /** Widens each column to its header and widest cell (up to 360 px). */
+    private static void fitColumns(JTable table) {
+        javax.swing.table.TableColumnModel columns = table.getColumnModel();
+        for (int c = 0; c < columns.getColumnCount(); c++) {
+            javax.swing.table.TableColumn column = columns.getColumn(c);
+            javax.swing.table.TableCellRenderer header = column.getHeaderRenderer() != null
+                ? column.getHeaderRenderer() : table.getTableHeader().getDefaultRenderer();
+            int width = header.getTableCellRendererComponent(table, column.getHeaderValue(), false, false, -1, c)
+                .getPreferredSize().width;
+            for (int r = 0; r < Math.min(table.getRowCount(), 500); r++) {
+                width = Math.max(width, table.prepareRenderer(table.getCellRenderer(r, c), r, c).getPreferredSize().width);
+            }
+            column.setPreferredWidth(Math.min(360, width + 16));
+        }
+        table.revalidate();
+    }
+
+    private static String plural(int n, String noun) {
+        return n + " " + noun + (n == 1 ? "" : "s");
+    }
+
+    private String toCsv(JTable table) {
+        StringBuilder sb = new StringBuilder();
+        for (int c = 0; c < table.getColumnCount(); c++) {
+            sb.append(c > 0 ? "," : "").append(escapeCsv(table.getColumnName(c)));
+        }
+        sb.append('\n');
+        for (int r = 0; r < table.getRowCount(); r++) {
+            for (int c = 0; c < table.getColumnCount(); c++) {
+                Object v = table.getValueAt(r, c);
+                String text = v == null ? "" : v instanceof Double
+                    ? (Double.isNaN((Double) v) ? "" : Double.toString((Double) v)) : v.toString();
+                sb.append(c > 0 ? "," : "").append(escapeCsv(text));
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** File chooser for an export, opening in the output folder with a suggested file name. */
+    private File chooseExportFile(String title, String suffix, String description, String extension) {
+        JFileChooser chooser = createStyledFileChooser();
+        chooser.setDialogTitle(title);
+        File dir = new File(getOutputDirectory());
+        if (dir.isDirectory()) {
+            chooser.setCurrentDirectory(dir);
+        }
+        chooser.setSelectedFile(new File(dir, currentVideoBaseName() + suffix));
+        chooser.setFileFilter(new FileNameExtensionFilter(description, extension));
+        if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) {
+            return null;
+        }
+        File file = chooser.getSelectedFile();
+        if (!file.getName().toLowerCase(Locale.ROOT).endsWith("." + extension)) {
+            file = new File(file.getParentFile(), file.getName() + "." + extension);
+        }
+        if (file.exists() && JOptionPane.showConfirmDialog(frame, file.getName() + " exists. Replace it?",
+                title, JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+            return null;
+        }
+        return file;
+    }
+
+    private JDialog createTableDialog(String title, JComponent top, JTable table, JComponent... buttons) {
+        JDialog dialog = new JDialog(frame, title, false);
+        dialog.setLayout(new BorderLayout(8, 8));
+        JPanel content = new JPanel(new BorderLayout(8, 8));
+        content.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+        if (top != null) {
+            content.add(top, BorderLayout.NORTH);
+        }
+        JScrollPane scroll = new JScrollPane(table);
+        styleScrollPane(scroll);
+        content.add(scroll, BorderLayout.CENTER);
+        JPanel buttonRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        for (JComponent b : buttons) {
+            buttonRow.add(b);
+        }
+        JButton close = createStyledButton("Close");
+        close.addActionListener(e -> dialog.dispose());
+        buttonRow.add(close);
+        content.add(buttonRow, BorderLayout.SOUTH);
+        dialog.add(content);
+        dialog.setSize(Math.min(1180, Math.max(720, table.getColumnCount() * 92)), 520);
+        dialog.setLocationRelativeTo(frame);
+        return dialog;
+    }
+
+    private void showTrackStatistics() {
+        if (imp == null) {
+            setStatus("Open a video first");
+            return;
+        }
+        AnalysisData data = collectAnalysisData();
+        if (data == null) {
+            return;
+        }
+        List<String> ids = data.sortedIds();
+        if (ids.isEmpty()) {
+            JOptionPane.showMessageDialog(frame, "There are no tracks to measure yet.", "Track statistics",
+                JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        Calibration cal = calibration;
+        String space = cal.spaceUnit;
+        String[] columns = {"Track", "Label", "Status", "Points", "Visible", "First frame", "Last frame",
+            "Duration (" + cal.timeUnit + ")", "Path (" + space + ")", "Net displacement (" + space + ")",
+            "Mean speed (" + cal.speedUnit() + ")", "Max speed (" + cal.speedUnit() + ")", "Straightness",
+            "Anchors", "Time spent (s)"};
+        List<Object[]> rows = new ArrayList<>();
+        for (String id : ids) {
+            TrackMeasurements.Row r = TrackMeasurements.measure(id, data.tracks.get(id), data.hidden.get(id),
+                scaleFactorX, scaleFactorY, cal);
+            rows.add(new Object[]{id, trackLabels.getOrDefault(id, ""),
+                data.completed.getOrDefault(id, false) ? "Complete" : "In progress",
+                r.points, r.visibleFrames, r.firstFrame + 1, r.lastFrame + 1, r.duration, r.pathLength,
+                r.netDisplacement, r.meanSpeed, r.maxSpeed, r.straightness,
+                data.corrections.getOrDefault(id, 0), data.timeMs.getOrDefault(id, 0L) / 1000.0});
+        }
+        JTable table = createDataTable(columns, rows);
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                int row = table.getSelectedRow();
+                if (e.getClickCount() == 2 && row >= 0) {
+                    String id = (String) table.getValueAt(row, 0);
+                    showTrackAt(id, (Integer) table.getValueAt(row, 5) - 1);
+                }
+            }
+        });
+        JLabel top = new JLabel("<html>" + plural(ids.size(), "track") + (batchCoordinator.isEnabled() ? ", whole video (all clips)" : "")
+            + ". Scale: " + TrackExport.describe(cal) + " (Tools &gt; Set scale and frame interval). "
+            + "Hidden frames are left out of paths and speeds. Double-click a row to show the track.</html>");
+        top.setForeground(TEXT_SECONDARY);
+        JButton export = createAccentButton("Export CSV...", null);
+        export.addActionListener(e -> {
+            File file = chooseExportFile("Export track statistics", "_track_statistics.csv", "CSV table", "csv");
+            if (file == null) {
+                return;
+            }
+            try {
+                Files.write(file.toPath(), toCsv(table).getBytes(StandardCharsets.UTF_8));
+                setStatus("Track statistics saved to " + file.getName());
+            } catch (IOException ex) {
+                JOptionPane.showMessageDialog(frame, "Could not save " + file + ":\n" + ex.getMessage(),
+                    "Export", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+        JButton copy = createStyledButton("Copy");
+        copy.addActionListener(e -> {
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(
+                new java.awt.datatransfer.StringSelection(toCsv(table).replace(',', '\t')), null);
+            setStatus("Track statistics copied (paste into a spreadsheet)");
+        });
+        createTableDialog("Track statistics", top, table, copy, export).setVisible(true);
+    }
+
+    private void showQualityCheck() {
+        if (imp == null) {
+            setStatus("Open a video first");
+            return;
+        }
+        AnalysisData data = collectAnalysisData();
+        if (data == null) {
+            return;
+        }
+        TrackMeasurements.Checks checks = new TrackMeasurements.Checks();
+        checks.jumpFactor = parseDoubleSetting("qc.jump.factor", checks.jumpFactor);
+        checks.minJumpPixels = parseDoubleSetting("qc.jump.min.px", checks.minJumpPixels);
+        checks.closeDistancePixels = parseDoubleSetting("qc.touch.px", checks.closeDistancePixels);
+        String[] columns = {"Track", "Frame", "Problem", "Details"};
+        List<Object[]> rows = new ArrayList<>();
+        JTable table = createDataTable(columns, rows);
+        JLabel summary = new JLabel();
+        summary.setForeground(TEXT_SECONDARY);
+        JSpinner jump = new JSpinner(new SpinnerNumberModel(checks.jumpFactor, 2.0, 50.0, 0.5));
+        JSpinner minJump = new JSpinner(new SpinnerNumberModel(checks.minJumpPixels, 1.0, 500.0, 1.0));
+        JSpinner touch = new JSpinner(new SpinnerNumberModel(checks.closeDistancePixels, 0.0, 100.0, 0.5));
+        for (JSpinner s : new JSpinner[]{jump, minJump, touch}) {
+            styleSpinner(s);
+        }
+        Runnable run = () -> {
+            checks.jumpFactor = (Double) jump.getValue();
+            checks.minJumpPixels = (Double) minJump.getValue();
+            checks.closeDistancePixels = (Double) touch.getValue();
+            config.setProperty("qc.jump.factor", String.valueOf(checks.jumpFactor));
+            config.setProperty("qc.jump.min.px", String.valueOf(checks.minJumpPixels));
+            config.setProperty("qc.touch.px", String.valueOf(checks.closeDistancePixels));
+            saveConfig();
+            List<TrackMeasurements.Issue> issues = TrackMeasurements.check(data.tracks, data.hidden,
+                imp.getWidth(), imp.getHeight(), scaleFactorX, scaleFactorY, checks);
+            rows.clear();
+            Set<String> flagged = new HashSet<>();
+            for (TrackMeasurements.Issue issue : issues) {
+                rows.add(new Object[]{issue.trackId, issue.frame + 1, issue.type.label, issue.detail});
+                flagged.add(issue.trackId);
+            }
+            ((javax.swing.table.AbstractTableModel) table.getModel()).fireTableDataChanged();
+            int total = data.sortedIds().size();
+            summary.setText(issues.isEmpty()
+                ? "No problems found in " + plural(total, "track") + "."
+                : plural(issues.size(), "possible problem") + " in " + flagged.size() + " of "
+                    + plural(total, "track") + ". Double-click one to show it.");
+        };
+        JPanel top = new JPanel();
+        top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
+        JPanel jumpRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        jumpRow.add(new JLabel("Jump: a step over"));
+        jumpRow.add(jump);
+        jumpRow.add(new JLabel("× the track's usual step and at least"));
+        jumpRow.add(minJump);
+        jumpRow.add(new JLabel("px."));
+        JPanel touchRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        touchRow.add(new JLabel("Touch: two tracks closer than"));
+        touchRow.add(touch);
+        touchRow.add(new JLabel("px."));
+        JButton again = createStyledButton("Check again");
+        again.addActionListener(e -> run.run());
+        touchRow.add(Box.createHorizontalStrut(12));
+        touchRow.add(again);
+        for (JComponent c : new JComponent[]{jumpRow, touchRow, summary}) {
+            c.setAlignmentX(Component.LEFT_ALIGNMENT);
+        }
+        top.add(jumpRow);
+        top.add(Box.createVerticalStrut(4));
+        top.add(touchRow);
+        top.add(Box.createVerticalStrut(6));
+        top.add(summary);
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                int row = table.getSelectedRow();
+                if (e.getClickCount() == 2 && row >= 0) {
+                    showTrackAt((String) table.getValueAt(row, 0), (Integer) table.getValueAt(row, 1) - 1);
+                }
+            }
+        });
+        run.run();
+        JDialog dialog = createTableDialog("Check tracks for problems", top, table);
+        table.getColumnModel().getColumn(3).setPreferredWidth(420);
+        dialog.setVisible(true);
+    }
+
+    private double parseDoubleSetting(String key, double fallback) {
+        try {
+            double v = Double.parseDouble(config.getProperty(key, String.valueOf(fallback)));
+            return Double.isFinite(v) ? v : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private interface TrackWriter {
+        void write(File file, AnalysisData data, List<String> ids) throws Exception;
+    }
+
+    private void exportTracks(String title, String suffix, String description, String extension, TrackWriter writer) {
+        if (imp == null) {
+            setStatus("Open a video first");
+            return;
+        }
+        AnalysisData data = collectAnalysisData();
+        if (data == null) {
+            return;
+        }
+        List<String> ids = data.sortedIds();
+        if (ids.isEmpty()) {
+            JOptionPane.showMessageDialog(frame, "There are no tracks to export yet.", title,
+                JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        File file = chooseExportFile(title, suffix, description, extension);
+        if (file == null) {
+            return;
+        }
+        try {
+            writer.write(file, data, ids);
+            events.emit(AnnotationEvents.Type.EXPORTED, "kind", extension, "path", file.getAbsolutePath(),
+                "tracks", ids.size());
+            setStatus(ids.size() + " tracks exported to " + file.getName());
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(frame, "Could not export to " + file + ":\n" + ex.getMessage(),
+                title, JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private TrackExport.VideoInfo exportVideoInfo() {
+        int width = (int) Math.round(imp.getWidth() * scaleFactorX);
+        int height = (int) Math.round(imp.getHeight() * scaleFactorY);
+        return new TrackExport.VideoInfo(currentVideoPath, width, height, totalSlices);
+    }
+
+    private void exportTrackMateXml() {
+        exportTracks("Export tracks for Fiji (TrackMate)", "_trackmate.xml", "TrackMate XML", "xml",
+            (file, data, ids) -> TrackExport.writeTrackMate(file, ids, data.tracks, data.hidden, exportVideoInfo(),
+                scaleFactorX, scaleFactorY, calibration, anchorTrackObjectRadius() * scaleFactorX));
+    }
+
+    private void exportNpz() {
+        exportTracks("Export tracks as NumPy arrays", "_tracks.npz", "NumPy arrays (.npz)", "npz",
+            (file, data, ids) -> TrackExport.writeNpz(file, ids, data.tracks, data.hidden, totalSlices,
+                scaleFactorX, scaleFactorY, calibration, new File(currentVideoPath).getName()));
+    }
+
+    /** Saves what the video view shows (frame, tracks, overlays) as a PNG. */
+    private void saveViewAsImage() {
+        if (imp == null || imageLabel == null || imageLabel.getWidth() <= 0) {
+            setStatus("Open a video first");
+            return;
+        }
+        File file = chooseExportFile("Save view as image", "_frame" + currentSlice + ".png", "PNG image", "png");
+        if (file == null) {
+            return;
+        }
+        BufferedImage image = new BufferedImage(imageLabel.getWidth(), imageLabel.getHeight(), BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        imageLabel.paint(g);
+        g.dispose();
+        try {
+            javax.imageio.ImageIO.write(image, "png", file);
+            setStatus("Saved " + file.getName());
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(frame, "Could not save " + file + ":\n" + ex.getMessage(),
+                "Save view as image", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
     /**
      * Export tracks to JSON format.
      * 
@@ -14617,6 +16207,7 @@ public class VideoAnnotationTool {
             metadata.put("source_filename", imp.getTitle());
         }
         metadata.put("total_frames", Math.max(0, totalSlices));  // Ensure non-negative
+        metadata.put("calibration", calibration.toJson());
         
         if (content == ExportContent.RICH) {
             // Add timing metadata for rich export
@@ -14683,6 +16274,12 @@ public class VideoAnnotationTool {
             
             JSONObject trackObj = new JSONObject();
             trackObj.put("track_id", trackId);
+            if (trackLabels.containsKey(trackId)) {
+                trackObj.put("label", trackLabels.get(trackId));
+            }
+            if (trackNotes.containsKey(trackId)) {
+                trackObj.put("note", trackNotes.get(trackId));
+            }
             
             // Build annotations array - scale to original resolution
             JSONArray framesArray = new JSONArray();
@@ -14891,7 +16488,11 @@ public class VideoAnnotationTool {
             meta.append("source_filename=").append(imp.getTitle().replace(";", "_")).append("; ");
         }
         
-        meta.append("total_frames=").append(totalSlices);
+        meta.append("total_frames=").append(totalSlices).append("; ");
+        meta.append("pixel_size=").append(calibration.pixelSize).append("; ");
+        meta.append("space_unit=").append(calibration.spaceUnit).append("; ");
+        meta.append("frame_interval=").append(calibration.frameInterval).append("; ");
+        meta.append("time_unit=").append(calibration.timeUnit);
         pw.println(meta.toString());
         
         // For rich format, write track-level summary comments with data that shouldn't be repeated per-row
@@ -14934,6 +16535,12 @@ public class VideoAnnotationTool {
             summary.append("completed=").append(trackCompleted.getOrDefault(trackId, false)).append("; ");
             summary.append("optimized=").append(trackOptimized.getOrDefault(trackId, false)).append("; ");
             summary.append("selected=").append(trackSelected.getOrDefault(trackId, true)).append("; ");
+            if (trackLabels.containsKey(trackId)) {
+                summary.append("label=").append(java.net.URLEncoder.encode(trackLabels.get(trackId), StandardCharsets.UTF_8)).append("; ");
+            }
+            if (trackNotes.containsKey(trackId)) {
+                summary.append("note=").append(java.net.URLEncoder.encode(trackNotes.get(trackId), StandardCharsets.UTF_8)).append("; ");
+            }
             
             // Trim data
             int[] trimRange = trackTrimRange.get(trackId);
@@ -15225,6 +16832,8 @@ public class VideoAnnotationTool {
                     trackStartTime.remove(trackId);
                     trackCompleted.remove(trackId);
                     trackOcclusionSegments.remove(trackId);
+                    trackLabels.remove(trackId);
+                    trackNotes.remove(trackId);
                     trackUntrimmedAnnotations.remove(trackId);
                     trackUntrimmedAnchors.remove(trackId);
                     trackTrimRange.remove(trackId);
@@ -15295,6 +16904,7 @@ public class VideoAnnotationTool {
                 }
                 JOptionPane.showMessageDialog(frame, "Annotations imported successfully.");
                 markAnnotationsDirty();
+            events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", trackAnnotations.size());
                 return; // Success, exit the loop
                 
             } catch (Exception ex) {
@@ -15429,6 +17039,17 @@ public class VideoAnnotationTool {
         // First pass: parse TRACK_SUMMARY comments for track-level data
         Map<String, Map<String, String>> trackSummaries = new HashMap<>();
         for (String line : lines) {
+            if (line.startsWith("# RIPPLE_META:") && (!keepExistingTracks || !calibration.hasSpace())) {
+                Map<String, String> meta = parseCsvMetaLine(line.substring("# RIPPLE_META:".length()).trim());
+                if (meta.containsKey("pixel_size")) {
+                    try {
+                        calibration = new Calibration(Double.parseDouble(meta.get("pixel_size")), meta.get("space_unit"),
+                            Double.parseDouble(meta.getOrDefault("frame_interval", "1")), meta.get("time_unit"));
+                    } catch (NumberFormatException ignored) {
+                        // Keep the current scale.
+                    }
+                }
+            }
             if (line.startsWith("# TRACK_SUMMARY:")) {
                 Map<String, String> summary = parseCsvMetaLine(line.substring("# TRACK_SUMMARY:".length()).trim());
                 String trackId = summary.get("track_id");
@@ -15717,6 +17338,14 @@ public class VideoAnnotationTool {
      * Apply track-level data from TRACK_SUMMARY comment.
      */
     private void applyTrackSummaryData(String trackId, Map<String, String> summary) {
+        String label = summary.get("label");
+        if (label != null && !label.isEmpty()) {
+            trackLabels.put(trackId, java.net.URLDecoder.decode(label, StandardCharsets.UTF_8));
+        }
+        String note = summary.get("note");
+        if (note != null && !note.isEmpty()) {
+            trackNotes.put(trackId, java.net.URLDecoder.decode(note, StandardCharsets.UTF_8));
+        }
         // Time
         String timeMs = summary.get("time_ms");
         if (timeMs != null) {
@@ -15885,7 +17514,9 @@ public class VideoAnnotationTool {
         trackUntrimmedAnnotations.clear();
         trackUntrimmedAnchors.clear();
         trackTrimRange.clear();
-        trackVisibleSegments.clear();  // Clear occlusion data
+        trackVisibleSegments.clear();
+        trackLabels.clear();
+        trackNotes.clear();  // Clear occlusion data
         selectedTrackId = null;
     }
     
@@ -15929,6 +17560,10 @@ public class VideoAnnotationTool {
                 // Restore session start time from metadata if available
                 if (root.has("metadata")) {
                     JSONObject metadata = root.getJSONObject("metadata");
+                    if (metadata.optJSONObject("calibration") != null
+                            && (!keepExistingTracks || !calibration.hasSpace())) {
+                        calibration = Calibration.fromJson(metadata.optJSONObject("calibration"));
+                    }
                     if (metadata.has("session_start_time")) {
                         importedSessionStartTime = metadata.optLong("session_start_time", 0L);
                         // Validate: session start time should be in the past and reasonable
@@ -15993,6 +17628,15 @@ public class VideoAnnotationTool {
                     trackId = originalTrackId;
                 }
                 
+                String importedLabel = trackObj.optString("label", "").trim();
+                if (!importedLabel.isEmpty()) {
+                    trackLabels.put(trackId, importedLabel);
+                }
+                String importedNote = trackObj.optString("note", "").trim();
+                if (!importedNote.isEmpty()) {
+                    trackNotes.put(trackId, importedNote);
+                }
+
                 // Import color (rich format only, or use default)
                 if (trackObj.has("color")) {
                     try {
@@ -16317,6 +17961,15 @@ public class VideoAnnotationTool {
 
         minSlider.addChangeListener(sliderListener);
         maxSlider.addChangeListener(sliderListener);
+        // Log the display range once the annotator stops adjusting it (every path moves a slider).
+        Timer displayLog = new Timer(500, ev -> {
+            if (viewMin != null && viewMax != null) {
+                events.emit(AnnotationEvents.Type.DISPLAY_CHANGED, "min", viewMin, "max", viewMax);
+            }
+        });
+        displayLog.setRepeats(false);
+        minSlider.addChangeListener(ev -> displayLog.restart());
+        maxSlider.addChangeListener(ev -> displayLog.restart());
 
         ActionListener fieldListener = e -> {
             try {
@@ -17481,7 +19134,7 @@ public class VideoAnnotationTool {
         
         browseBtn.addActionListener(e -> {
             // Start from repo directory by default
-            JFileChooser chooser = new JFileChooser(getApplicationDirectory());
+            JFileChooser chooser = new JFileChooser(defaultChooserDirectory());
             chooser.setDialogTitle(dialogTitle);
             
             // Set initial directory from current text field value (overrides default if valid)
@@ -17743,7 +19396,7 @@ public class VideoAnnotationTool {
     
     // Create styled file chooser with dark theme, starting from repo directory
     private JFileChooser createStyledFileChooser() {
-        JFileChooser chooser = new JFileChooser(getApplicationDirectory());
+        JFileChooser chooser = new JFileChooser(defaultChooserDirectory());
         styleFileChooser(chooser);
         return chooser;
     }
@@ -18105,6 +19758,80 @@ public class VideoAnnotationTool {
         if (pageLabel != null) {
             pageLabel.setText(VideoBatchPanel.frameStatus(currentSlice, totalSlices, batchCoordinator));
         }
+        int frame0 = currentSlice - 1;
+        if (imp != null && frame0 != lastEventFrame) {
+            String via = navigationSource != null ? navigationSource : "other";
+            int from = lastEventFrame;
+            lastEventFrame = frame0;
+            events.emit(AnnotationEvents.Type.FRAME_CHANGED, "from", from, "to", frame0, "via", via);
+        }
+        navigationSource = null;
+    }
+
+    /** Logs a finished propagation or correction: how many frames moved and by how much. */
+    private void emitTrackUpdated(String trackId, String operation, Map<Integer, Point> before,
+                                  Map<Integer, Point> after, long ms, int anchors) {
+        int changed = 0;
+        double sum = 0;
+        double max = 0;
+        if (before != null && after != null) {
+            for (Map.Entry<Integer, Point> e : after.entrySet()) {
+                Point old = before.get(e.getKey());
+                if (old != null && e.getValue() != null) {
+                    double d = old.distance(e.getValue());
+                    if (d > 0) {
+                        changed++;
+                        sum += d;
+                        max = Math.max(max, d);
+                    }
+                }
+            }
+        }
+        events.emit(AnnotationEvents.Type.TRACK_UPDATED, "track", trackId, "operation", operation,
+            "frames", after == null ? 0 : after.size(), "anchors", anchors, "ms", ms,
+            "frames_moved", changed, "mean_shift_px", changed == 0 ? 0.0 : Math.round(sum / changed * 100) / 100.0,
+            "max_shift_px", Math.round(max * 100) / 100.0);
+    }
+
+    /** Marks how the next frame change is made, for the activity log. */
+    private void navigateVia(String source) {
+        navigationSource = source;
+    }
+
+    /** View state written with every logged event. */
+    private JSONObject eventState() {
+        JSONObject s = new JSONObject();
+        s.put("frame", currentSlice - 1);
+        if (selectedTrackId != null) {
+            s.put("track", selectedTrackId);
+        }
+        s.put("zoom", Math.round(zoomFactor * 1000) / 1000.0);
+        s.put("pan_x", Math.round(imageOffsetX * 10) / 10.0);
+        s.put("pan_y", Math.round(imageOffsetY * 10) / 10.0);
+        if (imageLabel != null) {
+            s.put("view_w", imageLabel.getWidth());
+            s.put("view_h", imageLabel.getHeight());
+            if (currentImage != null && imageLabel.getWidth() > 0) {
+                // The part of the image on screen, in image pixels: x0, y0, x1, y1.
+                Rectangle vis = imageLabel.getVisibleRect();
+                double[] a = screenToImageExact(vis.x, vis.y);
+                double[] b = screenToImageExact(vis.x + vis.width, vis.y + vis.height);
+                int w = currentImage.getWidth();
+                int h = currentImage.getHeight();
+                s.put("roi", new JSONArray().put(round1(Math.max(0, Math.min(w, a[0]))))
+                    .put(round1(Math.max(0, Math.min(h, a[1])))).put(round1(Math.max(0, Math.min(w, b[0]))))
+                    .put(round1(Math.max(0, Math.min(h, b[1])))));
+            }
+        }
+        if (viewMin != null && viewMax != null) {
+            s.put("display_min", viewMin);
+            s.put("display_max", viewMax);
+        }
+        VideoBatchPlan.ClipRange range = batchCoordinator.isWork() ? batchCoordinator.workingRange() : null;
+        if (range != null) {
+            s.put("clip", range.index);
+        }
+        return s;
     }
 
     private boolean offerPreviewForOutOfClipFrame(int frame1Based) {
@@ -18231,6 +19958,7 @@ public class VideoAnnotationTool {
             refreshBatchUi();
             return;
         }
+        events.emit(AnnotationEvents.Type.CLIP_SWITCHED, "clip", clipIndex);
         if (!prepareSwitchToClip(clipIndex)) {
             return;
         }
@@ -18412,6 +20140,8 @@ public class VideoAnnotationTool {
         snap.untrimmedAnchors.putAll(copyAnchorMap(trackUntrimmedAnchors));
         snap.completed.putAll(trackCompleted);
         snap.timeMs.putAll(trackTotalTime);
+        snap.labels.putAll(trackLabels);
+        snap.notes.putAll(trackNotes);
         return snap;
     }
 
@@ -18439,6 +20169,8 @@ public class VideoAnnotationTool {
         trackUntrimmedAnchors.putAll(copyAnchorMap(snap.untrimmedAnchors));
         trackCompleted.putAll(snap.completed);
         trackTotalTime.putAll(snap.timeMs);
+        snap.labels.forEach(trackLabels::putIfAbsent);
+        snap.notes.forEach(trackNotes::putIfAbsent);
         for (String trackId : trackAnnotations.keySet()) {
             trackAnchors.computeIfAbsent(trackId, k -> new ArrayList<>());
             trackOptimized.putIfAbsent(trackId, false);
@@ -18898,6 +20630,7 @@ public class VideoAnnotationTool {
             File directory = manifestFile.getParentFile() != null ? manifestFile.getParentFile() : batchDirectory();
             batchCoordinator.activate(manifest, directory, currentVideoBaseName());
             trackCounter = Math.max(trackCounter, manifest.trackCounter);
+            mergeLabelsFromAllClips();
             opticalFlowComputed = false;
             previewClip(0);
             setStatus("Resumed clip session. Preview a clip, then Switch to load its optical flow.");

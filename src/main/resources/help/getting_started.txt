@@ -5,6 +5,13 @@ microscopy video. You click where an object is on a few frames, and
 RIPPLE fills in every other frame using the motion in the video. You
 then check the track and click again wherever it is wrong.
 
+TRY THE TUTORIAL
+
+Help > Interactive tutorial walks you through one track in a short
+jellyfish clip that comes with RIPPLE: start a track, check it, fix it
+with one click, mark it complete, and save. It takes about five
+minutes, and your own settings are restored at the end.
+
 YOUR FIRST TRACK IN FIVE STEPS
 
 1. Click Open (bottom-left) and choose a TIFF or AVI video.

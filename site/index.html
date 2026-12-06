@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RIPPLE: point tracking for microscopy videos</title>
+<meta name="description" content="RIPPLE follows cells, neurons, particles and animals through microscopy videos. Click an object once, check the track, correct it with a click. Free for Windows, macOS and Linux.">
+<link rel="icon" href="img/ripple.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="#"><img src="img/ripple.svg" alt="" width="32" height="32"><span>RIPPLE</span></a>
+    <nav>
+      <a href="#download">Download</a>
+      <a href="#features">Features</a>
+      <a href="#start">Get started</a>
+      <a href="https://github.com/Le0nZim/ripple">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <h1>Track what moves in your microscopy videos</h1>
+      <p class="lead">RIPPLE follows cells, neurons, particles and animals from frame to frame. Click an object
+        once and RIPPLE tracks it through the whole video. Where the track drifts, one click fixes it, and the
+        whole track is fitted again.</p>
+      <div class="cta">
+        <a id="primary-download" class="button primary" href="#download">Download RIPPLE</a>
+        <a class="button" href="#download">All downloads</a>
+      </div>
+      <p class="small" id="version-line">Free and open source (MIT). Windows, macOS and Linux.</p>
+    </div>
+    <figure class="hero-demo">
+      <img src="img/hero.png" alt="RIPPLE's interactive tutorial: one correction puts the track back on the spot"
+           width="1600" height="800">
+      <figcaption>The interactive tutorial: one click puts the track back on the spot in every frame.
+        <a href="https://github.com/Le0nZim/ripple#-demos">Demo videos on real datasets</a></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="download" class="band">
+  <div class="wrap">
+    <h2>Download</h2>
+    <p>The installers include everything RIPPLE needs: you do not have to install Java, Python or anything else.</p>
+    <div class="downloads">
+      <article class="card" data-os="windows">
+        <h3>Windows</h3>
+        <p class="meta">Windows 10 and 11, 64-bit</p>
+        <a class="button primary" data-asset="RIPPLE-Windows-x64.exe"
+           href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-Windows-x64.exe">Download .exe</a>
+        <details>
+          <summary>First start</summary>
+          <p>Run the installer. It installs RIPPLE for you only, so no administrator rights are needed, and adds it
+            to the Start menu and the desktop.</p>
+          <p>The installer is not signed yet, so Windows may show <em>Windows protected your PC</em>. Click
+            <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+        </details>
+      </article>
+      <article class="card" data-os="mac-arm">
+        <h3>macOS, Apple Silicon</h3>
+        <p class="meta">Macs with an M1, M2, M3, M4 or later chip</p>
+        <a class="button primary" data-asset="RIPPLE-macOS-AppleSilicon.dmg"
+           href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-macOS-AppleSilicon.dmg">Download .dmg</a>
+        <details>
+          <summary>First start</summary>
+          <p>Open the .dmg and drag RIPPLE into Applications.</p>
+          <p>RIPPLE is not notarized by Apple yet. The first time, macOS refuses to open it: open
+            <strong>System Settings › Privacy &amp; Security</strong>, scroll down and click
+            <strong>Open Anyway</strong>. If macOS says the app is damaged, run this in Terminal and open it again:</p>
+          <pre><code>xattr -dr com.apple.quarantine /Applications/RIPPLE.app</code></pre>
+        </details>
+      </article>
+      <article class="card" data-os="mac-intel">
+        <h3>macOS, Intel</h3>
+        <p class="meta">Macs with an Intel processor</p>
+        <a class="button primary" data-asset="RIPPLE-macOS-Intel.dmg"
+           href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-macOS-Intel.dmg">Download .dmg</a>
+        <details>
+          <summary>First start</summary>
+          <p>Same as for Apple Silicon. Not sure which Mac you have? Apple menu › <strong>About This Mac</strong>:
+            a line called <em>Chip</em> means Apple Silicon, <em>Processor</em> means Intel.</p>
+        </details>
+      </article>
+      <article class="card" data-os="linux">
+        <h3>Linux</h3>
+        <p class="meta">Ubuntu, Debian, Linux Mint and other Debian-based systems, 64-bit</p>
+        <a class="button primary" data-asset="RIPPLE-Linux-x64.deb"
+           href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-Linux-x64.deb">Download .deb</a>
+        <details>
+          <summary>Install</summary>
+          <pre><code>sudo apt install ./RIPPLE-Linux-x64.deb</code></pre>
+          <p>RIPPLE then appears in the applications menu (it installs to /opt/ripple). On other distributions,
+            install from source (below).</p>
+        </details>
+      </article>
+    </div>
+    <p class="small">Each release lists SHA-256 checksums of its installers on its
+      <a id="release-page" href="https://github.com/Le0nZim/ripple/releases/latest">release page</a>.
+      Installed RIPPLE checks for new versions with the <strong>Update</strong> button; installing a new version
+      keeps your settings and tracks.</p>
+    <p class="small"><strong>From source</strong> (any system, also for developers): clone the repository and run
+      <code>quickstart.sh</code> (macOS, Linux) or <code>quickstart.bat</code> (Windows), as the
+      <a href="https://github.com/Le0nZim/ripple#readme">README</a> describes. Source installs update themselves
+      from GitHub.</p>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What RIPPLE does</h2>
+    <div class="features">
+      <div class="feature"><h3>One click per object</h3><p>RIPPLE measures the motion between frames (optical
+        flow) once, then follows an object from a single click through every frame.</p></div>
+      <div class="feature"><h3>Fix drift with a click</h3><p>Click the object on any frame where the track is off.
+        Each click anchors the track, and RIPPLE fits the frames between your clicks again.</p></div>
+      <div class="feature"><h3>Told where to look</h3><p>AnchorTrack suggests the frames worth checking, and review
+        jumps take you through gaps, hidden stretches and your anchors.</p></div>
+      <div class="feature"><h3>Long videos</h3><p>Videos too large for memory are split into clips; tracks continue
+        from clip to clip and are joined when you export.</p></div>
+      <div class="feature"><h3>Labels and measurements</h3><p>Label and annotate tracks, set the pixel size and frame
+        interval, and get path length, speed and straightness for every track in µm and seconds.</p></div>
+      <div class="feature"><h3>Checks for mistakes</h3><p>Finds sudden jumps, tracks that touch (and may have swapped
+        objects) and tracks along the image edge, and takes you to each one.</p></div>
+      <div class="feature"><h3>Works with your tools</h3><p>Save as JSON or CSV, export to Fiji's TrackMate or to
+        NumPy, or render a video with the tracks drawn on it.</p></div>
+      <div class="feature"><h3>Records how you annotate</h3><p>An activity log on your computer captures the order
+        of work, every click and every version of every track: data for measuring annotation and for training
+        software that annotates. <a href="https://github.com/Le0nZim/ripple/blob/main/docs/activity-log.md">What
+        it records</a>.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band shots">
+  <div class="wrap">
+    <h2>A look inside</h2>
+    <div class="gallery">
+      <figure><img src="img/tracks.png" alt="Three labelled tracks in the track list" loading="lazy" width="1600" height="800">
+        <figcaption>Three tracks with labels; the track list shows anchors, time spent, labels and notes.</figcaption></figure>
+      <figure><img src="img/activity.png" alt="Annotation activity: the order of work over time" loading="lazy" width="900" height="720">
+        <figcaption>Annotation activity: the frame on screen over time, with every click, completion and undo.</figcaption></figure>
+    </div>
+    <figure class="wide"><img src="img/statistics.png" alt="Track statistics table in micrometres and seconds" loading="lazy" width="1180" height="134">
+      <figcaption>Track statistics in calibrated units: duration, path, displacement, speed and straightness per track.</figcaption></figure>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap two">
+    <div>
+      <h2>Get started in five minutes</h2>
+      <p>The first time RIPPLE opens, it offers an interactive tutorial on a short jellyfish recording that comes
+        with it: start a track, check it, fix it with one click, mark it complete and save. You can run it again
+        any time from <strong>Help › Interactive tutorial</strong>.</p>
+      <p>The <strong>?</strong> button opens the full help, with a search box.</p>
+    </div>
+    <div>
+      <h2>Your data stays yours</h2>
+      <p>RIPPLE runs on your computer. Videos, tracks and the activity log never leave it unless you export them.
+        You can turn the activity log off in <strong>Tools › Annotation activity</strong>.</p>
+      <p>Questions and bug reports: <a href="https://github.com/Le0nZim/ripple/issues">GitHub issues</a>.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>RIPPLE is free software under the MIT License. <a href="https://github.com/Le0nZim/ripple">Source code</a> ·
+      <a href="https://github.com/Le0nZim/ripple/releases">All releases</a></p>
+  </div>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

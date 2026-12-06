@@ -1,0 +1,85 @@
+ACTIVITY LOG
+
+WHAT RIPPLE RECORDS
+
+RIPPLE keeps a record of how you annotate, in a folder on this
+computer. It never leaves the computer unless you export it. It shows
+how long annotation takes and where it is hard, and it can teach
+software to annotate the way people do. The record holds:
+- Every action: opening a video, starting a track, each click (with
+  where the track was before the click), corrections, completing,
+  trimming, hiding, deleting, labels, undo and redo, saving.
+- How you move through the video: each frame change and how you made
+  it (slider, arrow keys, playback, go to frame, suggestions, review
+  jumps), so the order in which you worked can be replayed.
+- What was on the screen at each action: the frame, the selected
+  track, the zoom, the part of the image in view, and the brightness
+  and contrast.
+- Every version of every track, after each change.
+- The cursor over the video, about 30 times a second (you can turn
+  this part off).
+- When RIPPLE stops or starts being the active window, so pauses can
+  be left out of the annotation time.
+
+THE ANNOTATION ACTIVITY WINDOW
+
+Tools > Annotation activity shows the current session: its length and
+active time, the tracks started and completed, your clicks and how far
+each correction moved the track, the frames you viewed, and how you
+moved through the video. The timeline draws the frame on screen over
+time, with first clicks, corrections, completed tracks and undos
+marked. The table below it gives the effort per track.
+
+Active time adds up the time between actions, but leaves out pauses
+longer than 60 seconds and time spent in other programs.
+
+PRIVACY AND YOUR CHOICES
+
+- Turn recording off (or back on) in Tools > Annotation activity.
+  The cursor can be left out on its own.
+- You are identified by an annotator ID such as annotator-3f9c2b, not
+  by name. Replace it with the code your lab gave you, and set your
+  experience level if you like; both are stored with each session.
+- File paths are reduced to the file name and a code for the folder,
+  so folder names (which often contain names or projects) are not
+  recorded.
+- Export all sessions makes one ZIP file to share, after showing what
+  it contains. Look through it before you share it.
+
+NOTE: When someone collects these logs for research, they should tell
+annotators what is recorded and why, and ask for their agreement.
+
+WHERE THE FILES ARE
+
+Open log folder (in Tools > Annotation activity) opens it. One folder
+per annotator ID, and in it one folder per session:
+Windows  %LOCALAPPDATA%\RIPPLE\activity
+macOS  ~/Library/Application Support/RIPPLE/activity
+Linux  ~/.local/share/ripple/activity
+
+Each session folder holds:
+session.json  annotator ID, experience, RIPPLE version, screen size
+  and settings; totals when the session ends
+events.jsonl  one action per line: seq (1, 2, 3, ...), t_ms (time
+  since the session started), utc, type, actor, data (the action's
+  details) and state (frame, track, zoom, pan, view size, roi = the
+  part of the image in view, display range)
+tracks.jsonl  each version of each track: the event that caused it
+  (seq), frames, x, y and hidden frames
+pointer.csv  t_ms, frame, kind (move, drag, enter, exit), x, y
+
+Positions are in pixels of the video as shown in RIPPLE.
+
+USING THE LOGS
+
+The RIPPLE folder includes src/main/python/ripple_activity.py. It
+loads a session and pairs every action that changes a track with the
+track before and after it, and with what was on the screen:
+
+  import ripple_activity as ra
+  session = ra.load_session("path/to/session-folder")
+  for step in session.steps():
+      print(step.event["type"], step.state["frame"], step.before, step.after)
+
+docs/activity-log.md in the RIPPLE repository describes every event
+and the studies that chose these fields.

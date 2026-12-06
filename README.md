@@ -2,6 +2,12 @@
 
 A hybrid Java/Python application for video annotation and particle tracking in biological microscopy.
 
+## ⬇️ Download
+
+**Installers for Windows, macOS and Linux: [le0nzim.github.io/ripple](https://le0nzim.github.io/ripple/)**. They include everything RIPPLE needs (their own Java and Python), so nothing else has to be installed. On the first start RIPPLE offers a five-minute interactive tutorial (also under **Help › Interactive tutorial**).
+
+To install from source instead (any system, and for development), see [Quick Start](#-quick-start) below.
+
 ## 🎬 Demos
 
 A small selection of demo videos is embedded below. The **complete set** (app demos, RIPPLE vs. full manual annotation comparisons, deep-learning tracker failures, and SLEAP results) is available in the companion Google Drive folder:
@@ -57,7 +63,7 @@ Do **not** zip or sync the entire working tree if it contains `.venv/` — that 
 
 ## 🚀 Quick Start
 
-You do **not** need to install Java, Maven, or Conda first. On the first run, quickstart looks for them on your PATH, then downloads a portable JDK and Maven into `tools/` and Miniconda into your home folder if they are missing (one `Y/n` prompt, no admin/sudo).
+This installs RIPPLE from source; the [installers](https://le0nzim.github.io/ripple/) are simpler if you only want to use it. You do **not** need to install Java, Maven, or Conda first. On the first run, quickstart looks for them on your PATH, then downloads a portable JDK and Maven into `tools/` and Miniconda into your home folder if they are missing (one `Y/n` prompt, no admin/sudo).
 
 ### macOS
 
@@ -212,7 +218,12 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
   - Blob-Assisted: Flow + blob detection for particle-like objects
   - AnchorTrack: Global path solver that also matches the object's appearance at your clicks ([AnchorTrack](https://github.com/Le0nZim/AnchorTrack)); best for fast, small, or blinking objects. Set **Object Radius** in Track Refinement; on large videos, **Search window only** makes it several times faster.
 - **Trajectory Editing**: Multi-anchor trajectory optimization
-- **Export**: JSON and CSV export formats
+- **Labels and notes**: right-click a track to label it or add a note; both are saved with the tracks
+- **Measurements**: Tools › Track statistics (path length, displacement, speed, straightness, effort per track) in µm and seconds once Tools › Set scale and frame interval is set (read from ImageJ TIFFs automatically)
+- **Quality checks**: Tools › Check tracks for problems finds sudden jumps, tracks that touch (possible swaps) and tracks along the image edge
+- **Export**: JSON and CSV, Fiji TrackMate XML, NumPy `.npz`, a video with the tracks drawn on it, or an image of the current view
+- **Interactive tutorial**: Help › Interactive tutorial, on a short jellyfish clip that ships with RIPPLE
+- **Annotation activity log**: Tools › Annotation activity records, on your computer only, how you annotate (actions, what was on screen, every track version, the cursor) to measure annotation or train annotation software; see [docs/activity-log.md](docs/activity-log.md). It can be turned off there.
 
 ## 🔧 Troubleshooting
 

@@ -29,6 +29,9 @@ public final class VideoBatchStore {
         public final Map<String, List<Anchor>> untrimmedAnchors = new LinkedHashMap<>();
         public final Map<String, Boolean> completed = new LinkedHashMap<>();
         public final Map<String, Long> timeMs = new LinkedHashMap<>();
+        /** Labels and notes of every track (not only this clip's), so switching clips keeps them. */
+        public final Map<String, String> labels = new LinkedHashMap<>();
+        public final Map<String, String> notes = new LinkedHashMap<>();
         public int batchIndex = -1;
         public int startFrame = -1;
         public int endFrame = -1;
@@ -64,6 +67,8 @@ public final class VideoBatchStore {
             snapshot.endFrame = metadata.optInt("end_frame", -1);
             snapshot.totalFrames = metadata.optInt("total_frames", 0);
         }
+        readStringMap(root.optJSONObject("track_labels"), snapshot.labels);
+        readStringMap(root.optJSONObject("track_notes"), snapshot.notes);
         JSONArray tracks = root.optJSONArray("tracks");
         if (tracks == null) {
             return snapshot;
@@ -122,6 +127,18 @@ public final class VideoBatchStore {
             }
         }
         return snapshot;
+    }
+
+    private static void readStringMap(JSONObject json, Map<String, String> into) {
+        if (json == null) {
+            return;
+        }
+        for (String key : json.keySet()) {
+            String value = json.optString(key, "").trim();
+            if (!value.isEmpty()) {
+                into.put(key, value);
+            }
+        }
     }
 
     public static void save(
@@ -214,6 +231,12 @@ public final class VideoBatchStore {
             tracks.put(track);
         }
         root.put("tracks", tracks);
+        if (!snapshot.labels.isEmpty()) {
+            root.put("track_labels", new JSONObject(snapshot.labels));
+        }
+        if (!snapshot.notes.isEmpty()) {
+            root.put("track_notes", new JSONObject(snapshot.notes));
+        }
         File parent = file.getParentFile();
         if (parent != null) {
             parent.mkdirs();

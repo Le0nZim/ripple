@@ -25,7 +25,9 @@ class HelpContentLoaderTest {
     void helpMentionsTheFeaturesNewUsersAskAbout() {
         String all = String.join(" ", HelpContentLoader.loadAllHelpContent().values()).replaceAll("\\s+", " ");
         for (String topic : new String[]{"AnchorTrack", "Search window only", "press G", "Update",
-                "Tools > Restart tracking engine", "quickstart.bat", "Download ZIP", "autosave"}) {
+                "Tools > Restart tracking engine", "quickstart.bat", "Download ZIP", "autosave",
+                "Interactive tutorial", "TrackMate", "Track statistics", "Check tracks for problems",
+                "Set scale and frame interval", "Annotation activity", "ripple_activity.py"}) {
             assertTrue(all.toLowerCase().contains(topic.toLowerCase()), "help does not mention " + topic);
         }
         assertFalse(all.contains("Server > Restart Server"), "help points to a menu that does not exist");

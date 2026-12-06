@@ -1,6 +1,25 @@
 INSTALL & UPDATE
 
-INSTALL
+INSTALLERS
+
+The simplest way: download the installer for your system from
+https://le0nzim.github.io/ripple/ and run it. It brings everything
+RIPPLE needs (its own Java and Python), so nothing else is installed.
+Windows  RIPPLE-Windows-x64.exe; installs for you only, no admin
+  rights. If Windows protected your PC appears, choose More info > Run
+  anyway.
+macOS  RIPPLE-macOS-AppleSilicon.dmg or RIPPLE-macOS-Intel.dmg; drag
+  RIPPLE to Applications. The first time, open System Settings >
+  Privacy & Security and click Open Anyway.
+Linux  RIPPLE-Linux-x64.deb: sudo apt install ./RIPPLE-Linux-x64.deb
+
+An installed RIPPLE keeps its settings in your user folder (the same
+folder as the activity log, see Activity Log). Update checks for a new
+version and opens the download page; install it over the old one and
+your settings are kept. To remove RIPPLE: Windows Settings > Apps,
+drag RIPPLE from Applications to the Trash, or sudo apt remove ripple.
+
+FROM SOURCE
 
 Download RIPPLE from https://github.com/Le0nZim/ripple (Code > Download
 ZIP, or git clone), unpack it, and run the installer once:
@@ -23,7 +42,8 @@ Linux) in the RIPPLE folder.
 
 UPDATE
 
-Click Update (bottom bar). RIPPLE checks GitHub and lists what is new.
+In a copy installed from source, click Update (bottom bar). RIPPLE
+checks GitHub and lists what is new.
 If you accept, RIPPLE installs the new version, closes, rebuilds, and
 reopens by itself (usually 1 to 5 minutes). On Windows a console
 window shows the progress; on macOS and Linux it is written to
@@ -43,7 +63,8 @@ git pull) and run the installer.
 
 UNINSTALL
 
-Run uninstall.bat (Windows) or bash uninstall.sh. It removes the
+For a copy installed from source, run uninstall.bat (Windows) or bash
+uninstall.sh. It removes the
 ripple-env environment, the desktop shortcut, the build, and the tools
 downloaded by the installer. Your videos and annotations are not
 touched. Miniconda and the RIPPLE folder itself stay; delete the folder

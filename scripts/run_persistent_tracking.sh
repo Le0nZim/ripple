@@ -132,6 +132,8 @@ check_env_exists() {
 }
 
 activate_conda() {
+  # Installed RIPPLE (and anyone who sets RIPPLE_PYTHON) brings its own Python: no conda.
+  if [[ -n "${RIPPLE_PYTHON:-}" ]]; then return 0; fi
   # Conda activation scripts can reference unset variables
   set +u
 
@@ -188,8 +190,10 @@ activate_conda() {
 }
 
 python_exec() {
+  if [[ -n "${RIPPLE_PYTHON:-}" ]]; then
+    echo "${RIPPLE_PYTHON}"
   # Prefer the activated env python if available
-  if command -v python >/dev/null 2>&1; then
+  elif command -v python >/dev/null 2>&1; then
     echo "python"
   elif command -v python3 >/dev/null 2>&1; then
     echo "python3"
@@ -201,7 +205,9 @@ python_exec() {
 
 python_exec_client() {
   # send_command.py uses only Python stdlib; avoid conda activation cost.
-  if command -v python3 >/dev/null 2>&1; then
+  if [[ -n "${RIPPLE_PYTHON:-}" ]]; then
+    echo "${RIPPLE_PYTHON}"
+  elif command -v python3 >/dev/null 2>&1; then
     echo "python3"
   elif command -v python >/dev/null 2>&1; then
     echo "python"
@@ -300,7 +306,11 @@ start_server() {
   py="$(python_exec)"
 
   info "Starting persistent tracking server..."
-  info "Using Python: ${py} (conda env: ${CONDA_ENV})"
+  if [[ -n "${RIPPLE_PYTHON:-}" ]]; then
+    info "Using Python: ${py} (bundled with RIPPLE)"
+  else
+    info "Using Python: ${py} (conda env: ${CONDA_ENV})"
+  fi
   info "Script: ${SERVER_SCRIPT}"
 
   local args

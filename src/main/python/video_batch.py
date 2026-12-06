@@ -192,6 +192,22 @@ def memory_status_payload():
     }
 
 
+def read_avi(video_path):
+    """The whole AVI as (T, H, W, 3) uint8 RGB.
+
+    Uses mediapy when an ffmpeg program is installed (conda installs include one);
+    otherwise OpenCV, whose wheels carry their own FFmpeg. The RIPPLE installers
+    ship no separate ffmpeg, so they read AVI files with OpenCV.
+    """
+    import shutil
+
+    if shutil.which("ffmpeg"):
+        import mediapy as media
+
+        return media.read_video(str(video_path))
+    return load_avi_range(video_path)[0]
+
+
 def load_avi_range(video_path, frame_start=None, frame_end=None):
     """Read an AVI slice with OpenCV. Returns (T,H,W,3) uint8 RGB and full T."""
     import cv2

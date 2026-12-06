@@ -54,3 +54,7 @@ RIPPLE.sh text eol=lf
 
 # GitHub ZIP downloads: fill in the commit so the in-app updater knows the version
 scripts/lib/ripple-version.properties export-subst
+
+# The tutorial clip ships in the source tree and inside the app, not in Git LFS,
+# so GitHub ZIP downloads and the in-app updater include it.
+src/main/resources/tutorial/*.tif -filter -diff -merge -text

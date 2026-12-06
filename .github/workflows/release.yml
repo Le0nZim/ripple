@@ -1,0 +1,102 @@
+name: Installers
+
+# Builds the Windows, macOS and Linux installers (packaging/build_installer.py), each tested
+# on its own system: the engine's tests run with the installer's Python, and the installed
+# engine computes optical flow and a track on the tutorial clip.
+# Pushing a version tag (v1.2.3, equal to the version in pom.xml) publishes them as a
+# GitHub release; "Run workflow" builds and tests them without publishing.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, name: Windows}
+          - {os: macos-latest, name: macOS Apple Silicon}
+          - {os: macos-15-intel, name: macOS Intel}
+          - {os: ubuntu-22.04, name: Linux}  # older package names: the .deb installs on Ubuntu 22.04 and newer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      # Runs the build script only; the installers bring their own Python.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          pom="$(python -c "import re; print(re.search(r'<artifactId>ripple</artifactId>\s*<version>([^<]+)</version>', open('pom.xml').read()).group(1))")"
+          if [[ "${GITHUB_REF}" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "${pom}" ]]; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match version ${pom} in pom.xml"
+            exit 1
+          fi
+          echo "version=${pom}" >> "$GITHUB_OUTPUT"
+      - name: Build RIPPLE
+        run: mvn -B -DskipTests package
+      - name: WiX Toolset (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command candle.exe -ErrorAction SilentlyContinue) { exit 0 }
+          $wix = Get-ChildItem "${env:ProgramFiles(x86)}" -Directory -Filter "WiX Toolset v3*" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $wix) {
+            choco install wixtoolset --no-progress -y
+            $wix = Get-ChildItem "${env:ProgramFiles(x86)}" -Directory -Filter "WiX Toolset v3*" | Select-Object -First 1
+          }
+          "$($wix.FullName)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: fakeroot (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y fakeroot
+      - name: Build and test the installer
+        run: python packaging/build_installer.py --version ${{ steps.version.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            cat packaging/RELEASE_NOTES.md
+            echo
+            echo "### SHA-256 checksums"
+            echo
+            echo '```'
+            cat dist/*.sha256
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "RIPPLE ${TAG#v}" --notes-file notes.md \
+            dist/RIPPLE-Windows-x64.exe dist/RIPPLE-macOS-AppleSilicon.dmg dist/RIPPLE-macOS-Intel.dmg \
+            dist/RIPPLE-Linux-x64.deb dist/*.sha256
