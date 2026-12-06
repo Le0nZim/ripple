@@ -6,8 +6,8 @@ The simplest way: download the installer for your system from
 https://le0nzim.github.io/ripple/ and run it. It brings everything
 RIPPLE needs (its own Java and Python), so nothing else is installed.
 Windows  RIPPLE-Windows-x64.exe; installs for you only, no admin
-  rights. If Windows protected your PC appears, choose More info > Run
-  anyway.
+  rights, in %LOCALAPPDATA%\Programs\RIPPLE. If Windows protected your
+  PC appears, choose More info > Run anyway.
 macOS  RIPPLE-macOS-AppleSilicon.dmg or RIPPLE-macOS-Intel.dmg; drag
   RIPPLE to Applications. The first time, open System Settings >
   Privacy & Security and click Open Anyway.
@@ -16,8 +16,10 @@ Linux  RIPPLE-Linux-x64.deb: sudo apt install ./RIPPLE-Linux-x64.deb
 An installed RIPPLE keeps its settings in your user folder (the same
 folder as the activity log, see Activity Log). Update checks for a new
 version and opens the download page; install it over the old one and
-your settings are kept. To remove RIPPLE: Windows Settings > Apps,
-drag RIPPLE from Applications to the Trash, or sudo apt remove ripple.
+your settings are kept. To remove RIPPLE: Windows Settings > Apps
+(it removes every file and asks whether to delete your settings and
+activity logs too), drag RIPPLE from Applications to the Trash, or
+sudo apt remove ripple.
 
 FROM SOURCE
 

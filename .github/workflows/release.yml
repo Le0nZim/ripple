@@ -49,22 +49,69 @@ jobs:
           echo "version=${pom}" >> "$GITHUB_OUTPUT"
       - name: Build RIPPLE
         run: mvn -B -DskipTests package
-      - name: WiX Toolset (Windows)
+      - name: Inno Setup (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if (Get-Command candle.exe -ErrorAction SilentlyContinue) { exit 0 }
-          $wix = Get-ChildItem "${env:ProgramFiles(x86)}" -Directory -Filter "WiX Toolset v3*" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $wix) {
-            choco install wixtoolset --no-progress -y
-            $wix = Get-ChildItem "${env:ProgramFiles(x86)}" -Directory -Filter "WiX Toolset v3*" | Select-Object -First 1
-          }
-          "$($wix.FullName)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          # 6.3 or newer (x64compatible); upgrade installs it when missing.
+          choco upgrade innosetup --no-progress -y
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { Write-Error "Inno Setup was not installed"; exit 1 }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: fakeroot (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y fakeroot
       - name: Build and test the installer
         run: python packaging/build_installer.py --version ${{ steps.version.outputs.version }}
+      # Install the way users do, check RIPPLE is there, uninstall, and fail if anything is left.
+      - name: Install, check and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          Start-Process -FilePath dist\RIPPLE-Windows-x64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log' -Wait
+          "installed in {0:N1} s" -f $sw.Elapsed.TotalSeconds
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\RIPPLE'
+          if (-not (Test-Path (Join-Path $app 'RIPPLE.exe'))) { Get-Content install.log -Tail 40; throw 'RIPPLE.exe is missing after installing' }
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RIPPLE.lnk'
+          if (-not (Test-Path $lnk)) { throw 'no Start menu shortcut' }
+          & (Join-Path $app 'app\python\python.exe') -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
+          if ($LASTEXITCODE -ne 0) { throw 'the installed engine does not import' }
+          "files installed: " + (Get-ChildItem -Recurse -File $app).Count
+          $sw.Restart()
+          Start-Process -FilePath (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }
+          "uninstalled in {0:N1} s" -f $sw.Elapsed.TotalSeconds
+          if (Test-Path $app) { Get-ChildItem -Recurse $app | Select-Object -First 20 | ForEach-Object FullName; throw 'files are left after uninstalling' }
+          if (Test-Path $lnk) { throw 'the Start menu shortcut is left after uninstalling' }
+      - name: Install, check and uninstall (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          SECONDS=0
+          sudo apt-get install -y ./dist/RIPPLE-Linux-x64.deb > apt-install.log || { tail -30 apt-install.log; exit 1; }
+          echo "installed in ${SECONDS} s"
+          test -x /opt/ripple/bin/RIPPLE
+          ls /usr/share/applications | grep -i ripple
+          /opt/ripple/lib/app/python/bin/python3 -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
+          echo "files installed: $(find /opt/ripple -type f | wc -l)"
+          SECONDS=0
+          sudo apt-get remove -y ripple > apt-remove.log || { tail -30 apt-remove.log; exit 1; }
+          echo "uninstalled in ${SECONDS} s"
+          if [ -e /opt/ripple ]; then find /opt/ripple | head -20; echo "::error::files left in /opt/ripple"; exit 1; fi
+          if ls /usr/share/applications | grep -qi ripple; then echo "::error::menu entry left"; exit 1; fi
+      - name: Install, check and uninstall (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          SECONDS=0
+          mnt=$(hdiutil attach "$(ls dist/*.dmg)" -nobrowse | tail -1 | awk -F'\t' '{print $NF}')
+          cp -R "$mnt/RIPPLE.app" /Applications/
+          hdiutil detach "$mnt"
+          echo "installed in ${SECONDS} s"
+          /Applications/RIPPLE.app/Contents/app/python/bin/python3 -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
+          echo "files installed: $(find /Applications/RIPPLE.app -type f | wc -l)"
+          SECONDS=0
+          rm -rf /Applications/RIPPLE.app
+          echo "uninstalled in ${SECONDS} s"
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.os }}

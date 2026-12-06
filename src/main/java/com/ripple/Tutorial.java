@@ -7,7 +7,8 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
-import java.awt.geom.Ellipse2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.geom.RoundRectangle2D;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,7 +19,7 @@ import java.util.*;
 import java.util.List;
 
 /**
- * Interactive first-run tutorial. It opens a short jellyfish clip that ships with
+ * Interactive first-run tutorial. It opens a short recording of jellyfish neurons that ships with
  * RIPPLE, then walks the user through creating, checking, correcting, completing
  * and saving one track. Steps advance on what the user actually does (the
  * {@link AnnotationEvents}), and the reference positions that ship with the clip
@@ -34,6 +35,11 @@ public final class Tutorial implements AnnotationEvents.Listener {
         /** Computes optical flow for the open video now. */
         void computeFlow();
         Map<Integer, Point> track(String trackId);
+        /**
+         * A control the tutorial points at: "new-track", "slider", "save" or "complete:TRACK_ID"
+         * (the complete button on that track's card). Null when it is not on screen.
+         */
+        Component pointTarget(String key);
         int currentFrame();
         void showFrame(int frame0);
         void repaintVideo();
@@ -63,8 +69,9 @@ public final class Tutorial implements AnnotationEvents.Listener {
 
     /** Pixels within which a track counts as on the object (the spots have a radius of about 3 px). */
     static final double ON_TARGET_PX = 3.0;
-    static final String VIDEO_RESOURCE = "tutorial/jellyfish.tif";
-    static final String TRUTH_RESOURCE = "tutorial/jellyfish_truth.json";
+    static final String VIDEO_RESOURCE = "tutorial/jellyfish_neurons.tif";
+    static final String TRUTH_RESOURCE = "tutorial/jellyfish_neurons_truth.json";
+    static final String SAMPLE_NAME = "jellyfish_neurons.tif";
 
     private enum Step { WELCOME, OPEN, NEW_TRACK, SEED, WATCH, CORRECT, COMPLETE, SAVE, DONE }
 
@@ -73,7 +80,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
     private final Host host;
     private final AnnotationEvents events;
     private final List<Point2D[]> truth = new ArrayList<>();
-    private final int target = 0;  // the spot on the lower-right rim of the bell
+    private final int target = 0;  // the neuron at the left edge of the manubrium
     private File sample;
     private Map<String, String> savedSettings;
     private Step step = Step.WELCOME;
@@ -93,6 +100,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
     private final javax.swing.Timer pulse;
     private double phase;
     private ComponentAdapter follower;
+    private PointerLayer pointer;
 
     /** A small floating point: x, y. */
     static final class Point2D {
@@ -109,9 +117,12 @@ public final class Tutorial implements AnnotationEvents.Listener {
         this.host = host;
         this.events = events;
         loadTruth();
-        pulse = new javax.swing.Timer(60, e -> {
-            phase += 0.25;
+        pulse = new javax.swing.Timer(40, e -> {
+            phase += 0.18;
             host.repaintVideo();
+            if (pointer != null) {
+                pointer.repaint();
+            }
         });
     }
 
@@ -165,6 +176,10 @@ public final class Tutorial implements AnnotationEvents.Listener {
             window.dispose();
             window = null;
         }
+        if (pointer != null) {
+            pointer.remove();
+            pointer = null;
+        }
         events.emit(AnnotationEvents.Type.TUTORIAL, "action", finished ? "finished" : "closed",
             "step", step.name().toLowerCase(Locale.ROOT));
         host.repaintVideo();
@@ -188,7 +203,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
     static File copySample() throws IOException {
         File dir = Files.createTempDirectory("ripple-tutorial-").toFile();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> deleteFolder(dir), "ripple-tutorial-cleanup"));
-        File video = new File(dir, "jellyfish.tif");
+        File video = new File(dir, SAMPLE_NAME);
         try (InputStream in = Tutorial.class.getClassLoader().getResourceAsStream(VIDEO_RESOURCE)) {
             if (in == null) {
                 throw new IOException("The tutorial clip is missing from this copy of RIPPLE.");
@@ -221,35 +236,37 @@ public final class Tutorial implements AnnotationEvents.Listener {
         switch (next) {
             case WELCOME:
                 show(0, "Welcome to RIPPLE",
-                    "Track one structure in a short jellyfish recording (80 frames) in about five minutes: "
-                        + "start a track, check it, fix it with one click, and save it.<br><br>"
+                    "Track one neuron in a short recording of fluorescent neurons in a jellyfish (80 frames), "
+                        + "in about five minutes: start a track, check it, fix it with one click, and save it. "
+                        + "A yellow box and an arrow show where to click.<br><br>"
                         + "Your own settings are restored at the end. You can leave the tutorial at any time."
                         + (welcomeNote.isEmpty() ? "" : "<br><br>" + welcomeNote),
                     "Start", this::begin, "Not now", () -> close(false));
                 break;
             case OPEN:
                 show(1, "Open a video",
-                    "RIPPLE opened the jellyfish clip and is computing the <b>optical flow</b>: how every pixel "
+                    "RIPPLE opened the neuron clip and is computing the <b>optical flow</b>: how every pixel "
                         + "moves from one frame to the next. Tracking uses it. On this small clip it takes a moment; "
                         + "on long videos it is the slow step.", "Open again", () -> host.openVideo(sample),
                     "Exit tutorial", () -> close(false));
                 break;
             case NEW_TRACK:
                 show(2, "Start a track",
-                    "Click <b>+ New Track</b> at the top of the <b>Tracks</b> list on the right. Each track follows "
-                        + "one object.", null, null, "Exit tutorial", () -> close(false));
+                    "Click <b>+ New Track</b> (marked by the arrow), at the top of the <b>Tracks</b> list. Each "
+                        + "track follows one object.", null, null, "Exit tutorial", () -> close(false));
                 break;
             case SEED:
                 host.showFrame(0);
-                show(3, "Click the object",
-                    "On frame 1, click the <b>dark spot inside the yellow ring</b> (the ring pulses). RIPPLE then "
-                        + "follows that spot through every frame.<br><br>Tip: Ctrl + mouse wheel zooms.",
+                show(3, "Click the neuron",
+                    "On frame 1, click the <b>bright neuron inside the yellow box</b>. RIPPLE then follows it "
+                        + "through every frame.<br><br>Tip: Ctrl + mouse wheel zooms.",
                     null, null, "Exit tutorial", () -> close(false));
                 break;
             case WATCH:
                 show(4, "Check the track",
-                    "RIPPLE followed the spot through all frames. Drag the frame slider under the video, or press "
-                        + "<b>→</b> and <b>←</b>, and watch whether the dot stays on the spot.",
+                    "RIPPLE followed the neuron through all frames. Drag the <b>frame slider</b> (marked by the "
+                        + "arrow), or press <b>→</b> and <b>←</b>, and watch whether the track's marker stays on the "
+                        + "neuron. It moves when the jellyfish contracts.",
                     "Next", () -> go(Step.CORRECT), "Exit tutorial", () -> close(false));
                 break;
             case CORRECT:
@@ -257,13 +274,15 @@ public final class Tutorial implements AnnotationEvents.Listener {
                 break;
             case COMPLETE:
                 show(6, "Mark it complete",
-                    "Click the <b>✓</b> on the track's card on the right. RIPPLE asks whether the object was ever "
-                        + "hidden: answer <b>No</b>, this spot stays visible. Completed tracks are locked, and their "
-                        + "annotation time stops.", null, null, "Exit tutorial", () -> close(false));
+                    "Click the round <b>check-mark button</b> on the track's card (marked by the arrow). RIPPLE "
+                        + "asks whether the neuron was ever hidden: answer <b>No</b>, it stays visible. Completed "
+                        + "tracks are locked, and their annotation time stops.", null, null, "Exit tutorial",
+                    () -> close(false));
                 break;
             case SAVE:
                 show(7, "Save your work",
-                    "Press <b>Ctrl+S</b> (File › Save annotations) and keep the suggested options. RIPPLE saves "
+                    "Click <b>Save</b> (marked by the arrow) or press <b>Ctrl+S</b>, and keep the suggested "
+                        + "options. RIPPLE saves "
                         + "the tracks as a JSON file next to the video, and Import annotations opens it again later. "
                         + "(This practice clip sits in a temporary folder that RIPPLE clears when it closes.)",
                     null, null, "Exit tutorial", () -> close(false));
@@ -313,7 +332,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
         if (worst < 0 || err[worst] <= ON_TARGET_PX) {
             correctionFrame = -1;
             show(5, "Correct the track",
-                "Your track stays within " + (int) ON_TARGET_PX + " px of the spot on every frame, so there is nothing "
+                "Your track stays within " + (int) ON_TARGET_PX + " px of the neuron on every frame, so there is nothing "
                     + "to fix here. On harder videos you click the object wherever the track drifts, and RIPPLE "
                     + "re-fits the whole track to your clicks.", "Next", () -> go(Step.COMPLETE),
                 "Exit tutorial", () -> close(false));
@@ -323,8 +342,8 @@ public final class Tutorial implements AnnotationEvents.Listener {
         String earlier = feedback;
         feedback = "";
         show(5, "Correct the track",
-            String.format(Locale.ROOT, "%sOn <b>frame %d</b> the track is %.0f px off the spot. Click <b>Show me</b>, "
-                    + "then click the <b>dark spot inside the ring</b>. One click re-fits the whole track.",
+            String.format(Locale.ROOT, "%sOn <b>frame %d</b> the track is %.0f px off the neuron. Click <b>Show me</b>, "
+                    + "then click the <b>bright neuron inside the yellow box</b>. One click re-fits the whole track.",
                 earlier.isEmpty() ? "" : earlier + "<br><br>", worst + 1, err[worst]),
             "Show me", () -> host.showFrame(correctionFrame), "Exit tutorial", () -> close(false));
     }
@@ -350,7 +369,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
                 }
             } else {
                 show(-1, "Tutorial paused",
-                    "Another video is open. The tutorial uses the jellyfish clip.", "Reopen the clip",
+                    "Another video is open. The tutorial uses its neuron clip.", "Reopen the clip",
                     () -> { go(Step.OPEN); host.openVideo(sample); }, "Exit tutorial", () -> close(false));
             }
             return;
@@ -390,7 +409,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
                     double d = distanceToTruth(e.getInt("frame", 0), e.data.optDouble("x"), e.data.optDouble("y"));
                     if (d > 2 * ON_TARGET_PX) {
                         feedback = String.format(Locale.ROOT,
-                            "Your first click was %.0f px from the spot, so the track may follow something else. "
+                            "Your first click was %.0f px from the neuron, so the track may follow something else. "
                                 + "That is fine: the next step shows how to fix it.", d);
                     }
                 } else if (AnnotationEvents.Type.TRACK_UPDATED.equals(type) && e.getString("track").equals(trackId)) {
@@ -404,7 +423,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
                     corrections++;
                     double after = accuracy(errors(host.track(trackId)));
                     String result = String.format(Locale.ROOT,
-                        "Before your correction the track was on the spot (within %d px of the expert annotation) "
+                        "Before your correction the track was on the neuron (within %d px of the expert annotation) "
                             + "in %.0f%% of frames; now in %.0f%%.", (int) ON_TARGET_PX, 100 * accuracyBefore, 100 * after);
                     if (after < 0.85 && corrections < 3) {
                         feedback = result + " One more correction will help.";
@@ -485,11 +504,14 @@ public final class Tutorial implements AnnotationEvents.Listener {
     }
 
     // ------------------------------------------------------------------
-    // Drawing
+    // Pointing: a box around what to click, and an arrow at it
     // ------------------------------------------------------------------
 
-    /** The frame (0-indexed) where the pulsing ring belongs, or -1 for none. */
-    private int ringFrame() {
+    static final Color POINTER = new Color(255, 196, 46);
+    private static final Color OUTLINE = new Color(0, 0, 0, 170);
+
+    /** The frame (0-indexed) whose object is boxed on the video, or -1 for none. */
+    private int videoTargetFrame() {
         if (window == null) {
             return -1;
         }
@@ -502,21 +524,45 @@ public final class Tutorial implements AnnotationEvents.Listener {
         return -1;
     }
 
+    /** The control to click in this step (a {@link Host#pointTarget} key), or null. */
+    private String controlTarget() {
+        if (window == null) {
+            return null;
+        }
+        switch (step) {
+            case NEW_TRACK:
+                return "new-track";
+            case WATCH:
+                return "slider";
+            case COMPLETE:
+                return trackId == null ? null : "complete:" + trackId;
+            case SAVE:
+                return "save";
+            default:
+                return null;
+        }
+    }
+
     private void updatePulse() {
-        boolean visible = ringFrame() >= 0 && ringFrame() == host.currentFrame();
-        if (visible && !pulse.isRunning()) {
+        boolean onVideo = videoTargetFrame() >= 0 && videoTargetFrame() == host.currentFrame();
+        boolean onControl = controlTarget() != null;
+        if ((onVideo || onControl) && !pulse.isRunning()) {
             pulse.start();
-        } else if (!visible && pulse.isRunning()) {
+        } else if (!onVideo && !onControl && pulse.isRunning()) {
             pulse.stop();
+        }
+        if (pointer != null) {
+            pointer.repaint();
         }
     }
 
     /**
-     * Draws the "click here" ring. dstX/dstY is the screen position of the image's
-     * top-left corner; pixelWidth/pixelHeight the screen size of one image pixel.
+     * Boxes the object to click on the video, with an arrow pointing at it. dstX/dstY is the
+     * screen position of the image's top-left corner; pixelWidth/pixelHeight the screen size of
+     * one image pixel.
      */
     public void paintOverlay(Graphics2D g, int frame0, int dstX, int dstY, double pixelWidth, double pixelHeight) {
-        int frame = ringFrame();
+        int frame = videoTargetFrame();
         if (frame < 0 || frame != frame0) {
             return;
         }
@@ -526,16 +572,138 @@ public final class Tutorial implements AnnotationEvents.Listener {
         }
         double cx = dstX + (t.x + 0.5) * pixelWidth;
         double cy = dstY + (t.y + 0.5) * pixelHeight;
-        double base = Math.max(10, 5 * Math.min(pixelWidth, pixelHeight));
-        double r = base + 4 * Math.sin(phase);
+        double half = Math.max(15, 4 * Math.min(pixelWidth, pixelHeight));
         Graphics2D g2 = (Graphics2D) g.create();
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g2.setStroke(new BasicStroke(3f));
-        g2.setColor(new Color(0, 0, 0, 140));
-        g2.draw(new Ellipse2D.Double(cx - r - 1, cy - r - 1, 2 * r + 2, 2 * r + 2));
-        g2.setColor(new Color(251, 188, 4));
-        g2.draw(new Ellipse2D.Double(cx - r, cy - r, 2 * r, 2 * r));
+        Rectangle2D box = new Rectangle2D.Double(cx - half, cy - half, 2 * half, 2 * half);
+        drawBox(g2, box);
+        // From the upper left, unless the object is too close to the top or left edge of the view.
+        double dir = cx - 110 > 0 && cy - 110 > 0 ? 1 : -1;
+        double ux = dir * 0.70710678;
+        double uy = dir * 0.70710678;
+        double tipX = dir > 0 ? box.getMinX() - 3 : box.getMaxX() + 3;
+        double tipY = dir > 0 ? box.getMinY() - 3 : box.getMaxY() + 3;
+        drawArrow(g2, tipX, tipY, ux, uy);
         g2.dispose();
+    }
+
+    /** A glowing yellow box with a dark outline, visible on dark and bright backgrounds. */
+    static void drawBox(Graphics2D g, Rectangle2D box) {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        double arc = Math.min(12, box.getWidth() / 3);
+        for (int i = 3; i >= 1; i--) {
+            g.setColor(new Color(POINTER.getRed(), POINTER.getGreen(), POINTER.getBlue(), 40 * (4 - i)));
+            g.setStroke(new BasicStroke(3f + 3f * i));
+            g.draw(new RoundRectangle2D.Double(box.getX(), box.getY(), box.getWidth(), box.getHeight(), arc, arc));
+        }
+        g.setColor(OUTLINE);
+        g.setStroke(new BasicStroke(5f));
+        g.draw(new RoundRectangle2D.Double(box.getX(), box.getY(), box.getWidth(), box.getHeight(), arc, arc));
+        g.setColor(POINTER);
+        g.setStroke(new BasicStroke(3f));
+        g.draw(new RoundRectangle2D.Double(box.getX(), box.getY(), box.getWidth(), box.getHeight(), arc, arc));
+    }
+
+    /**
+     * An arrow whose tip rests at (tipX, tipY), pointing along (ux, uy), bobbing toward the
+     * target so the eye catches it.
+     */
+    void drawArrow(Graphics2D g, double tipX, double tipY, double ux, double uy) {
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        double bob = 6 * (1 - Math.cos(phase)) / 2;
+        double x = tipX - ux * (2 + 6 - bob);
+        double y = tipY - uy * (2 + 6 - bob);
+        double length = 64;
+        double head = 22;
+        double headHalf = 13;
+        double shaftHalf = 4.5;
+        double nx = -uy;
+        double ny = ux;
+        java.awt.geom.Path2D.Double arrow = new java.awt.geom.Path2D.Double();
+        double bx = x - ux * head;
+        double by = y - uy * head;
+        double tx = x - ux * length;
+        double ty = y - uy * length;
+        arrow.moveTo(x, y);
+        arrow.lineTo(bx + nx * headHalf, by + ny * headHalf);
+        arrow.lineTo(bx + nx * shaftHalf, by + ny * shaftHalf);
+        arrow.lineTo(tx + nx * shaftHalf, ty + ny * shaftHalf);
+        arrow.lineTo(tx - nx * shaftHalf, ty - ny * shaftHalf);
+        arrow.lineTo(bx - nx * shaftHalf, by - ny * shaftHalf);
+        arrow.lineTo(bx - nx * headHalf, by - ny * headHalf);
+        arrow.closePath();
+        Graphics2D shadow = (Graphics2D) g.create();
+        shadow.translate(2, 3);
+        shadow.setColor(new Color(0, 0, 0, 90));
+        shadow.fill(arrow);
+        shadow.dispose();
+        g.setColor(POINTER);
+        g.fill(arrow);
+        g.setColor(OUTLINE);
+        g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.draw(arrow);
+    }
+
+    /** Draws the box and arrow over the main window's controls. It never receives the mouse. */
+    private final class PointerLayer extends JComponent {
+        private final JLayeredPane pane;
+        private final ComponentAdapter sizer;
+
+        PointerLayer(JLayeredPane pane) {
+            this.pane = pane;
+            setOpaque(false);
+            setBounds(0, 0, pane.getWidth(), pane.getHeight());
+            sizer = new ComponentAdapter() {
+                @Override
+                public void componentResized(ComponentEvent e) {
+                    setBounds(0, 0, pane.getWidth(), pane.getHeight());
+                }
+            };
+            pane.addComponentListener(sizer);
+            // Above the window's content, below pop-up menus and tooltips.
+            pane.add(this, JLayeredPane.PALETTE_LAYER);
+        }
+
+        void remove() {
+            pane.removeComponentListener(sizer);
+            pane.remove(this);
+            pane.repaint();
+        }
+
+        @Override
+        public boolean contains(int x, int y) {
+            return false;  // clicks go to the controls underneath
+        }
+
+        @Override
+        protected void paintComponent(Graphics g0) {
+            String key = controlTarget();
+            Component c = key == null ? null : host.pointTarget(key);
+            if (c == null || !c.isShowing()) {
+                return;
+            }
+            Rectangle r = SwingUtilities.convertRectangle(c.getParent(), c.getBounds(), this);
+            Rectangle2D box = new Rectangle2D.Double(r.x - 5, r.y - 5, r.width + 10, r.height + 10);
+            Graphics2D g = (Graphics2D) g0.create();
+            drawBox(g, box);
+            // The arrow comes from the side with the most room.
+            double left = box.getMinX();
+            double top = box.getMinY();
+            double right = getWidth() - box.getMaxX();
+            double bottom = getHeight() - box.getMaxY();
+            if (box.getWidth() > 4 * box.getHeight() && top >= 100) {
+                // A wide control (the frame slider): from above, near its start, where its handle is.
+                drawArrow(g, box.getMinX() + Math.min(90, box.getWidth() / 4), box.getMinY() - 2, 0, 1);
+            } else if (left >= 100 && left >= right) {
+                drawArrow(g, box.getMinX() - 2, box.getCenterY(), 1, 0);
+            } else if (top >= 100) {
+                drawArrow(g, box.getCenterX(), box.getMinY() - 2, 0, 1);
+            } else if (right >= 100) {
+                drawArrow(g, box.getMaxX() + 2, box.getCenterY(), -1, 0);
+            } else {
+                drawArrow(g, box.getCenterX(), box.getMaxY() + 2, 0, -1);
+            }
+            g.dispose();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -576,6 +744,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
             }
         };
         host.frame().addComponentListener(follower);
+        pointer = new PointerLayer(host.frame().getLayeredPane());
     }
 
     private void show(int number, String heading, String html, String primaryText, Runnable primaryAction,

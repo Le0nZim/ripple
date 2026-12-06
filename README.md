@@ -222,7 +222,7 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
 - **Measurements**: Tools › Track statistics (path length, displacement, speed, straightness, effort per track) in µm and seconds once Tools › Set scale and frame interval is set (read from ImageJ TIFFs automatically)
 - **Quality checks**: Tools › Check tracks for problems finds sudden jumps, tracks that touch (possible swaps) and tracks along the image edge
 - **Export**: JSON and CSV, Fiji TrackMate XML, NumPy `.npz`, a video with the tracks drawn on it, or an image of the current view
-- **Interactive tutorial**: Help › Interactive tutorial, on a short jellyfish clip that ships with RIPPLE
+- **Interactive tutorial**: Help › Interactive tutorial, on a short recording of jellyfish neurons that ships with RIPPLE; a box and an arrow show where to click at each step
 - **Annotation activity log**: Tools › Annotation activity records, on your computer only, how you annotate (actions, what was on screen, every track version, the cursor) to measure annotation or train annotation software; see [docs/activity-log.md](docs/activity-log.md). It can be turned off there.
 
 ## 🔧 Troubleshooting

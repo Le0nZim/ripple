@@ -36,9 +36,9 @@
       <p class="small" id="version-line">Free and open source (MIT). Windows, macOS and Linux.</p>
     </div>
     <figure class="hero-demo">
-      <img src="img/hero.png" alt="RIPPLE's interactive tutorial: one correction puts the track back on the spot"
+      <img src="img/hero.png" alt="RIPPLE's interactive tutorial: a box and an arrow show which neuron to click"
            width="1600" height="800">
-      <figcaption>The interactive tutorial: one click puts the track back on the spot in every frame.
+      <figcaption>The interactive tutorial: a box and an arrow show where to click, here a neuron in a jellyfish.
         <a href="https://github.com/Le0nZim/ripple#-demos">Demo videos on real datasets</a></figcaption>
     </figure>
   </div>
@@ -60,6 +60,8 @@
             to the Start menu and the desktop.</p>
           <p>The installer is not signed yet, so Windows may show <em>Windows protected your PC</em>. Click
             <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+          <p>To uninstall: <strong>Settings › Apps › RIPPLE › Uninstall</strong>. It removes every file and asks
+            whether to delete your settings and activity logs too.</p>
         </details>
       </article>
       <article class="card" data-os="mac-arm">
@@ -74,6 +76,8 @@
             <strong>System Settings › Privacy &amp; Security</strong>, scroll down and click
             <strong>Open Anyway</strong>. If macOS says the app is damaged, run this in Terminal and open it again:</p>
           <pre><code>xattr -dr com.apple.quarantine /Applications/RIPPLE.app</code></pre>
+          <p>To uninstall, drag RIPPLE from Applications to the Trash. Your settings and activity logs are in
+            <code>~/Library/Application Support/RIPPLE</code>; delete that folder to remove them too.</p>
         </details>
       </article>
       <article class="card" data-os="mac-intel">
@@ -97,6 +101,8 @@
           <pre><code>sudo apt install ./RIPPLE-Linux-x64.deb</code></pre>
           <p>RIPPLE then appears in the applications menu (it installs to /opt/ripple). On other distributions,
             install from source (below).</p>
+          <p>To uninstall: <code>sudo apt remove ripple</code>. Your settings and activity logs are in
+            <code>~/.local/share/ripple</code>; delete that folder to remove them too.</p>
         </details>
       </article>
     </div>
@@ -142,7 +148,7 @@
     <h2>A look inside</h2>
     <div class="gallery">
       <figure><img src="img/tracks.png" alt="Three labelled tracks in the track list" loading="lazy" width="1600" height="800">
-        <figcaption>Three tracks with labels; the track list shows anchors, time spent, labels and notes.</figcaption></figure>
+        <figcaption>Three neurons tracked and labelled; the track list shows anchors, time spent, labels and notes.</figcaption></figure>
       <figure><img src="img/activity.png" alt="Annotation activity: the order of work over time" loading="lazy" width="900" height="720">
         <figcaption>Annotation activity: the frame on screen over time, with every click, completion and undo.</figcaption></figure>
     </div>
@@ -155,9 +161,10 @@
   <div class="wrap two">
     <div>
       <h2>Get started in five minutes</h2>
-      <p>The first time RIPPLE opens, it offers an interactive tutorial on a short jellyfish recording that comes
-        with it: start a track, check it, fix it with one click, mark it complete and save. You can run it again
-        any time from <strong>Help › Interactive tutorial</strong>.</p>
+      <p>The first time RIPPLE opens, it offers an interactive tutorial on a short recording of fluorescent
+        neurons in a jellyfish that comes with it: start a track, check it, fix it with one click, mark it complete
+        and save. A yellow box and an arrow show where to click at each step. You can run it again any time from
+        <strong>Help › Interactive tutorial</strong>.</p>
       <p>The <strong>?</strong> button opens the full help, with a search box.</p>
     </div>
     <div>

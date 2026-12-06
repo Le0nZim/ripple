@@ -1,0 +1,22 @@
+#!/bin/sh
+# postrm for the ripple package (packaging/build_installer.py passes this folder to jpackage
+# as --resource-dir). On removal, also delete anything that appeared in RIPPLE's folder after
+# installation, so "apt remove ripple" leaves nothing behind. Settings and activity logs in
+# the users' home folders (~/.local/share/ripple) are personal data and stay.
+set -e
+
+case "$1" in
+    remove|purge)
+        rm -rf /opt/ripple
+    ;;
+
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+    ;;
+
+    *)
+        echo "postrm called with unknown argument \`$1'" >&2
+        exit 1
+    ;;
+esac
+
+exit 0

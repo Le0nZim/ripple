@@ -16,8 +16,9 @@ The release workflow (.github/workflows/release.yml) runs this on each OS. Local
     mvn -B -DskipTests package
     python3 packaging/build_installer.py --version 1.1.0
 
-Needs JDK 17 or newer with jlink and jpackage (JAVA_HOME, or on PATH). A Windows .exe
-also needs the WiX Toolset 3; a Linux .deb needs dpkg-deb and fakeroot.
+Needs JDK 17 or newer with jlink and jpackage (JAVA_HOME, or on PATH). The Windows .exe
+is made with Inno Setup 6 (ISCC on PATH, in its default folder, or set ISCC) from the program
+folder jpackage makes; a Linux .deb needs dpkg-deb and fakeroot.
 Only the standard library is used, so any Python 3.8+ can run this script.
 """
 
@@ -55,9 +56,6 @@ JAVA_MODULES = ",".join([
     "java.se", "jdk.crypto.ec", "jdk.charsets", "jdk.localedata", "jdk.unsupported",
     "jdk.zipfs", "jdk.accessibility", "jdk.management",
 ])
-
-# Fixed for good: lets each new Windows installer replace the previous version.
-WINDOWS_UPGRADE_UUID = "a5087d72-ad77-473e-94e3-433b85c9463c"
 
 # Not needed by the installed engine: mediapy reads AVI files only through an ffmpeg
 # program, which the installers do not ship (video_batch.read_avi uses OpenCV instead).
@@ -171,7 +169,55 @@ def install_python(stage: Path, archive: Path, build: Path) -> Path:
             removed += 1
     log(f"removed {removed} package test folders")
     flatten_symlinks(stage / "python")
+    trim_python(stage / "python")
     return python
+
+
+def python_lib(python_dir: Path) -> Path:
+    return python_dir / "Lib" if os.name == "nt" else next((python_dir / "lib").glob("python3.*"))
+
+
+def trim_python(python_dir: Path) -> None:
+    """Drops what the engine never uses (pip, Tk, IDLE, headers): fewer files make installing and
+    uninstalling faster. Type stubs (.pyi) stay: scikit-image reads its own at import time."""
+    lib = python_lib(python_dir)
+    site = lib / "site-packages"
+    doomed = [lib / n for n in ("ensurepip", "idlelib", "tkinter", "turtledemo", "test", "lib2to3", "pydoc_data")]
+    doomed += [site / n for n in ("pip", "setuptools", "_distutils_hack", "pkg_resources", "distutils-precedence.pth")]
+    doomed += list(site.glob("pip-*.dist-info")) + list(site.glob("setuptools-*.dist-info"))
+    doomed += [python_dir / n for n in ("include", "share", "libs", "tcl", "Scripts")]
+    if os.name == "nt":
+        doomed += [python_dir / "DLLs" / n for n in ("_tkinter.pyd", "tcl86t.dll", "tk86t.dll")]
+    else:
+        doomed += [p for p in (python_dir / "lib").iterdir()
+                   if p.name.startswith(("tcl", "tk", "itcl", "thread", "libtcl", "libtk", "pkgconfig"))]
+        doomed += list((lib / "lib-dynload").glob("_tkinter*"))
+        doomed += [p for p in (python_dir / "bin").iterdir() if p.name != "python3"]
+    doomed += [p for p in python_dir.rglob("__pycache__") if p.is_dir()]
+    count = 0
+    for path in doomed:
+        if path.is_dir():
+            count += sum(1 for _ in path.rglob("*"))
+            shutil.rmtree(path)
+        elif path.exists():
+            count += 1
+            path.unlink()
+    left = sum(1 for p in python_dir.rglob("*") if p.is_file())
+    log(f"trimmed {count} unused files from the bundled Python; {left} files left")
+
+
+def compile_python(stage: Path, python: Path) -> None:
+    """Hash-based .pyc files stay valid whatever file times an installer sets, so the installed
+    engine never compiles into its own folder (it also runs with PYTHONDONTWRITEBYTECODE)."""
+    for target in (python_lib(stage / "python"), stage / "src" / "main" / "python"):
+        result = subprocess.run([str(python), "-m", "compileall", "-q", "-f", "-j", "0",
+                                 "--invalidation-mode", "unchecked-hash", str(target)])
+        if result.returncode:
+            log(f"note: some files in {target} did not compile (code {result.returncode})")
+
+
+def files_under(root: Path) -> set:
+    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
 
 
 def flatten_symlinks(python_dir: Path) -> None:
@@ -224,8 +270,8 @@ def self_test(stage: Path, python: Path) -> None:
     """The installed engine must import, pass the engine's tests, and start and stop."""
     run([python, "-c", "import cv2, numpy, scipy, skimage, tifffile, PIL, psutil; "
                        "print('engine packages:', 'numpy', numpy.__version__, 'opencv', cv2.__version__)"])
-    run([python, "-m", "compileall", "-q", stage / "src" / "main" / "python"])
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    before = files_under(stage)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("PYTHONPATH", None)
     run([python, "-m", "unittest", "discover", "-s", ROOT / "src" / "test" / "python", "-p", "test_*.py"],
         cwd=ROOT, env=env)
@@ -238,58 +284,67 @@ def self_test(stage: Path, python: Path) -> None:
         else:
             env.update(RIPPLE_TRANSPORT="unix", SOCKET_PATH=str(Path(tmp) / "engine.sock"))
             script = ["bash", stage / "scripts" / "run_persistent_tracking.sh"]
-        clip = ROOT / "src" / "main" / "resources" / "tutorial" / "jellyfish.tif"
+        clip = ROOT / "src" / "main" / "resources" / "tutorial" / "jellyfish_neurons.tif"
         try:
             run(script + ["start"], env=env, timeout=300)
             run(script + ["ping"], env=env, timeout=60)
             # Real work on the tutorial clip: optical flow, then a track from one click.
             run(script + ["compute_flow", "--tiff", clip, "--output-dir", tmp], env=env, timeout=600)
             track = Path(tmp) / "track.json"
-            run(script + ["track_seed", "--tiff", clip, "--seed-x", "70", "--seed-y", "68", "--seed-frame", "0",
+            run(script + ["track_seed", "--tiff", clip, "--seed-x", "48", "--seed-y", "72", "--seed-frame", "0",
                           "--output-path", track], env=env, timeout=600)
             if not track.exists() or track.stat().st_size == 0:
                 sys.exit("the installed engine did not write a track")
-            log(f"installed engine tracked the tutorial spot: {track.stat().st_size} bytes of track JSON")
+            log(f"installed engine tracked the tutorial neuron: {track.stat().st_size} bytes of track JSON")
         finally:
             subprocess.run([str(c) for c in script + ["stop"]], env=env, timeout=120)
             log_file = Path(env["LOG_FILE"])
             if log_file.exists():
                 print(log_file.read_text(encoding="utf-8", errors="replace")[-3000:])
+    written = sorted(files_under(stage) - before)
+    if written:
+        sys.exit("the installed engine wrote into its own folder (uninstalling would leave them): "
+                 + ", ".join(written[:20]))
+    log("the installed engine wrote nothing into its own folder")
 
 
-def make_icns(python: Path, build: Path) -> Path:
-    icns = build / "ripple.icns"
-    run([python, "-c", "import sys; from PIL import Image; "
-                       "Image.open(sys.argv[1]).save(sys.argv[2], format='ICNS')", ROOT / "icons" / "ripple.png", icns])
-    return icns
+def find_iscc() -> Path:
+    candidates = [os.environ.get("ISCC"), shutil.which("iscc")]
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if base:
+            candidates.append(os.path.join(base, "Inno Setup 6", "ISCC.exe"))
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return Path(candidate)
+    sys.exit("Inno Setup 6 (ISCC.exe) not found: install it (https://jrsoftware.org/isinfo.php) or set ISCC.")
 
 
-def package(stage: Path, build: Path, kind: str, version: str, python: Path) -> Path:
+def package(stage: Path, build: Path, kind: str, version: str) -> Path:
     runtime = build / "runtime"
     run([java_tool("jlink"), "--add-modules", JAVA_MODULES, "--strip-debug", "--no-man-pages",
          "--no-header-files", "--output", runtime])
     out = build / "jpackage"
-    cmd = [java_tool("jpackage"), "--type", kind, "--name", "RIPPLE", "--app-version", version,
-           "--vendor", "RIPPLE", "--description", "Point tracking and annotation for microscopy videos",
-           "--copyright", "MIT License", "--license-file", ROOT / "LICENCE",
-           "--input", stage, "--main-jar", "ripple.jar", "--main-class", "com.ripple.VideoAnnotationTool",
-           "--runtime-image", runtime, "--java-options", "-Dripple.installed=true", "--dest", out,
-           "--verbose"]
+    common = [java_tool("jpackage"), "--name", "RIPPLE", "--app-version", version,
+              "--vendor", "RIPPLE", "--description", "Point tracking and annotation for microscopy videos",
+              "--copyright", "MIT License", "--input", stage, "--main-jar", "ripple.jar",
+              "--main-class", "com.ripple.VideoAnnotationTool", "--runtime-image", runtime,
+              "--java-options", "-Dripple.installed=true", "--dest", out, "--verbose"]
     if kind == "exe":
-        cmd += ["--icon", ROOT / "icons" / "ripple.ico", "--win-menu", "--win-menu-group", "RIPPLE",
-                # Per user, in %LOCALAPPDATA%\RIPPLE, without asking where: no administrator rights.
-                # RIPPLE's own data (config.properties, activity\) sits beside the program files there;
-                # no names clash, and uninstalling keeps it. (A two-level --install-dir such as
-                # Programs\RIPPLE fails WiX's ICE validation with jpackage's template.)
-                "--win-shortcut", "--win-per-user-install",
-                "--win-upgrade-uuid", WINDOWS_UPGRADE_UUID]
-    elif kind == "dmg":
-        cmd += ["--icon", make_icns(python, build), "--mac-package-identifier", "io.github.le0nzim.ripple",
-                "--mac-package-name", "RIPPLE"]
+        # jpackage makes the program folder; Inno Setup packs it into a per-user installer that
+        # installs and uninstalls quickly, carries RIPPLE's artwork, and removes everything.
+        run(common + ["--type", "app-image", "--icon", ROOT / "icons" / "ripple.ico"])
+        inno = build / "inno"
+        run([find_iscc(), f"/DAppVersion={version}", f"/DAppImage={out / 'RIPPLE'}", f"/DOutputDir={inno}",
+             ROOT / "packaging" / "windows" / "ripple.iss"])
+        return inno / "RIPPLE-Windows-x64.exe"
+    if kind == "dmg":
+        run(common + ["--type", "dmg", "--license-file", ROOT / "LICENCE", "--icon", ROOT / "icons" / "ripple.icns",
+                      "--mac-package-identifier", "io.github.le0nzim.ripple", "--mac-package-name", "RIPPLE"])
     else:
-        cmd += ["--icon", ROOT / "icons" / "ripple.png", "--linux-shortcut", "--linux-menu-group", "Science",
-                "--linux-app-category", "science", "--linux-package-name", "ripple"]
-    run(cmd)
+        run(common + ["--type", "deb", "--license-file", ROOT / "LICENCE", "--icon", ROOT / "icons" / "ripple.png",
+                      "--resource-dir", ROOT / "packaging" / "linux", "--linux-shortcut",
+                      "--linux-menu-group", "Science", "--linux-app-category", "science",
+                      "--linux-package-name", "ripple"])
     made = [p for p in out.iterdir() if p.suffix == "." + kind]
     if len(made) != 1:
         sys.exit(f"expected one .{kind} in {out}, found {made}")
@@ -313,16 +368,17 @@ def main() -> None:
     stage = build / "stage"
     if stage.exists():
         shutil.rmtree(stage)
-    for old in ("runtime", "jpackage"):
+    for old in ("runtime", "jpackage", "inno"):
         if (build / old).exists():
             shutil.rmtree(build / old)
     stage.mkdir(parents=True)
     archive = download_python(triple, ROOT / "build" / "cache")
     python = install_python(stage, archive, build)
     stage_app(stage, version)
+    compile_python(stage, python)
     if not args.skip_tests:
         self_test(stage, python)
-    installer = package(stage, build, kind, version, python)
+    installer = package(stage, build, kind, version)
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     final = dist / file_name

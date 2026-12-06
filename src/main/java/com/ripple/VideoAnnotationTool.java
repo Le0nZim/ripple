@@ -2593,7 +2593,7 @@ public class VideoAnnotationTool {
         
         // Show pending segment info if applicable
         if (occlusionModePendingStart >= 0) {
-            text.append("\u23F1 Pending from frame ").append(occlusionModePendingStart + 1).append(" | ");
+            text.append("Pending from frame ").append(occlusionModePendingStart + 1).append(" | ");
         }
         
         if (occlusionModeSegments.isEmpty()) {
@@ -3445,7 +3445,7 @@ public class VideoAnnotationTool {
         JMenu optionsMenu = createStyledMenu("  View  ");
         
         // Toggle configuration panel
-        JMenuItem toggleConfigPanelItem = new JMenuItem("  ☰ Toggle Config Panel  ");
+        JMenuItem toggleConfigPanelItem = new JMenuItem("  Toggle Config Panel  ", Icons.of(Icons.Kind.MENU, 14, null));
         toggleConfigPanelItem.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         toggleConfigPanelItem.setBackground(PANEL_DARK);
         toggleConfigPanelItem.setForeground(TEXT_PRIMARY);
@@ -3484,7 +3484,7 @@ public class VideoAnnotationTool {
         optionsMenu.addSeparator();
         
         // Legacy access to old config dialog (for detailed editing)
-        JMenuItem advancedConfigItem = new JMenuItem("  ⚙ Advanced Configuration...  ");
+        JMenuItem advancedConfigItem = new JMenuItem("  Advanced Configuration...  ", Icons.of(Icons.Kind.GEAR, 14, null));
         advancedConfigItem.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         advancedConfigItem.setBackground(PANEL_DARK);
         advancedConfigItem.setForeground(TEXT_PRIMARY);
@@ -3558,7 +3558,7 @@ public class VideoAnnotationTool {
 
         JMenu helpMenu = createStyledMenu("  Help  ");
         JMenuItem tutorialItem = createStyledMenuItem("  Interactive tutorial...  ");
-        tutorialItem.setToolTipText("Track a structure in a short jellyfish clip, step by step (about 5 minutes)");
+        tutorialItem.setToolTipText("Track a neuron in a short jellyfish recording, step by step (about 5 minutes)");
         tutorialItem.addActionListener(e -> startTutorial());
         helpMenu.add(tutorialItem);
         JMenuItem helpTopicsItem = createStyledMenuItem("  Help topics...  ");
@@ -3980,7 +3980,7 @@ public class VideoAnnotationTool {
                             // Draw "TRIMMING" label
                             g2d.setFont(new Font("SansSerif", Font.BOLD, 11));
                             FontMetrics fm = g2d.getFontMetrics();
-                            String label = "✂ " + trackId;
+                            String label = "Trimming " + trackId;
                             int labelWidth = fm.stringWidth(label);
                             int labelX = screenX + screenPixelW + 5;
                             int labelY = screenY + screenPixelH / 2 + fm.getAscent() / 2;
@@ -4504,6 +4504,7 @@ public class VideoAnnotationTool {
         JViewport viewport = scrollPane.getViewport();
         
         // Frame slider listener - minimal updates during drag (like ImageJ)
+        frameSlider.setName("slider");  // the tutorial points at it
         frameSlider.addChangeListener(e -> {
             // In trim mode, slider changes are handled by our custom mouse handlers
             if (trimModeActive) return;
@@ -4935,6 +4936,7 @@ public class VideoAnnotationTool {
         JButton adjustButton = createToolbarButton("Brightness", "brightness", "Adjust brightness & contrast");
         importButton = createToolbarButton("Import", "import", "Import annotations from JSON");
         exportButton = createToolbarButton("Save", "export", "Save annotations to JSON");
+        exportButton.setName("save");  // the tutorial points at it
         helpButton = createToolbarButton("?", null, "Help & keyboard shortcuts");
         helpButton.setFont(new Font("Segoe UI", Font.BOLD, 14));
         updateButton = createToolbarButton("Update", "update", "Check GitHub for software updates");
@@ -4945,9 +4947,10 @@ public class VideoAnnotationTool {
 
         // Playback controls - compact text field
         fpsField = createCompactTextField("1", 2);
-        playButton = createToolbarButton("▶", null, "Play/Pause (Space)");
+        playButton = createToolbarButton("", null, "Play/Pause (Space)");
+        playButton.setIcon(Icons.of(Icons.Kind.PLAY, 14, null));
         playButton.setFont(new Font("Dialog", Font.BOLD, 14));
-        // Ensure button is wide enough for both ▶ and ❚❚ symbols
+        // Wide enough for the play and pause icons
         Dimension playSize = new Dimension(60, 28);
         playButton.setMinimumSize(playSize);
         playButton.setPreferredSize(playSize);
@@ -5103,7 +5106,7 @@ public class VideoAnnotationTool {
                 
                 int delay = 1000 / fps;
 
-                if (playButton.getText().equals("▶")) {
+                if (!playing) {
                     if (playTimer != null && playTimer.isRunning()) {
                         playTimer.stop();
                     }
@@ -5116,7 +5119,7 @@ public class VideoAnnotationTool {
                             int playEnd = navigationMaxSlice();
                             if (slice >= playEnd) {
                                 ((Timer) evt.getSource()).stop();
-                                playButton.setText("▶");
+                                setPlaying(false);
                                 events.emit(AnnotationEvents.Type.PLAYBACK, "state", "ended");
                                 return;
                             }
@@ -5133,13 +5136,13 @@ public class VideoAnnotationTool {
                         }
                     });
                     playTimer.start();
-                    playButton.setText("❚❚");
+                    setPlaying(true);
                     events.emit(AnnotationEvents.Type.PLAYBACK, "state", "started", "fps", fps);
                 } else { 
                     if (playTimer != null && playTimer.isRunning()) {
                         playTimer.stop();
                     }
-                    playButton.setText("▶");
+                    setPlaying(false);
                     events.emit(AnnotationEvents.Type.PLAYBACK, "state", "stopped");
                 }
             } catch (NumberFormatException ex) {
@@ -5301,6 +5304,14 @@ public class VideoAnnotationTool {
                 }
             }
         }.execute();
+    }
+
+    private boolean playing;
+
+    /** Shows the pause icon while the video plays, the play icon otherwise. */
+    private void setPlaying(boolean nowPlaying) {
+        playing = nowPlaying;
+        playButton.setIcon(Icons.of(nowPlaying ? Icons.Kind.PAUSE : Icons.Kind.PLAY, 14, null));
     }
 
     private void startSoftwareUpdate() {
@@ -5962,7 +5973,7 @@ public class VideoAnnotationTool {
             
             // Mark the file that matches current settings
             if (isMatch) {
-                desc.append("✓ ");
+                desc.append("► ");
                 preselectedIndex = i;
             } else {
                 desc.append("   ");
@@ -6026,7 +6037,7 @@ public class VideoAnnotationTool {
         // Header with instructions
         JLabel headerLabel = new JLabel("<html><body style='width: 550px;'>" +
             "<b>Select which cached optical flow file to load:</b><br>" +
-            "<span style='color: #9AA0A6; font-size: 11px;'>Files with ✓ match your current settings. " +
+            "<span style='color: #9AA0A6; font-size: 11px;'>Files marked ► match your current settings. " +
             "Parameters are shown for each file to help you choose.</span>" +
             "</body></html>");
         headerLabel.setForeground(TEXT_PRIMARY);
@@ -6267,7 +6278,7 @@ public class VideoAnnotationTool {
                 for (int i = 0; i < Math.min(compatibleFiles.size(), 5); i++) {
                     File f = compatibleFiles.get(i);
                     boolean isMatch = flowFileMatchesCurrentSettings(f, flowMethod);
-                    message.append(isMatch ? "  ✓ " : "  • ");
+                    message.append(isMatch ? "  ► " : "  • ");
                     message.append(describeFlowFile(f, flowMethod));
                     if (isMatch) {
                         message.append(" ← matches current settings");
@@ -6280,7 +6291,7 @@ public class VideoAnnotationTool {
                 
                 // Warn about incompatible files
                 if (incompatibleCount > 0) {
-                    message.append("\n⚠ ").append(incompatibleCount).append(" cached file(s) ignored (different resolution)\n");
+                    message.append("\nNote: ").append(incompatibleCount).append(" cached file(s) ignored (different resolution)\n");
                 }
                 
                 message.append("\n");
@@ -6334,7 +6345,7 @@ public class VideoAnnotationTool {
                 }
                 
                 if (incompatibleCount > 0) {
-                    message.append("\n\n⚠ Found ").append(incompatibleCount).append(" cached file(s) at DIFFERENT resolution(s).");
+                    message.append("\n\nNote: found ").append(incompatibleCount).append(" cached file(s) at DIFFERENT resolution(s).");
                     message.append("\nThese cannot be used - resolution must match exactly.\n");
                     // Show what resolutions are available
                     message.append("\nIncompatible cached files:\n");
@@ -6381,7 +6392,7 @@ public class VideoAnnotationTool {
             if (selectedTrackId != null && trackCompleted.getOrDefault(selectedTrackId, false)) {
                 JOptionPane.showMessageDialog(frame,
                     "Track \"" + selectedTrackId + "\" is marked as complete and locked.\n\n" +
-                    "Please click the edit button (✏) next to the track to unlock it\n" +
+                    "Please click the pencil button next to the track to unlock it\n" +
                     "before making any corrections.",
                     "Track Locked",
                     JOptionPane.WARNING_MESSAGE);
@@ -8080,7 +8091,7 @@ public class VideoAnnotationTool {
             BorderFactory.createEmptyBorder(24, 28, 24, 28)
         ));
         
-        JLabel titleLabel = new JLabel("⚡ Computing Optical Flow");
+        JLabel titleLabel = new JLabel("Computing Optical Flow", Icons.of(Icons.Kind.BOLT, 18, null), SwingConstants.LEADING);
         titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
         titleLabel.setForeground(TEXT_PRIMARY);
         titleLabel.setHorizontalAlignment(SwingConstants.CENTER);
@@ -8260,7 +8271,7 @@ public class VideoAnnotationTool {
             BorderFactory.createEmptyBorder(24, 28, 24, 28)
         ));
         
-        JLabel titleLabel = new JLabel("📂 Loading Optical Flow");
+        JLabel titleLabel = new JLabel("Loading Optical Flow", Icons.of(Icons.Kind.FOLDER, 18, null), SwingConstants.LEADING);
         titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
         titleLabel.setForeground(TEXT_PRIMARY);
         titleLabel.setHorizontalAlignment(SwingConstants.CENTER);
@@ -8519,7 +8530,7 @@ public class VideoAnnotationTool {
             BorderFactory.createEmptyBorder(24, 28, 24, 28)
         ));
         
-        JLabel titleLabel = new JLabel("\u27a1 Propagating Track Bidirectionally");
+        JLabel titleLabel = new JLabel("Propagating Track Bidirectionally", Icons.of(Icons.Kind.ARROW_RIGHT, 18, null), SwingConstants.LEADING);
         titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
         titleLabel.setForeground(TEXT_PRIMARY);
         titleLabel.setHorizontalAlignment(SwingConstants.CENTER);
@@ -8658,8 +8669,8 @@ public class VideoAnnotationTool {
                     
                     if (!tutorialActive()) JOptionPane.showMessageDialog(frame,
                         "Track propagated successfully through " + points.size() + " frames!\n\n" +
-                        "✓ You can now click on any other frame to add corrections.\n" +
-                        "✓ Each correction will optimize the entire track.",
+                        "• You can now click on any other frame to add corrections.\n" +
+                        "• Each correction will optimize the entire track.",
                         "Success",
                         JOptionPane.INFORMATION_MESSAGE);
                 } catch (Exception ex) {
@@ -8804,7 +8815,7 @@ public class VideoAnnotationTool {
             BorderFactory.createEmptyBorder(24, 28, 24, 28)
         ));
         
-        JLabel titleLabel = new JLabel("🎨 Generating Flow Visualization");
+        JLabel titleLabel = new JLabel("Generating Flow Visualization", Icons.of(Icons.Kind.PALETTE, 18, null), SwingConstants.LEADING);
         titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
         titleLabel.setForeground(TEXT_PRIMARY);
         titleLabel.setHorizontalAlignment(SwingConstants.CENTER);
@@ -9063,7 +9074,7 @@ public class VideoAnnotationTool {
             for (int i = 0; i < Math.min(cachedFiles.size(), 5); i++) {
                 File f = cachedFiles.get(i);
                 boolean isMatch = flowFileMatchesCurrentSettings(f, flowMethod);
-                message.append(isMatch ? "  ✓ " : "  • ");
+                message.append(isMatch ? "  ► " : "  • ");
                 message.append(describeFlowFile(f, flowMethod));
                 if (isMatch) {
                     message.append(" ← matches current settings");
@@ -9075,7 +9086,7 @@ public class VideoAnnotationTool {
             }
             
             if (incompatibleCount > 0) {
-                message.append("\n⚠ ").append(incompatibleCount).append(" cached file(s) ignored (different resolution)\n");
+                message.append("\nNote: ").append(incompatibleCount).append(" cached file(s) ignored (different resolution)\n");
             }
             
             message.append("\n");
@@ -9193,7 +9204,7 @@ public class VideoAnnotationTool {
             errorMsg.append("No compatible optical flow files found for this video.\n\n");
             errorMsg.append("Working resolution: ").append(workingWidth).append("x").append(workingHeight).append("\n");
             if (totalIncompatible > 0) {
-                errorMsg.append("\n⚠ Found ").append(totalIncompatible).append(" cached file(s) at DIFFERENT resolution(s).\n");
+                errorMsg.append("\nNote: found ").append(totalIncompatible).append(" cached file(s) at DIFFERENT resolution(s).\n");
                 errorMsg.append("These cannot be used - resolution must match exactly.");
             }
             errorMsg.append("\n\nUse 'Recalculate Optical Flow' to compute one at the current resolution.");
@@ -9223,7 +9234,7 @@ public class VideoAnnotationTool {
         }
         
         if (totalIncompatible > 0) {
-            message.append("\n⚠ ").append(totalIncompatible).append(" cached file(s) ignored (different resolution)\n");
+            message.append("\nNote: ").append(totalIncompatible).append(" cached file(s) ignored (different resolution)\n");
         }
         
         message.append("\nCurrent method: ").append(currentMethod.toUpperCase());
@@ -10321,7 +10332,8 @@ public class VideoAnnotationTool {
         JButton deselectAllBtn = createPillButton("None", "Deselect all", new Color(100, 100, 105));
         deselectAllBtn.addActionListener(e -> deselectAllTracks());
         
-        batchCompleteBtn = createPillButton("✓", "Mark selected complete", ACCENT_GREEN);
+        batchCompleteBtn = createPillButton("", "Mark selected complete", ACCENT_GREEN);
+        batchCompleteBtn.setIcon(Icons.of(Icons.Kind.CHECK, 12, Color.WHITE));
         batchCompleteBtn.setFont(new Font("Segoe UI", Font.BOLD, 12));
         batchCompleteBtn.addActionListener(e -> markSelectedTracksComplete());
         
@@ -10870,7 +10882,7 @@ public class VideoAnnotationTool {
                 for (int i = 0; i < Math.min(cachedFiles.size(), 5); i++) {
                     File f = cachedFiles.get(i);
                     boolean isMatch = flowFileMatchesCurrentSettings(f, flowMethod);
-                    message.append(isMatch ? "  ✓ " : "  • ");
+                    message.append(isMatch ? "  ► " : "  • ");
                     message.append(describeFlowFile(f, flowMethod));
                     if (isMatch) {
                         message.append(" ← matches");
@@ -10995,6 +11007,7 @@ public class VideoAnnotationTool {
         
         // Add New Track button at the TOP of the list
         JButton newTrackButton = createAccentButton("+ New Track", null);
+        newTrackButton.setName("new-track");  // the tutorial points at it
         newTrackButton.setMaximumSize(new Dimension(Integer.MAX_VALUE, rowHeight + 14));
         newTrackButton.setBorder(BorderFactory.createCompoundBorder(
             BorderFactory.createLineBorder(ACCENT_BLUE, 1),
@@ -11128,7 +11141,9 @@ public class VideoAnnotationTool {
             
             // Anchor count badge
             if (anchorCount > 0) {
-                JLabel anchorBadge = createInfoBadge(anchorCount + " ⚓", new Color(70, 100, 130));
+                JLabel anchorBadge = createInfoBadge(String.valueOf(anchorCount), new Color(70, 100, 130));
+                anchorBadge.setIcon(Icons.of(Icons.Kind.ANCHOR, 10, null));
+                anchorBadge.setToolTipText("Anchors: the points you clicked");
                 infoRow.add(anchorBadge);
             }
             
@@ -11137,24 +11152,28 @@ public class VideoAnnotationTool {
             int objFrames = calculateOccludedFramesByType(trackId, OCCLUSION_OBJECT);
             int lqFrames = calculateOccludedFramesByType(trackId, OCCLUSION_LOW_QUALITY);
             if (oopFrames > 0) {
-                JLabel oopBadge = createInfoBadge("👁 " + oopFrames + " " + occlusionTypeShortLabel(OCCLUSION_OUT_OF_PLANE),
+                JLabel oopBadge = createInfoBadge(oopFrames + " " + occlusionTypeShortLabel(OCCLUSION_OUT_OF_PLANE),
                         occlusionTypeBadgeColor(OCCLUSION_OUT_OF_PLANE));
+                oopBadge.setIcon(Icons.of(Icons.Kind.EYE, 10, null));
                 infoRow.add(oopBadge);
             }
             if (objFrames > 0) {
-                JLabel objBadge = createInfoBadge("👁 " + objFrames + " " + occlusionTypeShortLabel(OCCLUSION_OBJECT),
+                JLabel objBadge = createInfoBadge(objFrames + " " + occlusionTypeShortLabel(OCCLUSION_OBJECT),
                         occlusionTypeBadgeColor(OCCLUSION_OBJECT));
+                objBadge.setIcon(Icons.of(Icons.Kind.EYE, 10, null));
                 infoRow.add(objBadge);
             }
             if (lqFrames > 0) {
-                JLabel lqBadge = createInfoBadge("👁 " + lqFrames + " " + occlusionTypeShortLabel(OCCLUSION_LOW_QUALITY),
+                JLabel lqBadge = createInfoBadge(lqFrames + " " + occlusionTypeShortLabel(OCCLUSION_LOW_QUALITY),
                         occlusionTypeBadgeColor(OCCLUSION_LOW_QUALITY));
+                lqBadge.setIcon(Icons.of(Icons.Kind.EYE, 10, null));
                 infoRow.add(lqBadge);
             }
             
             // Optimized badge
             if (multiSeedMode && isOptimized) {
-                JLabel optBadge = createInfoBadge("✓", ACCENT_GREEN.darker());
+                JLabel optBadge = createInfoBadge("", ACCENT_GREEN.darker());
+                optBadge.setIcon(Icons.of(Icons.Kind.CHECK, 10, null));
                 infoRow.add(optBadge);
             }
             
@@ -11172,7 +11191,8 @@ public class VideoAnnotationTool {
             }
             String note = trackNotes.get(trackId);
             if (note != null) {
-                JLabel noteBadge = createInfoBadge("\u270e note", new Color(90, 80, 60));
+                JLabel noteBadge = createInfoBadge("note", new Color(90, 80, 60));
+                noteBadge.setIcon(Icons.of(Icons.Kind.NOTE, 10, null));
                 noteBadge.setToolTipText("<html>" + escapeHtml(note).replace("\n", "<br>") + "</html>");
                 infoRow.add(noteBadge);
             }
@@ -11318,6 +11338,7 @@ public class VideoAnnotationTool {
             } else {
                 // Show checkmark icon for incomplete tracks
                 actionButton.setToolTipText("Mark this track as complete");
+                actionButton.setName("complete:" + currentTrackId);  // the tutorial points at it
                 actionButton.setIcon(new javax.swing.Icon() {
                     @Override
                     public void paintIcon(Component c, Graphics g, int x, int y) {
@@ -12643,7 +12664,7 @@ public class VideoAnnotationTool {
         contentPanel.setBorder(BorderFactory.createEmptyBorder(20, 25, 20, 25));
         
         // Title and info
-        JLabel titleLabel = new JLabel("\u2139 Video Compression Options");
+        JLabel titleLabel = new JLabel("Video Compression Options", Icons.of(Icons.Kind.INFO, 18, null), SwingConstants.LEADING);
         titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
         titleLabel.setForeground(TEXT_PRIMARY_COLOR);
         contentPanel.add(titleLabel, BorderLayout.NORTH);
@@ -12670,13 +12691,13 @@ public class VideoAnnotationTool {
         
         // Pros/Cons explanation
         String explanation = "<html><body style='width: 350px;'>" +
-            "<p style='color: " + String.format("#%02x%02x%02x", ACCENT_GREEN.getRed(), ACCENT_GREEN.getGreen(), ACCENT_GREEN.getBlue()) + ";'><b>✓ Benefits of compression:</b></p>" +
+            "<p style='color: " + String.format("#%02x%02x%02x", ACCENT_GREEN.getRed(), ACCENT_GREEN.getGreen(), ACCENT_GREEN.getBlue()) + ";'><b>Benefits of compression:</b></p>" +
             "<ul style='margin-left: 15px; color: " + String.format("#%02x%02x%02x", TEXT_SECONDARY_COLOR.getRed(), TEXT_SECONDARY_COLOR.getGreen(), TEXT_SECONDARY_COLOR.getBlue()) + ";'>" +
             "<li>Uses less memory</li>" +
             "<li>Faster algorithm execution (optical flow, tracking)</li>" +
             "<li>Quicker display updates</li>" +
             "</ul>" +
-            "<p style='color: " + String.format("#%02x%02x%02x", ACCENT_RED.getRed(), ACCENT_RED.getGreen(), ACCENT_RED.getBlue()) + ";'><b>✗ Drawbacks of compression:</b></p>" +
+            "<p style='color: " + String.format("#%02x%02x%02x", ACCENT_RED.getRed(), ACCENT_RED.getGreen(), ACCENT_RED.getBlue()) + ";'><b>Drawbacks of compression:</b></p>" +
             "<ul style='margin-left: 15px; color: " + String.format("#%02x%02x%02x", TEXT_SECONDARY_COLOR.getRed(), TEXT_SECONDARY_COLOR.getGreen(), TEXT_SECONDARY_COLOR.getBlue()) + ";'>" +
             "<li>Loss of image detail and fine features</li>" +
             "<li>May affect tracking accuracy for small objects</li>" +
@@ -12755,7 +12776,7 @@ public class VideoAnnotationTool {
         contentPanel.setBorder(BorderFactory.createEmptyBorder(20, 25, 20, 25));
         
         // Title
-        JLabel titleLabel = new JLabel("\u21F2 Set Target Resolution");
+        JLabel titleLabel = new JLabel("Set Target Resolution", Icons.of(Icons.Kind.RESIZE, 18, null), SwingConstants.LEADING);
         titleLabel.setFont(new Font("Segoe UI Semibold", Font.BOLD, 16));
         titleLabel.setForeground(TEXT_PRIMARY_COLOR);
         contentPanel.add(titleLabel, BorderLayout.NORTH);
@@ -13276,7 +13297,7 @@ public class VideoAnnotationTool {
             for (int i = 0; i < Math.min(cachedFiles.size(), 5); i++) {
                 File f = cachedFiles.get(i);
                 boolean isMatch = flowFileMatchesCurrentSettings(f, flowMethod);
-                message.append(isMatch ? "  ✓ " : "  • ");
+                message.append(isMatch ? "  ► " : "  • ");
                 message.append(describeFlowFile(f, flowMethod));
                 if (isMatch) {
                     message.append(" ← matches current settings");
@@ -13288,7 +13309,7 @@ public class VideoAnnotationTool {
             }
             
             if (incompatibleCount > 0) {
-                message.append("\n⚠ ").append(incompatibleCount).append(" cached file(s) ignored (different resolution)\n");
+                message.append("\nNote: ").append(incompatibleCount).append(" cached file(s) ignored (different resolution)\n");
             }
             
             message.append("\n");
@@ -13340,7 +13361,7 @@ public class VideoAnnotationTool {
             }
             
             if (incompatibleCount > 0) {
-                message.append("\n\n⚠ Found ").append(incompatibleCount).append(" cached file(s) at DIFFERENT resolution(s).\n");
+                message.append("\n\nNote: found ").append(incompatibleCount).append(" cached file(s) at DIFFERENT resolution(s).\n");
                 message.append("These cannot be used - resolution must match exactly.");
             }
             
@@ -13431,6 +13452,9 @@ public class VideoAnnotationTool {
         File python = bundledPython();
         if (python != null) {
             env.put("RIPPLE_PYTHON", python.getAbsolutePath());
+            // The installer ships compiled bytecode; writing more would leave files in the
+            // program folder that uninstalling does not know about.
+            env.put("PYTHONDONTWRITEBYTECODE", "1");
         }
         // Python's output must be UTF-8: Windows pipes default to cp1252, which
         // cannot encode the symbols the scripts print.
@@ -14431,6 +14455,9 @@ public class VideoAnnotationTool {
                     // symbols the export prints; ask Python for UTF-8.
                     pb.environment().put("PYTHONIOENCODING", "utf-8");
                     pb.environment().put("PYTHONUTF8", "1");
+                    if (bundledPython() != null) {
+                        pb.environment().put("PYTHONDONTWRITEBYTECODE", "1");
+                    }
                     
                     // Start process
                     process = pb.start();
@@ -15419,6 +15446,22 @@ public class VideoAnnotationTool {
         startTutorial();
     }
 
+    /** The showing component with this name under root (setName), or null. */
+    private static Component findNamed(Container root, String name) {
+        for (Component c : root.getComponents()) {
+            if (name.equals(c.getName()) && c.isShowing()) {
+                return c;
+            }
+            if (c instanceof Container) {
+                Component found = findNamed((Container) c, name);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
     private void startTutorial() {
         if (tutorialActive()) {
             return;
@@ -15434,6 +15477,9 @@ public class VideoAnnotationTool {
                 }
                 @Override public Map<Integer, Point> track(String id) {
                     return id == null ? null : trackAnnotations.get(id);
+                }
+                @Override public Component pointTarget(String key) {
+                    return findNamed(frame.getContentPane(), key);
                 }
                 @Override public int currentFrame() { return currentSlice - 1; }
                 @Override public void showFrame(int frame0) {
@@ -18857,7 +18903,7 @@ public class VideoAnnotationTool {
         panel.add(opaqueCheckbox);
         
         // Persistent checkbox (compact)
-        persistentCheckbox = new JCheckBox("∀");
+        persistentCheckbox = new JCheckBox("All");
         persistentCheckbox.setFont(new Font("Segoe UI", Font.PLAIN, 11));
         persistentCheckbox.setForeground(TEXT_SECONDARY);
         persistentCheckbox.setOpaque(false);
