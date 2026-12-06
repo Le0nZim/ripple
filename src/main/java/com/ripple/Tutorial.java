@@ -58,7 +58,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
         Map<String, String> s = new LinkedHashMap<>();
         s.put("flow.method", "dis");
         s.put("dis.downsample.factor", "1");
-        s.put("correction.method", "full_blend");
+        s.put("correction.method", Constants.CORRECTION_METHOD_RIPTIDE);
         s.put("tracking.mode", "single-seed");
         s.put("correction.local.mode", "false");
         s.put("dis.use.blob.detection", "false");
@@ -237,7 +237,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
             case WELCOME:
                 show(0, "Welcome to RIPPLE",
                     "Track one neuron in a short recording of fluorescent neurons in a jellyfish (80 frames), "
-                        + "in about five minutes: start a track, check it, fix it with one click, and save it. "
+                        + "in about five minutes: start a track, check it, correct it where needed, and save it. "
                         + "A yellow box and an arrow show where to click.<br><br>"
                         + "Your own settings are restored at the end. You can leave the tutorial at any time."
                         + (welcomeNote.isEmpty() ? "" : "<br><br>" + welcomeNote),
@@ -275,8 +275,9 @@ public final class Tutorial implements AnnotationEvents.Listener {
             case COMPLETE:
                 show(6, "Mark it complete",
                     "Click the round <b>check-mark button</b> on the track's card (marked by the arrow). RIPPLE "
-                        + "asks whether the neuron was ever hidden: answer <b>No</b>, it stays visible. Completed "
-                        + "tracks are locked, and their annotation time stops.", null, null, "Exit tutorial",
+                        + "asks how to finish the track: click <b>Mark complete</b>. (Trim and Mark occlusions are "
+                        + "for cells that appear late, divide or are hidden.) Completed tracks are locked, and their "
+                        + "annotation time stops.", null, null, "Exit tutorial",
                     () -> close(false));
                 break;
             case SAVE:
@@ -290,8 +291,8 @@ public final class Tutorial implements AnnotationEvents.Listener {
             case DONE:
                 pulse.stop();
                 show(-1, "You're ready",
-                    "That is the whole loop: <b>click, check, correct, complete, save</b>.<br><br>"
-                        + "Next steps: right-click a track to label it; Tools › Track statistics measures speed and "
+                    "You started a track, checked it, corrected it where needed, marked it complete and saved it.<br><br>"
+                        + "Next steps: right-click a track to label, trim or divide it; Tools › Track statistics measures speed and "
                         + "path length; Tools › Check tracks finds jumps and swaps; File › Export tracks for Fiji "
                         + "or NumPy. The Help button explains everything else.",
                     "Finish", () -> close(true), null, null);
@@ -332,9 +333,10 @@ public final class Tutorial implements AnnotationEvents.Listener {
         if (worst < 0 || err[worst] <= ON_TARGET_PX) {
             correctionFrame = -1;
             show(5, "Correct the track",
-                "Your track stays within " + (int) ON_TARGET_PX + " px of the neuron on every frame, so there is nothing "
-                    + "to fix here. On harder videos you click the object wherever the track drifts, and RIPPLE "
-                    + "re-fits the whole track to your clicks.", "Next", () -> go(Step.COMPLETE),
+                "Your track is within " + (int) ON_TARGET_PX + " px of the neuron on every frame, so it needs no "
+                    + "correction. When a track is off the object on a frame, you click the object on that frame, "
+                    + "and RIPPLE recomputes the track through all your clicks. The amber triangle under the "
+                    + "timeline marks the frame most worth checking; press <b>G</b> to go there.", "Next", () -> go(Step.COMPLETE),
                 "Exit tutorial", () -> close(false));
             return;
         }
@@ -342,8 +344,9 @@ public final class Tutorial implements AnnotationEvents.Listener {
         String earlier = feedback;
         feedback = "";
         show(5, "Correct the track",
-            String.format(Locale.ROOT, "%sOn <b>frame %d</b> the track is %.0f px off the neuron. Click <b>Show me</b>, "
-                    + "then click the <b>bright neuron inside the yellow box</b>. One click re-fits the whole track.",
+            String.format(Locale.ROOT, "%sOn <b>frame %d</b> the track is %.0f px from the neuron. Click <b>Show me</b>, "
+                    + "then click the <b>bright neuron inside the yellow box</b>. RIPPLE then recomputes the track "
+                    + "through your clicks.",
                 earlier.isEmpty() ? "" : earlier + "<br><br>", worst + 1, err[worst]),
             "Show me", () -> host.showFrame(correctionFrame), "Exit tutorial", () -> close(false));
     }
@@ -429,8 +432,8 @@ public final class Tutorial implements AnnotationEvents.Listener {
                         feedback = result + " One more correction will help.";
                         enterCorrect();
                     } else {
-                        show(5, "Correct the track", result + "<br><br>Each click anchors the track; RIPPLE re-fits "
-                                + "the frames between your clicks with the optical flow.", "Next",
+                        show(5, "Correct the track", result + "<br><br>Each click is an anchor: the track passes through it, and RIPPLE "
+                                + "recomputes the frames between your clicks from the optical flow and the image.", "Next",
                             () -> go(Step.COMPLETE), "Exit tutorial", () -> close(false));
                         correctionFrame = -1;
                         updatePulse();

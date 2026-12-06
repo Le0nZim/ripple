@@ -40,6 +40,40 @@ class TrackExportTest {
     }
 
     @Test
+    void aDivisionIsOneTrackMateTrackWithABranch(@TempDir Path dir) throws Exception {
+        Map<String, Map<Integer, Point>> tracks = new HashMap<>();
+        Map<Integer, Point> mother = new HashMap<>();
+        Map<Integer, Point> d1 = new HashMap<>();
+        Map<Integer, Point> d2 = new HashMap<>();
+        for (int f = 0; f < 3; f++) {
+            mother.put(f, new Point(10, 10 + f));
+            d1.put(f + 3, new Point(5, 20 + f));
+            d2.put(f + 3, new Point(15, 20 + f));
+        }
+        tracks.put("Track1", mother);
+        tracks.put("Track2", d1);
+        tracks.put("Track3", d2);
+        tracks.put("Track4", Map.of(0, new Point(50, 50), 1, new Point(51, 50)));
+        File out = dir.resolve("lineage.xml").toFile();
+        TrackExport.writeTrackMate(out, List.of("Track1", "Track2", "Track3", "Track4"), tracks, null,
+            Map.of("Track2", "Track1", "Track3", "Track1"),
+            new TrackExport.VideoInfo(dir.resolve("cells.tif").toString(), 64, 64, 6), 1.0, 1.0, Calibration.NONE, 2.0);
+        Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(out);
+        NodeList trackNodes = doc.getElementsByTagName("Track");
+        assertEquals(2, trackNodes.getLength(), "mother and daughters are one track; Track4 is another");
+        Element family = (Element) trackNodes.item(0);
+        assertEquals("Track1", family.getAttribute("name"));
+        assertEquals("9", family.getAttribute("NUMBER_SPOTS"));
+        // 2 + 2 + 2 links inside the three tracks, and one from the mother to each daughter
+        assertEquals(8, family.getElementsByTagName("Edge").getLength());
+        assertEquals(List.of(List.of(0, 1, 2), List.of(3)),
+            TrackExport.lineages(List.of("Track1", "Track2", "Track3", "Track4"),
+                Map.of("Track2", "Track1", "Track3", "Track1")));
+        assertEquals(List.of(List.of(1, 0)), TrackExport.lineages(List.of("Track9", "Track1"),
+            Map.of("Track9", "Track1")).subList(0, 1), "the mother comes first even when listed later");
+    }
+
+    @Test
     void trackMateXmlHasCalibratedSpotsAndGapClosingEdges(@TempDir Path dir) throws Exception {
         File out = dir.resolve("tracks.xml").toFile();
         Calibration cal = new Calibration(0.5, "µm", 2.0, "s");

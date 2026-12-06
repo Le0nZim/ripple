@@ -6,6 +6,7 @@
 //    pixels) with the tracks RIPPLE made on it (img/demo-tracks.json): a loop in the hero, and a story in
 //    "How it works" that scrolling plays like RIPPLE's frame slider.
 // 3. Changes the app window in "Inside the app" as its text scrolls past.
+// 4. Draws the benchmark chart: accuracy against the number of corrections, RIPTIDE and Full-Blend.
 (function () {
   "use strict";
 
@@ -100,7 +101,7 @@
         var line = document.getElementById("version-line");
         if (line) {
           line.textContent = "Version " + best.tag_name.replace(/^v/i, "") +
-            ". Free and open source under the MIT License, for Windows, macOS and Linux.";
+            " is free and open source under the MIT License, and it runs on Windows, macOS and Linux.";
         }
         detect();  // the main button follows the updated links
       })
@@ -137,11 +138,133 @@
     }, {rootMargin: "-48% 0px -48% 0px"});
     tourSteps.forEach(function (el) { observer.observe(el); });
   }
+
+  /* ---------------------------------------------------------------- benchmark chart */
+
+  // Mean APP over 20 datasets (140 tracks) after 0 to 30 corrections, from RIPPLE's benchmark of 2026-12-06.
+  var CURVES = {
+    riptide: [0.491, 0.56, 0.578, 0.647, 0.686, 0.711, 0.737, 0.752, 0.778, 0.792, 0.806, 0.816, 0.825, 0.832,
+      0.842, 0.852, 0.859, 0.864, 0.87, 0.872, 0.88, 0.886, 0.89, 0.894, 0.898, 0.902, 0.906, 0.909, 0.913, 0.917, 0.92],
+    legacy: [0.352, 0.448, 0.513, 0.56, 0.594, 0.623, 0.651, 0.673, 0.695, 0.712, 0.726, 0.743, 0.758, 0.771,
+      0.783, 0.794, 0.804, 0.814, 0.824, 0.831, 0.838, 0.845, 0.851, 0.857, 0.863, 0.868, 0.873, 0.878, 0.882, 0.887, 0.891]
+  };
+
+  function drawChart(fig) {
+    var svgNS = "http://www.w3.org/2000/svg";
+    var svg = fig.querySelector("svg.plot");
+    var box0 = fig.querySelector(".plot-box");
+    var tip = fig.querySelector(".tip");
+    // Drawn at the size it is shown, so its text stays at its CSS size on phones too.
+    var W = Math.round(clamp(box0.clientWidth || 640, 300, 720));
+    var narrow = W < 520;
+    var H = Math.round(clamp(W * 0.56, 230, 380));
+    var L = narrow ? 60 : 56, R = narrow ? 10 : 132, T = narrow ? 26 : 18, B = 50;
+    var x = function (k) { return L + k / 30 * (W - L - R); };
+    var y = function (v) { return T + (1 - v) * (H - T - B); };
+    while (svg.firstChild) {
+      svg.removeChild(svg.firstChild);
+    }
+    function el(name, attrs, text) {
+      var e = document.createElementNS(svgNS, name);
+      Object.keys(attrs).forEach(function (a) { e.setAttribute(a, attrs[a]); });
+      if (text != null) { e.textContent = text; }
+      svg.appendChild(e);
+      return e;
+    }
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("width", W);
+    svg.setAttribute("height", H);
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (v) {
+      el("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), "class": v === 0 ? "axis" : "grid"});
+      el("text", {x: L - 10, y: y(v) + 4, "class": "tick", "text-anchor": "end"}, v.toFixed(2));
+    });
+    (narrow ? [0, 10, 20, 30] : [0, 5, 10, 15, 20, 25, 30]).forEach(function (k) {
+      el("text", {x: x(k), y: H - B + 20, "class": "tick", "text-anchor": "middle"}, String(k));
+    });
+    el("text", {x: L + (W - L - R) / 2, y: H - 8, "class": "axis-title", "text-anchor": "middle"},
+      "Corrections per track");
+    el("text", {x: 14, y: T + (H - T - B) / 2, "class": "axis-title", "text-anchor": "middle",
+      transform: "rotate(-90 14 " + (T + (H - T - B) / 2) + ")"}, "Accuracy (APP)");
+    // RIPTIDE after 10 corrections is about as accurate as Full-Blend after 16: a dotted connector
+    // between the two curves, explained in the empty area below them (and in the caption).
+    if (!narrow) {
+      el("line", {x1: x(10), x2: x(16), y1: y(0.805), y2: y(0.805), "class": "note-line"});
+      el("line", {x1: x(13), x2: x(16.6), y1: y(0.805) + 4, y2: y(0.6) - 13, "class": "note-line"});
+      el("text", {x: x(16.8), y: y(0.6) - 4, "class": "note"}, "10 corrections with RIPTIDE give the");
+      el("text", {x: x(16.8), y: y(0.6) + 13, "class": "note"}, "accuracy of 16 with Full-Blend.");
+    }
+    [["legacy", "s2", "Full-Blend (legacy)"], ["riptide", "s1", "RIPTIDE"]].forEach(function (s) {
+      var pts = CURVES[s[0]].map(function (v, k) { return x(k).toFixed(1) + "," + y(v).toFixed(1); });
+      el("polyline", {points: pts.join(" "), "class": "series " + s[1]});
+      var end = y(CURVES[s[0]][30]);
+      if (narrow) {
+        el("text", {x: x(30), y: s[0] === "riptide" ? end - 10 : end + 30, "class": "label", "text-anchor": "end"}, s[2]);
+      } else {
+        el("text", {x: W - R + 8, y: end + (s[0] === "riptide" ? -4 : 12), "class": "label"}, s[2]);
+      }
+    });
+    var cross = el("line", {y1: T, y2: H - B, "class": "cross", visibility: "hidden"});
+    var dots = ["s1", "s2"].map(function (c) { return el("circle", {r: 4.5, "class": "dot " + c, visibility: "hidden"}); });
+    function show(evt) {
+      var box = svg.getBoundingClientRect();
+      var px = (evt.clientX - box.left) / box.width * W;
+      var k = clamp(Math.round((px - L) / (W - L - R) * 30), 0, 30);
+      cross.setAttribute("x1", x(k));
+      cross.setAttribute("x2", x(k));
+      cross.setAttribute("visibility", "visible");
+      [CURVES.riptide[k], CURVES.legacy[k]].forEach(function (v, i) {
+        dots[i].setAttribute("cx", x(k));
+        dots[i].setAttribute("cy", y(v));
+        dots[i].setAttribute("visibility", "visible");
+      });
+      if (tip) {
+        tip.innerHTML = "<b>After " + k + (k === 1 ? " correction" : " corrections") + "</b>" +
+          "<span><i class=\"s1\"></i>RIPTIDE " + CURVES.riptide[k].toFixed(3) + "</span>" +
+          "<span><i class=\"s2\"></i>Full-Blend " + CURVES.legacy[k].toFixed(3) + "</span>";
+        tip.hidden = false;
+        var left = x(k) / W * box.width;
+        tip.style.left = Math.min(box.width - 170, Math.max(0, left + 12)) + "px";
+        tip.style.top = (y(CURVES.legacy[k]) / H * box.height + 10) + "px";
+      }
+    }
+    function hide() {
+      cross.setAttribute("visibility", "hidden");
+      dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); });
+      if (tip) { tip.hidden = true; }
+    }
+    svg.onpointermove = show;
+    svg.onpointerleave = hide;
+    var body = fig.querySelector("table tbody");
+    if (body && !body.children.length) {
+      [0, 1, 2, 3, 5, 10, 15, 20, 25, 30].forEach(function (k) {
+        var row = document.createElement("tr");
+        row.innerHTML = "<td>" + k + "</td><td>" + CURVES.riptide[k].toFixed(3) + "</td><td>" + CURVES.legacy[k].toFixed(3) + "</td>";
+        body.appendChild(row);
+      });
+    }
+  }
+
+  var chartFigure = document.querySelector(".chart");
+  if (chartFigure) {
+    drawChart(chartFigure);
+    var chartWidth = chartFigure.clientWidth, chartTimer = 0;
+    window.addEventListener("resize", function () {
+      clearTimeout(chartTimer);
+      chartTimer = setTimeout(function () {
+        if (chartFigure.clientWidth !== chartWidth) {
+          chartWidth = chartFigure.clientWidth;
+          drawChart(chartFigure);
+        }
+      }, 150);
+    });
+  }
+
   /* ---------------------------------------------------------------- demo */
 
   var TILE = 280, COLS = 10, FRAMES = 80;
   var COLORS = ["#3BE8D8", "#FFC23D", "#FF6B9A", "#8EA8FF", "#A7E05A", "#FF9447", "#C08BFF"];
-  var DRIFT = 3;  // the fourth track: one click drifts about 6 px by frame 77, and one correction fixes it
+  var DRIFT = 3;  // the fourth track: with the legacy style, one click drifted about 6 px by frame 77
+  var LEGACY = "#E8EDF5";  // the legacy style's path and its dashed circle
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -155,13 +278,6 @@
       return null;
     }
     return [p[0] + (q[0] - p[0]) * a, p[1] + (q[1] - p[1]) * a];
-  }
-
-  function mix(a, b, m) {
-    return a.map(function (p, k) {
-      var q = b[k];
-      return p && q ? [p[0] + (q[0] - p[0]) * m, p[1] + (q[1] - p[1]) * m] : p;
-    });
   }
 
   function drawReticle(svg) {
@@ -448,8 +564,20 @@
     var scrubLabel = scrub && scrub.querySelector(".scrub-label b");
     var ticksBox = scrub && scrub.querySelector(".scrub-ticks");
     var drift = tracks[DRIFT], driftColor = COLORS[DRIFT];
-    var fixFrame = drift.anchors[drift.anchors.length - 1];
-    var tickEls = [0, fixFrame].map(function (frame) {
+    var legacy = drift.legacy || drift.oneClick;
+    // The frame where the legacy style's one-click track was furthest from the expert's annotation.
+    var checkFrame = 0, worst = -1;
+    legacy.forEach(function (p, k) {
+      var q = drift.truth && drift.truth[k];
+      if (p && q) {
+        var e = Math.hypot(p[0] - q[0], p[1] - q[1]);
+        if (e > worst) {
+          worst = e;
+          checkFrame = k;
+        }
+      }
+    });
+    var tickEls = [0].map(function (frame) {
       var el = document.createElement("i");
       el.style.left = (frame / (FRAMES - 1) * 100) + "%";
       el.style.setProperty("--tick", driftColor);
@@ -518,27 +646,25 @@
           story.ring(at(drift.oneClick, f), driftColor);
         }
       } else if (i === 2) {
-        // Frame 77: the drift, the correcting click, and the track fitted again.
-        f = fixFrame;
-        var a = drift.oneClick[f], b = drift.final[f];
+        // The frame where the legacy style drifted furthest: its position (dashed) against RIPTIDE's
+        // (solid), both from the same single click.
+        f = checkFrame;
+        var a = legacy[f], b = drift.final[f];
         var zin = ease(clamp(t / 0.2, 0, 1)), zout = ease(clamp((t - 0.82) / 0.18, 0, 1));
         var z = zin * (1 - zout);
         story.setView(TILE / 2 + ((a[0] + b[0]) / 2 + 0.5 - TILE / 2) * z,
                       TILE / 2 + ((a[1] + b[1]) / 2 + 0.5 - TILE / 2) * z, 1 + 2.4 * z);
         story.image(f);
-        var m = ease(clamp((t - 0.42) / 0.36, 0, 1));
-        var pts = mix(drift.oneClick, drift.final, m);
-        story.path(pts, f, driftColor);
-        if (m < 1) {
-          story.ring(drift.oneClick[f], driftColor, {dash: true, alpha: 1 - m});
+        var legacyIn = clamp((t - 0.1) / 0.14, 0, 1), riptideIn = clamp((t - 0.38) / 0.14, 0, 1);
+        if (legacyIn > 0) {
+          story.path(legacy, f, LEGACY, 0, 0.5 * legacyIn);
+          story.ring(a, LEGACY, {dash: true, alpha: legacyIn});
         }
-        if (t > 0.18) {
-          story.ripple(drift.final[f], clamp((t - 0.18) / 0.4, 0, 1), "#FFFFFF");
+        if (riptideIn > 0) {
+          story.path(drift.final, f, driftColor, 0, 0.85 * riptideIn);
+          story.ring(b, driftColor, {alpha: riptideIn});
         }
-        if (t > 0.32) {
-          story.ring(drift.final[f], driftColor, {alpha: clamp((t - 0.32) / 0.1, 0, 1)});
-        }
-        ticks = t > 0.32 ? 2 : 1;
+        ticks = 1;
       } else {
         // Every neuron, with the whole path each track has taken so far.
         f = ease(t) * (FRAMES - 1);
@@ -547,7 +673,7 @@
           story.path(tk.final, f, COLORS[k], 0, 0.75);
           story.ring(at(tk.final, f), COLORS[k]);
         });
-        ticks = 2;
+        ticks = 1;
       }
       setScrub(f, ticks);
     }

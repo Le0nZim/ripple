@@ -22,49 +22,93 @@ public final class TrackingParameters {
     public static final int MAX_LOCAL_WINDOW = 10_001;
     public static final int DEFAULT_LOCAL_WINDOW = 11;
 
-    /** AnchorTrack object radius in pixels (config key {@link #KEY_ANCHORTRACK_OBJECT_RADIUS}). */
-    public static final String KEY_ANCHORTRACK_OBJECT_RADIUS = "anchortrack.object.radius";
-    /** AnchorTrack "search window only" blob detection (faster on large videos). */
-    public static final String KEY_ANCHORTRACK_CROP_DETECTION = "anchortrack.crop.detection";
-    public static final double MIN_OBJECT_RADIUS = 1.0;
-    public static final double MAX_OBJECT_RADIUS = 50.0;
-    public static final double DEFAULT_OBJECT_RADIUS = 3.0;
-
-    /** Correction style labels shown in the UI, in the same order as their IDs. */
+    /** Correction style labels shown in the UI, in the same order as their IDs. The default is first. */
     public static final String[] CORRECTION_METHOD_LABELS = {
-        "Full-Blend", "Blob-Assisted", "AnchorTrack"};
+        "RIPTIDE", "Full-Blend (legacy)", "Blob-Assisted"};
     private static final String[] CORRECTION_METHOD_IDS = {
-        Constants.CORRECTION_METHOD_FULL_BLEND, Constants.CORRECTION_METHOD_BLOB_ASSISTED,
-        Constants.CORRECTION_METHOD_ANCHORTRACK};
+        Constants.CORRECTION_METHOD_RIPTIDE, Constants.CORRECTION_METHOD_FULL_BLEND,
+        Constants.CORRECTION_METHOD_BLOB_ASSISTED};
+
+    /**
+     * Config key that records the release whose default correction style the
+     * user's settings were last moved to (see {@link #migrateCorrectionMethod}).
+     */
+    public static final String KEY_CORRECTION_METHOD_DEFAULT_OF = "correction.method.default.of";
+    /** Release that made RIPTIDE the default style. */
+    public static final String RIPTIDE_DEFAULT_RELEASE = "1.3.0";
 
     private TrackingParameters() {
     }
 
-    /** UI label for a stored correction method ID; unknown IDs fall back to Full-Blend. */
+    /**
+     * The style a stored setting runs with: a style RIPPLE still has, or the
+     * default (RIPTIDE) for a missing value or a style that was removed.
+     */
+    public static String normalizeCorrectionMethod(String methodId) {
+        String id = methodId == null ? "" : methodId.trim();
+        for (String known : CORRECTION_METHOD_IDS) {
+            if (known.equals(id)) {
+                return known;
+            }
+        }
+        return Constants.DEFAULT_CORRECTION_METHOD;
+    }
+
+    /** UI label for a stored correction method ID; unknown or removed IDs show as the default. */
     public static String correctionMethodLabel(String methodId) {
+        String id = normalizeCorrectionMethod(methodId);
         for (int i = 0; i < CORRECTION_METHOD_IDS.length; i++) {
-            if (CORRECTION_METHOD_IDS[i].equals(methodId)) {
+            if (CORRECTION_METHOD_IDS[i].equals(id)) {
                 return CORRECTION_METHOD_LABELS[i];
             }
         }
         return CORRECTION_METHOD_LABELS[0];
     }
 
-    /** Correction method ID for a UI label; unknown labels fall back to full_blend. */
+    /** Short name of a style for status messages ("Full-Blend" without the legacy note). */
+    public static String correctionMethodName(String methodId) {
+        String label = correctionMethodLabel(methodId);
+        int note = label.indexOf(" (");
+        return note > 0 ? label.substring(0, note) : label;
+    }
+
+    /** Correction method ID for a UI label; unknown labels fall back to the default. */
     public static String correctionMethodId(String label) {
         for (int i = 0; i < CORRECTION_METHOD_LABELS.length; i++) {
             if (CORRECTION_METHOD_LABELS[i].equals(label)) {
                 return CORRECTION_METHOD_IDS[i];
             }
         }
-        return Constants.CORRECTION_METHOD_FULL_BLEND;
+        return Constants.DEFAULT_CORRECTION_METHOD;
+    }
+
+    /**
+     * Moves saved settings to RIPTIDE once, when RIPPLE first runs as 1.3.0 or later.
+     * Until then Full-Blend was the default, so a saved "full_blend" almost always
+     * means the user kept the default; styles that RIPPLE no longer has move too.
+     * A style chosen after the move (including
+     * Full-Blend) is kept, and so is Blob-Assisted, which was never a default.
+     *
+     * @return true when the settings changed and should be saved
+     */
+    public static boolean migrateCorrectionMethod(java.util.Properties config) {
+        if (config == null || RIPTIDE_DEFAULT_RELEASE.equals(config.getProperty(KEY_CORRECTION_METHOD_DEFAULT_OF))) {
+            return false;
+        }
+        String stored = config.getProperty("correction.method");
+        if (stored == null || !Constants.CORRECTION_METHOD_BLOB_ASSISTED.equals(stored.trim())) {
+            config.setProperty("correction.method", Constants.DEFAULT_CORRECTION_METHOD);
+        }
+        config.setProperty(KEY_CORRECTION_METHOD_DEFAULT_OF, RIPTIDE_DEFAULT_RELEASE);
+        return true;
     }
 
     private static final Pattern SUGGESTED_FRAME = Pattern.compile("\"suggested_frame\"\\s*:\\s*(\\d+)");
 
     /**
-     * AnchorTrack's "check this frame next" suggestion (0-indexed global frame)
-     * from a tracking-server response, or null when the response has none.
+     * The "check this frame next" suggestion (0-indexed global frame) that
+     * RIPTIDE returns, from a tracking-server response, or null when the
+     * response has none.
      */
     public static Integer suggestedFrame(JSONObject response) {
         if (response == null || !response.has("suggested_frame")) {
@@ -93,20 +137,6 @@ public final class TrackingParameters {
             }
         }
         return found;
-    }
-
-    /** AnchorTrack object radius from a config value, clamped to a sane range. */
-    public static double normalizeObjectRadius(String rawValue) {
-        double value;
-        try {
-            value = Double.parseDouble(rawValue == null ? "" : rawValue.trim());
-        } catch (NumberFormatException e) {
-            return DEFAULT_OBJECT_RADIUS;
-        }
-        if (!Double.isFinite(value)) {
-            return DEFAULT_OBJECT_RADIUS;
-        }
-        return Math.max(MIN_OBJECT_RADIUS, Math.min(MAX_OBJECT_RADIUS, value));
     }
 
     /**

@@ -19,6 +19,8 @@ Alt+Left/Right   ±10 frames (same as Alt+mouse wheel)
 Home / End       First / last frame of the current clip
 [ / ]            Previous / next anchor on the selected track
 N / P            Next / previous review issue (gap, occlusion, seed-only)
+G                Frame worth checking next (RIPTIDE's amber triangle)
+D                Divide the selected track: daughters start on this frame
 
 MOUSE
 Wheel            ±1 frame
@@ -27,7 +29,7 @@ Ctrl+wheel       Zoom the image (or the timeline when over the slider)
 Right-drag       Pan
 Shift+click      Switch the active track
 Ctrl+click       Toggle track multi-select
-Esc              Cancel trim or close Help
+Esc              Cancel trim, stop adding daughters, or close Help
 
 REVIEW
 N and P walk problems on the selected track, or every track if none is

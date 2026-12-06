@@ -16,18 +16,54 @@ class TrackingParametersTest {
             assertEquals(label, TrackingParameters.correctionMethodLabel(
                 TrackingParameters.correctionMethodId(label)));
         }
-        assertEquals("anchortrack", TrackingParameters.correctionMethodId("AnchorTrack"));
-        assertEquals("AnchorTrack", TrackingParameters.correctionMethodLabel("anchortrack"));
         assertEquals("Blob-Assisted", TrackingParameters.correctionMethodLabel("blob_assisted"));
-        assertEquals("Full-Blend", TrackingParameters.correctionMethodLabel("no-such-method"));
-        assertEquals("full_blend", TrackingParameters.correctionMethodId(null));
+        assertEquals("Full-Blend (legacy)", TrackingParameters.correctionMethodLabel("full_blend"));
+        assertEquals("full_blend", TrackingParameters.correctionMethodId("Full-Blend (legacy)"));
+        assertEquals("Full-Blend", TrackingParameters.correctionMethodName("full_blend"));
+        assertEquals("RIPTIDE", TrackingParameters.correctionMethodName("riptide"));
+        assertEquals("riptide", TrackingParameters.correctionMethodId("RIPTIDE"));
+        assertEquals("RIPTIDE", TrackingParameters.correctionMethodLabel("riptide"));
+        assertEquals("riptide", TrackingParameters.correctionMethodId(null));
         assertEquals(3, TrackingParameters.CORRECTION_METHOD_LABELS.length);
-        // Corridor-DP was removed: a config that still names it shows (and runs) as Full-Blend.
-        assertEquals("Full-Blend", TrackingParameters.correctionMethodLabel("corridor_dp"));
+        assertEquals("RIPTIDE", TrackingParameters.CORRECTION_METHOD_LABELS[0], "the default style is listed first");
+        // Removed styles and unknown values show and run as RIPTIDE.
+        assertEquals("RIPTIDE", TrackingParameters.correctionMethodLabel("corridor_dp"));
+        assertEquals("RIPTIDE", TrackingParameters.correctionMethodLabel("no-such-method"));
+        assertEquals("riptide", TrackingParameters.normalizeCorrectionMethod(" corridor_dp "));
+        assertEquals("full_blend", TrackingParameters.normalizeCorrectionMethod("full_blend"));
+        assertEquals("riptide", TrackingParameters.normalizeCorrectionMethod(null));
     }
 
     @Test
-    void readsAnchorTrackSuggestionFromServerReply() {
+    void savedStylesMoveToRiptideOnce() {
+        java.util.Properties keptDefault = new java.util.Properties();
+        keptDefault.setProperty("correction.method", "full_blend");
+        assertTrue(TrackingParameters.migrateCorrectionMethod(keptDefault));
+        assertEquals("riptide", keptDefault.getProperty("correction.method"));
+        assertFalse(TrackingParameters.migrateCorrectionMethod(keptDefault), "the move happens once");
+
+        // After the move, a user who picks Full-Blend again keeps it.
+        keptDefault.setProperty("correction.method", "full_blend");
+        assertFalse(TrackingParameters.migrateCorrectionMethod(keptDefault));
+        assertEquals("full_blend", keptDefault.getProperty("correction.method"));
+
+        java.util.Properties removed = new java.util.Properties();
+        removed.setProperty("correction.method", "corridor_dp");
+        assertTrue(TrackingParameters.migrateCorrectionMethod(removed));
+        assertEquals("riptide", removed.getProperty("correction.method"));
+
+        java.util.Properties blob = new java.util.Properties();
+        blob.setProperty("correction.method", "blob_assisted");
+        assertTrue(TrackingParameters.migrateCorrectionMethod(blob));
+        assertEquals("blob_assisted", blob.getProperty("correction.method"), "a deliberate choice is kept");
+
+        java.util.Properties fresh = new java.util.Properties();
+        assertTrue(TrackingParameters.migrateCorrectionMethod(fresh));
+        assertEquals("riptide", fresh.getProperty("correction.method"));
+    }
+
+    @Test
+    void readsSuggestedFrameFromServerReply() {
         assertEquals(42, TrackingParameters.suggestedFrame(
             new org.json.JSONObject("{\"status\":\"ok\",\"suggested_frame\":42}")));
         assertNull(TrackingParameters.suggestedFrame(new org.json.JSONObject("{\"status\":\"ok\"}")));
@@ -36,26 +72,16 @@ class TrackingParametersTest {
     }
 
     @Test
-    void readsAnchorTrackSuggestionFromWrapperOutput() {
+    void readsSuggestedFrameFromWrapperOutput() {
         // What run_persistent_tracking prints: log lines, then the server's JSON reply.
         String output = "[INFO] Sending track_anchors\n"
             + "{\n  \"status\": \"ok\",\n  \"elapsed_time\": \"0.178s\",\n"
-            + "  \"correction_method\": \"anchortrack\",\n  \"suggested_frame\": 37\n}\n";
+            + "  \"correction_method\": \"riptide\",\n  \"suggested_frame\": 37\n}\n";
         assertEquals(37, TrackingParameters.parseSuggestedFrame(output));
         assertEquals(5, TrackingParameters.parseSuggestedFrame(
             "{\"suggested_frame\": 2}\n{\"suggested_frame\":5}"), "last reply wins");
         assertNull(TrackingParameters.parseSuggestedFrame("{\n  \"status\": \"ok\"\n}"));
         assertNull(TrackingParameters.parseSuggestedFrame(null));
-    }
-
-    @Test
-    void objectRadiusIsClampedAndDefaulted() {
-        assertEquals(3.0, TrackingParameters.normalizeObjectRadius(null));
-        assertEquals(3.0, TrackingParameters.normalizeObjectRadius("abc"));
-        assertEquals(3.0, TrackingParameters.normalizeObjectRadius("NaN"));
-        assertEquals(1.0, TrackingParameters.normalizeObjectRadius("0"));
-        assertEquals(50.0, TrackingParameters.normalizeObjectRadius("1e9"));
-        assertEquals(4.5, TrackingParameters.normalizeObjectRadius(" 4.5 "));
     }
 
     @Test

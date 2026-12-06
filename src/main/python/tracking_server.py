@@ -6,9 +6,9 @@ macOS and Linux) and gets one JSON reply.
 
 - Optical flow: DIS (OpenCV) on the CPU, computed once per video or clip and
   kept in memory (float16 for large clips), optionally cached to .npz files.
-- Tracks: Full-Blend (flow from each anchor, blended), Blob-Assisted (snaps to
-  bright spots) and AnchorTrack (global path that also matches the object's
-  appearance at the anchors).
+- Tracks: RIPTIDE (the default: flow chains locked onto the clicked pattern,
+  spliced where they agree), Full-Blend (legacy: flow from each anchor,
+  blended) and Blob-Assisted (Full-Blend that also snaps to bright spots).
 - Formats: TIFF stacks and AVI videos.
 """
 
@@ -551,6 +551,18 @@ class MemoryMappedVideoAccessor:
         
         return patch
     
+    def as_array(self):
+        """The clip as a plain (T, H, W) or (T, H, W, C) array view, or None.
+
+        Available when frames need no resizing (a memory-mapped TIFF or a video
+        already held in memory). Indexing the view reads only the pixels asked
+        for, without the per-call cost of get_patch.
+        """
+        if self._needs_resize:
+            return None
+        data = self._video_array if self._video_array is not None else self._memmap
+        return None if data is None else np.asarray(data)
+
     def close(self):
         """Close the TIFF file handle."""
         if self._tiff is not None:
@@ -651,11 +663,49 @@ def _clamp_xy(x, y, W, H):
     return int(np.clip(round(x), 0, W-1)), int(np.clip(round(y), 0, H-1))
 
 
-def _request_flag(value):
-    """Boolean request field; accepts true/false, 1/0 and their string forms."""
-    if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
-    return bool(value)
+# Correction styles (request field "correction_method"). RIPTIDE is the default;
+# Full-Blend is the legacy style and Blob-Assisted adds blob snapping to it.
+CORRECTION_STYLES = ("riptide", "full_blend", "blob_assisted")
+DEFAULT_CORRECTION_STYLE = "riptide"
+
+
+def _correction_style(request):
+    """The correction style a tracking request runs with.
+
+    A missing style runs as RIPTIDE. A style this engine no longer has (removed
+    ones such as "corridor_dp", or an unknown name) also runs as RIPTIDE, with
+    one line in the log. Requests from older clients, and batch requests they
+    saved, may also carry object_radius and crop_detection, settings of a
+    removed style; nothing reads them, so such requests run as usual.
+    """
+    value = request.get("correction_method")
+    style = "" if value is None else str(value).strip()
+    if not style:
+        return DEFAULT_CORRECTION_STYLE
+    if style in CORRECTION_STYLES:
+        return style
+    print(f"Correction style '{style}' is no longer available; using RIPTIDE.", file=sys.stderr)
+    return DEFAULT_CORRECTION_STYLE
+
+
+def _suggest_range(spec, frame_start):
+    """Clip-local (first, last) frames a track keeps, from a request or a batch track spec.
+
+    RIPPLE sends suggest_first and suggest_last (global, 0-indexed, inclusive) for a
+    trimmed track and for the mother or a daughter of a cell division, so that RIPTIDE's
+    "check this frame next" falls on a frame the track has. None when not given.
+    """
+    first = spec.get("suggest_first")
+    last = spec.get("suggest_last")
+    if first is None and last is None:
+        return None
+    try:
+        offset = int(frame_start or 0)
+        lo = None if first is None else int(first) - offset
+        hi = None if last is None else int(last) - offset
+    except (TypeError, ValueError):
+        return None
+    return lo, hi
 
 
 def _normalize_blob_search_radius(value, default=15):
@@ -1229,9 +1279,9 @@ class TrackingServer:
         # Key: (video_path, target_width, target_height) -> MemoryMappedVideoAccessor
         self._video_accessor_cache = {}
         self._video_accessor_cache_path = None  # Track which video is cached
-        # AnchorTrack keeps one clip's frames and solver caches between requests
-        self._anchortrack_context = None
-        self._anchortrack_context_key = None
+        # RIPTIDE keeps one clip's solver caches (and its frame reader) between requests
+        self._riptide_context = None
+        self._riptide_context_key = None
     
     def is_cancelled(self):
         """Check if the current operation has been cancelled."""
@@ -1273,7 +1323,7 @@ class TrackingServer:
             self.flow_cache.clear()
             self.video_metadata.clear()
             self._clear_video_accessor_cache()
-            self._release_anchortrack_context()
+            self._release_riptide_context()
             gc.collect()
         
         self._current_video_path = new_video_path
@@ -1366,57 +1416,84 @@ class TrackingServer:
         self._video_accessor_cache.clear()
         self._video_accessor_cache_path = None
         # Same policy as the accessors: only one clip's frames stay in memory.
-        self._release_anchortrack_context()
+        self._release_riptide_context()
 
-    def _release_anchortrack_context(self):
-        """Drop AnchorTrack's cached frames (called on clip/video switch and memory clears)."""
-        if getattr(self, "_anchortrack_context", None) is not None:
-            print("  Releasing AnchorTrack frame cache", file=sys.stderr)
-        self._anchortrack_context = None
-        self._anchortrack_context_key = None
-
-    def _anchortrack_builder(self, request, video_path, flows, flow_scale, input_H, input_W,
-                             frame_start, frame_end, cancel_check):
-        """AnchorTrack builder for this clip, reusing the cached context when possible.
-
-        The context holds the clip's frames and the solver's caches, so a new
-        click only recomputes the segments next to it. It is rebuilt when the
-        clip, the flow, or the object radius changes.
-        """
-        import anchortrack_builder
-
-        object_radius = anchortrack_builder.normalize_object_radius(
-            request.get("object_radius", anchortrack_builder.DEFAULT_OBJECT_RADIUS))
-        crop_detection = _request_flag(request.get("crop_detection", False))
-        key = (os.path.abspath(video_path), frame_start, frame_end, int(input_H), int(input_W),
-               id(flows), tuple(flows.shape), float(flow_scale), object_radius, crop_detection)
-        context = self._anchortrack_context
-        if context is None or self._anchortrack_context_key != key:
-            self._release_anchortrack_context()
-            cache_video = request.get("cache_video", False)
-            print(f"  AnchorTrack: loading clip frames ({input_W}x{input_H}, "
-                  f"object radius {object_radius:g} px, "
-                  f"blob search {'window only' if crop_detection else 'whole frame'})", file=sys.stderr)
-            t0 = _pc()
-            accessor = self._get_or_create_video_accessor(
-                video_path, int(input_W), int(input_H), use_cache=cache_video,
-                frame_start=frame_start, frame_end=frame_end)
+    def _release_riptide_context(self):
+        """Drop RIPTIDE's cached chains and close its frame reader (clip/video switch, memory clears)."""
+        context = getattr(self, "_riptide_context", None)
+        if context is not None:
+            print("  Releasing RIPTIDE cache", file=sys.stderr)
             try:
-                frames = anchortrack_builder.load_gray_frames(
-                    accessor, int(input_H), int(input_W), cancel_check=cancel_check)
-            finally:
-                if not cache_video:
-                    accessor.close()
-            context = anchortrack_builder.AnchorTrackContext(
-                frames, flows, flow_scale=flow_scale, object_radius=object_radius,
-                cancel_check=cancel_check, crop_detection=crop_detection)
-            del frames
-            self._anchortrack_context = context
-            self._anchortrack_context_key = key
-            print(f"  AnchorTrack: ready in {_pc() - t0:.2f}s", file=sys.stderr)
-        else:
-            context.set_cancel_check(cancel_check)
-        return anchortrack_builder.AnchorTrackBuilder(context, input_dims=(int(input_H), int(input_W)))
+                context["reader"].close()
+            except Exception as e:
+                print(f"  Warning: failed to close RIPTIDE frame reader: {e}", file=sys.stderr)
+        self._riptide_context = None
+        self._riptide_context_key = None
+
+    def _riptide_clip(self, video_path, flows, flow_scale, input_H, input_W, frame_start, frame_end):
+        """Frames and flow of the clip for RIPTIDE, plus the object to close when done.
+
+        RIPTIDE reads a small window per frame. Uncompressed TIFF stacks are read
+        straight from the file, a few rows at a time, so nothing is loaded up front.
+        Other videos (compressed TIFF, AVI, or a resized working copy) go through the
+        video accessor, which memory-maps the file or holds it in memory.
+        """
+        import riptide
+
+        T = int(flows.shape[0]) + 1
+        first = 0 if frame_start is None else max(0, int(frame_start))
+        if not str(video_path).lower().endswith('.avi'):
+            reader = None
+            try:
+                reader = video_batch.TiffFrameReader(video_path)
+                if (reader.mode == "contiguous" and (reader.height, reader.width) == (input_H, input_W)
+                        and first + T <= reader.num_frames):
+                    clip = riptide.Clip(T, input_H, input_W,
+                                        lambda t, y0, y1, x0, x1: reader.read_window(first + t, y0, y1, x0, x1),
+                                        flows, flow_scale)
+                    return clip, reader
+                reader.close()
+            except Exception:
+                if reader is not None:
+                    reader.close()
+        accessor = MemoryMappedVideoAccessor(video_path, input_W, input_H, frame_start, frame_end)
+        try:
+            frames = accessor.as_array()
+            if frames is not None and frames.shape[1:3] == (input_H, input_W):
+                clip = riptide.Clip.from_array(frames, flows, flow_scale)
+            else:
+                clip = riptide.Clip.from_accessor(accessor, input_H, input_W, flows, flow_scale)
+        except Exception:
+            accessor.close()
+            raise
+        return clip, accessor
+
+    def _riptide_builder(self, video_path, flows, flow_scale, input_H, input_W,
+                         frame_start, frame_end, cancel_check):
+        """RIPTIDE builder for this clip, reusing the cached solver when possible.
+
+        The solver caches every chain under the click it starts from, so a new click
+        only computes the two chains that leave it. The cache is rebuilt when the clip
+        or the flow changes.
+        """
+        import riptide
+
+        input_H, input_W = int(input_H), int(input_W)
+        key = (os.path.abspath(video_path), frame_start, frame_end, input_H, input_W,
+               tuple(flows.shape), float(flow_scale))
+        context = self._riptide_context
+        # The flow is matched by identity, and the context keeps the object it was built
+        # on: an id() in the key could match a new flow allocated where a freed one was
+        # (the float16 wrapper is not referenced by the solver, which reads its raw array).
+        if context is None or self._riptide_context_key != key or context["flows"] is not flows:
+            self._release_riptide_context()
+            clip, reader = self._riptide_clip(video_path, flows, flow_scale, input_H, input_W,
+                                              frame_start, frame_end)
+            context = {"solver": riptide.Riptide(clip), "reader": reader, "flows": flows}
+            self._riptide_context = context
+            self._riptide_context_key = key
+        context["solver"].cancel_check = cancel_check
+        return riptide.RiptideBuilder(context["solver"], input_dims=(input_H, input_W))
 
     def _get_or_create_video_accessor(self, video_path, target_width, target_height, use_cache=True,
                                       frame_start=None, frame_end=None):
@@ -1990,6 +2067,8 @@ class TrackingServer:
         self.flow_cache.clear()
         self.video_metadata.clear()
         self._current_video_path = None
+        # RIPTIDE's cache holds the old flow and keeps the old video file open.
+        self._release_riptide_context()
         gc.collect()
         if HAS_PSUTIL:
             print(f"   System memory: {psutil.virtual_memory().available / (1024**3):.1f} GB available")
@@ -2002,6 +2081,8 @@ class TrackingServer:
             print(f"🧹 Clearing {freed:.0f} MB flow cache (RAM)")
         self.flow_cache.clear()
         self.video_metadata.clear()
+        # RIPTIDE's cache holds the flow too; the next flow would not be built on it anyway.
+        self._release_riptide_context()
         gc.collect()
         return {"status": "ok", "message": f"Cleared {freed:.0f} MB flow cache", "flow_cache_freed_mb": freed}
 
@@ -3227,12 +3308,14 @@ class TrackingServer:
     def _propagate_track(self, request):
         """Propagate track bidirectionally from seed point.
         
-        Supports two propagation modes:
-        1. Pure optical flow (default): Fast, follows flow vectors directly
-        2. Blob detection mode: Combines flow with blob detection for refined tracking
+        The correction style decides how (see _correction_style):
+        1. RIPTIDE (default): one pattern-locked chain in each direction from the seed
+        2. Full-Blend or Blob-Assisted: pure optical flow, or, with use_blob_detection,
+           flow combined with blob detection for refined tracking
         """
         # Check for cancellation before starting
         self._check_cancelled("Track propagation")
+        correction_method = _correction_style(request)
         
         video_path = request["video_path"]
         seed_x = request["seed_x"]
@@ -3286,22 +3369,22 @@ class TrackingServer:
             print(f"  Input dims: {input_dims[1]}x{input_dims[0]}")
 
         suggested_frame = None
-        if request.get("correction_method") == "anchortrack":
-            # AnchorTrack from a single click: solve the whole clip around the seed.
+        if correction_method == "riptide":
+            # RIPTIDE from a single click: one pattern-locked chain in each direction.
             if input_dims:
                 input_H, input_W = input_dims
             else:
                 input_H, input_W = flows.shape[1] * flow_scale, flows.shape[2] * flow_scale
-            print("  Propagation method: AnchorTrack", file=sys.stderr)
+            print("  Propagation method: RIPTIDE", file=sys.stderr)
             t_start = time.time()
-            builder = self._anchortrack_builder(
-                request, video_path, flows, flow_scale, input_H, input_W,
+            builder = self._riptide_builder(
+                video_path, flows, flow_scale, input_H, input_W,
                 frame_start, frame_end, lambda: self._check_cancelled("Track propagation"))
-            track = builder.build_track([(seed_frame, float(seed_x), float(seed_y))])
+            track = builder.build_track([(seed_frame, float(seed_x), float(seed_y))],
+                                        suggest_range=_suggest_range(request, frame_start))
             if builder.last_suggestion is not None:
                 suggested_frame = video_batch.to_global_frame(builder.last_suggestion, frame_start)
-            print(f"  ✓ AnchorTrack propagation completed in {time.time() - t_start:.2f}s",
-                  file=sys.stderr)
+            print(f"  ✓ RIPTIDE propagation completed in {time.time() - t_start:.2f}s", file=sys.stderr)
         elif use_blob_detection:
             # Use cached video accessor for blob detection (if caching enabled)
             # This avoids expensive re-initialization for AVI and mixed-memmappable TIFFs
@@ -3351,10 +3434,11 @@ class TrackingServer:
         return response
     
     def _optimize_track(self, request):
-        """Optimize track with anchors using flow-based segment blending.
+        """Optimize track with anchors.
         
-        Correction methods: "full_blend" (default; flow from each anchor, blended),
-        "blob_assisted" (also snaps to bright spots) and "anchortrack".
+        Correction methods: "riptide" (default; pattern-locked chains from every
+        anchor, spliced where they agree), "full_blend" (flow from each anchor,
+        blended) and "blob_assisted" (also snaps to bright spots).
         """
         # Check for cancellation before starting
         self._check_cancelled("Track optimization")
@@ -3373,8 +3457,8 @@ class TrackingServer:
             output_path = os.path.join(output_path, f"{base_name}_annotations.json")
         
         
-        # Correction method: "full_blend" (default), "blob_assisted" or "anchortrack"
-        correction_method = request.get("correction_method", "full_blend")
+        # Correction method: "riptide" (default), "full_blend" or "blob_assisted"
+        correction_method = _correction_style(request)
         
         
         # Blob detection parameters (only used for blob_assisted mode)
@@ -3420,7 +3504,7 @@ class TrackingServer:
         
         # Build optimized track
         start_time = _pc()
-        suggested_frame = None  # AnchorTrack: the frame worth checking next
+        suggested_frame = None  # RIPTIDE: the frame worth checking next
         
         cancel_check = lambda: self._check_cancelled("Track optimization")
 
@@ -3456,14 +3540,13 @@ class TrackingServer:
             finally:
                 if not cache_video:
                     video_accessor.close()
-        elif correction_method == "anchortrack":
-            # AnchorTrack: global path solver that also matches the object's appearance
-            print(f"Optimizing track with {len(anchors)} anchor points (AnchorTrack)", file=sys.stderr)
+        elif correction_method == "riptide":
+            # RIPTIDE: pattern-locked chains from every click, spliced where they agree
+            print(f"Optimizing track with {len(anchors)} anchor points (RIPTIDE)", file=sys.stderr)
             print(f"  Anchor range: frame {first_frame} to frame {last_frame}", file=sys.stderr)
-            builder = self._anchortrack_builder(
-                request, video_path, flows, flow_scale, input_H, input_W,
-                frame_start, frame_end, cancel_check)
-            track = builder.build_track(anchors)
+            builder = self._riptide_builder(
+                video_path, flows, flow_scale, input_H, input_W, frame_start, frame_end, cancel_check)
+            track = builder.build_track(anchors, suggest_range=_suggest_range(request, frame_start))
             stats = builder.get_cache_stats()
             if builder.last_suggestion is not None:
                 suggested_frame = video_batch.to_global_frame(builder.last_suggestion, frame_start)
@@ -3508,7 +3591,7 @@ class TrackingServer:
         return response
 
     def _optimize_tracks(self, request):
-        """Optimize multiple tracks in a single pass using flow-based segment blending."""
+        """Optimize multiple tracks in a single pass, with one builder for the whole clip."""
         # Check for cancellation before starting
         self._check_cancelled("Track optimization")
 
@@ -3527,8 +3610,8 @@ class TrackingServer:
                 base_name = os.path.splitext(os.path.basename(video_path))[0]
             output_path = os.path.join(output_path, f"{base_name}_annotations.json")
         
-        # Correction method: "full_blend" (default), "blob_assisted" or "anchortrack"
-        correction_method = request.get("correction_method", "full_blend")
+        # Correction method: "riptide" (default), "full_blend" or "blob_assisted"
+        correction_method = _correction_style(request)
         blob_search_radius = _normalize_blob_search_radius(request.get("blob_search_radius", 15))
         blob_radius = request.get("blob_radius", 5.0)
         cache_video = request.get("cache_video", False)  # Whether to cache video in memory
@@ -3569,13 +3652,12 @@ class TrackingServer:
         video_accessor = None
         flow_blend_builder = None
         flow_blob_builder = None
-        anchortrack_builder_ = None
+        solver_builder_ = None
         
-        if correction_method == "anchortrack":
-            print("Batch optimization using AnchorTrack", file=sys.stderr)
-            anchortrack_builder_ = self._anchortrack_builder(
-                request, video_path, flows, flow_scale, input_H, input_W,
-                frame_start, frame_end, cancel_check)
+        if correction_method == "riptide":
+            print("Batch optimization using RIPTIDE", file=sys.stderr)
+            solver_builder_ = self._riptide_builder(
+                video_path, flows, flow_scale, input_H, input_W, frame_start, frame_end, cancel_check)
         elif correction_method == "blob_assisted":
             # Blob-assisted: use cached video accessor for blob detection (if caching enabled)
             print(f"Batch optimization using blob-assisted correction", file=sys.stderr)
@@ -3616,8 +3698,8 @@ class TrackingServer:
                 anchors = (video_batch.validated_local_anchors(
                     anchors_json, frame_start, T, f"Track '{track_id}'") if anchors_json else [])
 
-                if anchortrack_builder_ is not None:
-                    method_name = "AnchorTrack"
+                if solver_builder_ is not None:
+                    method_name = "RIPTIDE"
                 elif correction_method == "blob_assisted":
                     method_name = "blob-assisted"
                 else:
@@ -3627,12 +3709,13 @@ class TrackingServer:
                 start_time = _pc()
                 suggested_frame = None
                 if anchors:
-                    if anchortrack_builder_ is not None:
-                        track_np = anchortrack_builder_.build_track(anchors)
-                        stats = anchortrack_builder_.get_cache_stats()
-                        if anchortrack_builder_.last_suggestion is not None:
+                    if solver_builder_ is not None:
+                        track_np = solver_builder_.build_track(
+                            anchors, suggest_range=_suggest_range(track_spec, frame_start))
+                        stats = solver_builder_.get_cache_stats()
+                        if solver_builder_.last_suggestion is not None:
                             suggested_frame = video_batch.to_global_frame(
-                                anchortrack_builder_.last_suggestion, frame_start)
+                                solver_builder_.last_suggestion, frame_start)
                     elif flow_blob_builder is not None:
                         # Blob-assisted flow blend
                         track_np = flow_blob_builder.build_track(anchors)

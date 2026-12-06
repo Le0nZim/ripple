@@ -28,21 +28,92 @@ CORRECTION STYLES
 Correction Style (Track Refinement) sets how RIPPLE fills the frames
 between your clicks:
 
-Full-Blend  Follows the optical flow forward from one click and back
-  from the next, and blends the two. The default and the recommended
-  style: each update takes well under a second.
-Blob-Assisted  Like Full-Blend, but snaps to detected bright spots
-  near the predicted position. For particle-like objects.
+RIPTIDE  The default. From each of your clicks it follows the optical
+  flow and, on every frame, moves the point to the place that best
+  matches what you clicked, so the track does not drift off small or
+  fast objects. It learns from your corrections how far to trust the
+  flow. On tracks where the image does not help (large cells that
+  change shape), it gives the same result as Full-Blend. It has no
+  settings. After each update an amber triangle under the timeline
+  marks the frame most worth checking: press G to go there, then click
+  the object if the track is off, or move on.
+Full-Blend (legacy)  Follows the optical flow forward from one click
+  and back from the next, and blends the two paths. It was the default
+  before version 1.3. It never looks at the image, so it needs more
+  corrections on small or fast objects.
+Blob-Assisted  Like Full-Blend, but moves each point to the nearest
+  detected bright spot. For particle-like objects.
+
+In RIPPLE's benchmark of 20 videos with 140 tracks, a track needed
+25% fewer corrections with RIPTIDE than with Full-Blend to reach the
+same accuracy (an average position precision of 0.90), and an update
+took about as long (a median of 69 ms against 63 ms).
 
 FINISH A TRACK
 
-Mark a track complete with its check mark. RIPPLE then offers to trim
-the start and end and to mark occlusions:
+Click the check mark on a track's card. RIPPLE asks how to finish it:
 
-- Out of Plane: the object left the focal plane (no position is
-  guessed).
-- Object Occlusion: the object is hidden behind another one.
-- Low-Quality Tracking: frames you do not trust, excluded from analysis.
+- Trim start or end: drag the green handle on the timeline to the
+  first frame to keep and the red handle to the last one, then click
+  Apply trim. Use it, for example, for a cell that appears late or
+  leaves the field of view. The trim stays when you correct the track
+  later; a correction outside the kept frames extends the track to
+  that frame, and Ctrl+Z undoes a trim.
+- Mark occlusions: mark frames where the object is hidden:
+  - Out of Plane: the object left the focal plane (no position is
+    guessed).
+  - Object Occlusion: the object is hidden behind another one.
+  - Low-Quality Tracking: frames you do not trust, excluded from
+    analysis.
+- Mark complete: lock the track as it is.
+
+You can also trim a track at any time: right-click its card and choose
+Trim start or end.
+
+CELL DIVISIONS
+
+When a cell divides, go to the first frame on which the two daughter
+cells are separate, select the mother's track and press D (or
+right-click its card and choose Divide). The mother's track then ends
+on the frame before, and RIPPLE asks for the two daughters:
+
+- Click the daughters: click each daughter cell. RIPPLE creates a
+  track for each one, starting on the division frame.
+- Choose existing tracks: use two tracks you already have, for example
+  tracks imported from another tracker.
+
+Each daughter's card shows "from" and the mother's name, and the
+mother's card shows "divides". Saved files keep the links (column
+parent_track_id in CSV files), the TrackMate export stores each
+division as a branch, and the CTC export writes them to man_track.txt.
+Right-click a daughter and choose Remove the link to its mother to
+undo a link. Esc stops adding daughters.
+
+FIX LINKS BETWEEN TRACKS
+
+Right-click a track's card for these edits, which use the current
+frame:
+
+Split  The track ends on the frame before, and a new track continues
+  from this frame. Use it when a track jumped to another object.
+Join  A later track becomes the continuation of this one. RIPPLE
+  tracks the frames between the two parts.
+Swap  From this frame on, this track and another one exchange their
+  positions. Use it when two tracks switched objects.
+
+These edits work in videos that are not split into clips. Ctrl+Z
+undoes each of them.
+
+START FROM ANOTHER TRACKER'S TRACKS
+
+File > Import tracks from another tracker (CTC format) reads
+res_track.txt or man_track.txt together with the label images next to
+it (mask000.tif or man_track000.tif and so on). HOCT and most cell
+trackers can write this format. Each cell becomes a track through its
+centroids, and divisions become mother links. Every imported position
+is an anchor, so a click corrects only the frame you click on. Use
+Split, Join, Swap and Divide where the other tracker linked the wrong
+cells.
 
 CLIP MODE
 

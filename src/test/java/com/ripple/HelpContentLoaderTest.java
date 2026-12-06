@@ -24,7 +24,8 @@ class HelpContentLoaderTest {
     @Test
     void helpMentionsTheFeaturesNewUsersAskAbout() {
         String all = String.join(" ", HelpContentLoader.loadAllHelpContent().values()).replaceAll("\\s+", " ");
-        for (String topic : new String[]{"Full-Blend", "Update",
+        for (String topic : new String[]{"RIPTIDE", "Full-Blend (legacy)", "Divide", "Trim start or end",
+                "Import tracks from another tracker", "man_track.txt", "Update",
                 "Tools > Restart tracking engine", "quickstart.bat", "Download ZIP", "autosave",
                 "Interactive tutorial", "TrackMate", "Track statistics", "Check tracks for problems",
                 "Set scale and frame interval", "Annotation activity", "ripple_activity.py"}) {

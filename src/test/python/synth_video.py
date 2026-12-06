@@ -1,22 +1,31 @@
-"""Synthetic microscopy videos with exact ground-truth tracks.
+"""Synthetic microscopy videos with exact ground-truth tracks, and the APP score (test helpers).
 
-Four regimes loosely modelled on the datasets in the RIPPLE paper:
+Two regimes loosely modelled on the datasets in the RIPPLE paper:
 
   pinned  - tethered tissue, small periodic contraction (easy for optical flow)
   neural  - dense GCaMP-like blobs that blink, in smoothly deforming tissue
-  freely  - whole animal swims: sudden contraction pulses, big jumps + rotation
-  sperm   - small fast particles on circular, wobbling paths over static background
 
-These are NOT the paper's data. They exist so both trackers can be compared on
-identical inputs with known answers. Real-data performance must be checked
-separately.
+These are NOT the paper's data. They exist so the correction styles can be compared on
+identical inputs with known answers. Real-data performance must be checked separately.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
+
+THRESHOLDS = (1, 2, 4, 8, 16)
+
+
+def app(gt: np.ndarray, pred: np.ndarray, thresholds=THRESHOLDS) -> float:
+    """Average point precision, as in paper_code/common/ripple_io.py: the fraction of frames
+    within tau px, averaged over tau in {1, 2, 4, 8, 16}. Returns 0..1."""
+    d = np.linalg.norm(np.asarray(gt, float) - np.asarray(pred, float), axis=-1)
+    d = d[np.isfinite(d)]
+    if d.size == 0:
+        return 0.0
+    return float(np.mean([np.mean(d <= t) for t in thresholds]))
 
 
 @dataclass
@@ -24,8 +33,6 @@ class SynthVideo:
     name: str
     frames: np.ndarray            # (T, H, W) float32 in [0, 1]
     tracks: np.ndarray            # (N, T, 2) float32 ground-truth (x, y)
-    object_radius: float          # approximate blob radius in px
-    meta: dict = field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------------
@@ -42,7 +49,7 @@ def _texture(rng, H, W, scales=(12, 4), amps=(1.0, 0.5)):
 
 
 def _render_blobs(H, W, xy, sigma, amp):
-    """Render isotropic gaussians at sub-pixel positions (vectorised by tile)."""
+    """Render isotropic gaussians at sub-pixel positions."""
     img = np.zeros((H, W), np.float32)
     r = int(np.ceil(3.5 * float(np.max(sigma))))
     yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
@@ -161,7 +168,7 @@ def make_pinned(seed=0, T=200, H=256, W=256, n_tracks=8):
     scale = 1 + 0.03 * np.sin(2 * np.pi * t / 40)
     warp = _Warp(rng, H, W, T, trans, rot, scale, 3, 2.0, 50)
     frames, pos, ok = _tissue_video(rng, H, W, T, warp, 60, 2.5, 0.0, 400, 0.02, 0.5, 20)
-    return SynthVideo("pinned", frames, _pick_tracks(rng, pos, ok, n_tracks), 3.5)
+    return SynthVideo("pinned", frames, _pick_tracks(rng, pos, ok, n_tracks))
 
 
 def make_neural(seed=0, T=200, H=256, W=256, n_tracks=8):
@@ -173,66 +180,10 @@ def make_neural(seed=0, T=200, H=256, W=256, n_tracks=8):
     scale = 1 + 0.06 * np.sin(2 * np.pi * t / 55)
     warp = _Warp(rng, H, W, T, drift, rot, scale, 4, 4.0, 35)
     frames, pos, ok = _tissue_video(rng, H, W, T, warp, 180, 2.2, 0.02, 120, 0.04, 0.35, 20)
-    return SynthVideo("neural", frames, _pick_tracks(rng, pos, ok, n_tracks), 3.0)
+    return SynthVideo("neural", frames, _pick_tracks(rng, pos, ok, n_tracks))
 
 
-def make_freely(seed=0, T=200, H=256, W=256, n_tracks=8):
-    rng = np.random.default_rng(seed)
-    # swim pulses: every ~30 frames a 5-frame contraction with a big jump
-    period = 30
-    trans = np.zeros((T, 2), np.float32)
-    rot = np.zeros(T, np.float32)
-    scale = np.ones(T, np.float32)
-    v = np.zeros(2, np.float32)
-    heading = rng.uniform(0, 2 * np.pi)
-    th = 0.0
-    for t in range(1, T):
-        ph = t % period
-        if ph == 0:
-            heading += rng.normal(0, 1.2)
-        if ph < 5:
-            v = 7.0 * np.array([np.cos(heading), np.sin(heading)], np.float32)
-            th += rng.normal(0, 0.03)
-        else:
-            v *= 0.75
-        p = trans[t - 1] + v
-        trans[t] = np.clip(p, -45, 45)                   # keep animal roughly in view
-        rot[t] = th
-        scale[t] = 1 - 0.12 * np.sin(np.pi * ph / 5) if ph < 5 else 1.0
-    warp = _Warp(rng, H, W, T, trans, rot, scale, 3, 3.0, 30)
-    frames, pos, ok = _tissue_video(rng, H, W, T, warp, 90, 2.5, 0.01, 150, 0.03, 0.45, 15)
-    return SynthVideo("freely", frames, _pick_tracks(rng, pos, ok, n_tracks), 3.5)
-
-
-def make_sperm(seed=0, T=200, H=256, W=256, n_tracks=8, n_particles=18):
-    rng = np.random.default_rng(seed)
-    bg = 0.35 * _texture(rng, H, W, (20, 6), (1.0, 0.4))
-    pos = np.zeros((T, n_particles, 2), np.float32)
-    for i in range(n_particles):
-        R = rng.uniform(28, 55)
-        c = rng.uniform(R + 18, [W - R - 18, H - R - 18])
-        speed = rng.uniform(4.0, 7.0)                    # px / frame along the circle
-        w = speed / R * rng.choice([-1, 1])
-        a0 = rng.uniform(0, 2 * np.pi)
-        wob_a, wob_p = rng.uniform(1.0, 2.5), rng.uniform(3, 6)
-        drift = rng.normal(0, 0.15, 2)
-        for t in range(T):
-            a = a0 + w * t
-            r = R + wob_a * np.sin(2 * np.pi * t / wob_p)
-            pos[t, i] = c + drift * t + r * np.array([np.cos(a), np.sin(a)])
-    amp = rng.uniform(0.6, 1.0, n_particles)
-    frames = []
-    for t in range(T):
-        img = bg + _render_blobs(H, W, pos[t], 1.6, amp)
-        # faint motion-blurred tail opposite to direction of travel
-        tail = pos[t] - 0.5 * (pos[min(t + 1, T - 1)] - pos[t])
-        img += _render_blobs(H, W, tail, 2.2, 0.25 * amp)
-        frames.append(_noise(rng, img, 60, 0.05))
-    ok = np.all((pos[..., 0] > 12) & (pos[..., 0] < W - 12) & (pos[..., 1] > 12) & (pos[..., 1] < H - 12), 0)
-    return SynthVideo("sperm", _finish(frames), _pick_tracks(rng, pos, ok, n_tracks), 2.5)
-
-
-REGIMES = {"pinned": make_pinned, "neural": make_neural, "freely": make_freely, "sperm": make_sperm}
+REGIMES = {"pinned": make_pinned, "neural": make_neural}
 
 
 def make(name, seed=0, **kw):

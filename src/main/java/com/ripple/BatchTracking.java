@@ -16,6 +16,16 @@ final class BatchTracking {
 
     static JSONObject request(String videoPath, String videoName, VideoBatchPlan.ClipRange range,
                               List<String> trackIds, List<List<Anchor>> anchorsList, Properties config) {
+        return request(videoPath, videoName, range, trackIds, anchorsList, config, null);
+    }
+
+    /**
+     * @param trackRanges frames each track keeps (Trim, Divide), sent so that RIPTIDE's
+     *                    suggested frame lies on one of them; may be null
+     */
+    static JSONObject request(String videoPath, String videoName, VideoBatchPlan.ClipRange range,
+                              List<String> trackIds, List<List<Anchor>> anchorsList, Properties config,
+                              Map<String, int[]> trackRanges) {
         if (trackIds == null || anchorsList == null || trackIds.size() != anchorsList.size()) {
             throw new IllegalArgumentException("Each track must have an anchor list");
         }
@@ -29,22 +39,23 @@ final class BatchTracking {
                 }
                 anchors.put(new JSONObject().put("frame", anchor.frame).put("x", anchor.x).put("y", anchor.y));
             }
-            tracks.put(new JSONObject().put("track_id", trackIds.get(i)).put("anchors", anchors));
+            JSONObject track = new JSONObject().put("track_id", trackIds.get(i)).put("anchors", anchors);
+            int[] keep = trackRanges == null ? null : trackRanges.get(trackIds.get(i));
+            if (keep != null) {
+                track.put("suggest_first", keep[0]).put("suggest_last", keep[1]);
+            }
+            tracks.put(track);
         }
         JSONObject request = new JSONObject()
             .put("command", "optimize_tracks")
             .put("video_path", videoPath)
             .put("video_name", videoName)
             .put("tracks", tracks)
-            .put("correction_method", config.getProperty("correction.method", "full_blend"))
+            .put("correction_method", TrackingParameters.normalizeCorrectionMethod(
+                config.getProperty("correction.method")))
             .put("blob_search_radius", TrackingParameters.validateBlobSearchRadiusPixels(
                 config.getProperty("dis.blob.search.radius", "15"), 15))
-            .put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")))
-            .put("object_radius", TrackingParameters.normalizeObjectRadius(config.getProperty(
-                TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS,
-                String.valueOf(TrackingParameters.DEFAULT_OBJECT_RADIUS))))
-            .put("crop_detection", Boolean.parseBoolean(config.getProperty(
-                TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "false")));
+            .put("blob_radius", Double.parseDouble(config.getProperty("dis.blob.radius", "5.0")));
         if (range != null) {
             request.put("frame_start", range.startFrame).put("frame_end", range.endFrame);
         }

@@ -65,6 +65,7 @@ public final class InteractionLog implements AnnotationEvents.Listener {
     private static final Set<String> TRACK_CHANGING = new HashSet<>(Arrays.asList(
         AnnotationEvents.Type.VIDEO_OPENED, AnnotationEvents.Type.TRACK_CREATED, AnnotationEvents.Type.POINT_ADDED,
         AnnotationEvents.Type.TRACK_UPDATED, AnnotationEvents.Type.TRIM_APPLIED, AnnotationEvents.Type.OCCLUSION_SAVED,
+        AnnotationEvents.Type.TRACK_EDITED,
         AnnotationEvents.Type.TRACK_COMPLETED, AnnotationEvents.Type.TRACK_RESUMED, AnnotationEvents.Type.TRACKS_DELETED,
         AnnotationEvents.Type.UNDO, AnnotationEvents.Type.REDO, AnnotationEvents.Type.ANNOTATIONS_IMPORTED,
         AnnotationEvents.Type.CLIP_SWITCHED));

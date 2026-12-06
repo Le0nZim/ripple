@@ -31,10 +31,13 @@ public class Constants {
     public static final String FLOW_METHOD_DIS = "dis";
 
     // Correction method identifiers
+    /** RIPTIDE (the default): flow chains locked onto the clicked pattern, spliced where they agree. */
+    public static final String CORRECTION_METHOD_RIPTIDE = "riptide";
+    /** Full-Blend (legacy): flow from each click, cross-faded between clicks. */
     public static final String CORRECTION_METHOD_FULL_BLEND = "full_blend";
     public static final String CORRECTION_METHOD_BLOB_ASSISTED = "blob_assisted";
-    /** AnchorTrack: global path solver that also matches the object's appearance. */
-    public static final String CORRECTION_METHOD_ANCHORTRACK = "anchortrack";
+    /** The style a new installation, a missing setting or a removed style runs with. */
+    public static final String DEFAULT_CORRECTION_METHOD = CORRECTION_METHOD_RIPTIDE;
 
     private Constants() {
         // Utility class: constructor is private to prevent instantiation

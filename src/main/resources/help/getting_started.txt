@@ -49,10 +49,16 @@ Clip  A part of a long video. RIPPLE can split long videos so they fit
 
 WHAT TO TRY NEXT
 
+- After each update, an amber triangle under the timeline marks the
+  frame most worth checking. Press G to go there.
 - Bright, round objects (such as cells): try Correction Style
   Blob-Assisted, which snaps the track to detected bright spots.
-- Finished a track: mark it complete with the check mark in the track
-  list, then trim it or mark occlusions.
+- Cells that divide: select the mother's track on the first frame
+  with two daughters and press D (see Tracks & Corrections).
+- Tracks from another tracker, such as HOCT: File > Import tracks from
+  another tracker (CTC format), then correct them.
+- Finished a track: click the check mark on its card to trim it, mark
+  occlusions or lock it.
 - Problems: see Troubleshooting.
 
 THE SCREEN

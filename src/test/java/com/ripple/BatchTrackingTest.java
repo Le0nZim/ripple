@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.awt.Point;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
 
@@ -34,23 +35,34 @@ class BatchTrackingTest {
     }
 
     @Test
-    void anchorTrackSettingsReachTheServer() {
+    void correctionStyleReachesTheServer() {
         Properties config = new Properties();
-        config.setProperty("correction.method", Constants.CORRECTION_METHOD_ANCHORTRACK);
-        config.setProperty(TrackingParameters.KEY_ANCHORTRACK_OBJECT_RADIUS, "4.5");
+        config.setProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND);
         JSONObject request = BatchTracking.request("video.tif", "video", clip,
             List.of("cell"), List.of(List.of(new Anchor(10, 8, 9))), config);
-        assertEquals("anchortrack", request.getString("correction_method"));
-        assertEquals(4.5, request.getDouble("object_radius"), 1e-9);
-        assertFalse(request.getBoolean("crop_detection"));
-        config.setProperty(TrackingParameters.KEY_ANCHORTRACK_CROP_DETECTION, "true");
-        assertTrue(BatchTracking.request("video.tif", "video", clip, List.of("cell"),
-            List.of(List.of(new Anchor(10, 8, 9))), config).getBoolean("crop_detection"));
+        assertEquals("full_blend", request.getString("correction_method"));
+        assertFalse(request.has("object_radius"));
+        assertFalse(request.has("crop_detection"));
 
         JSONObject defaults = BatchTracking.request("video.tif", "video", clip,
             List.of("cell"), List.of(List.of(new Anchor(10, 8, 9))), new Properties());
-        assertEquals("full_blend", defaults.getString("correction_method"));
-        assertEquals(TrackingParameters.DEFAULT_OBJECT_RADIUS, defaults.getDouble("object_radius"), 1e-9);
+        assertEquals("riptide", defaults.getString("correction_method"), "RIPTIDE is the default");
+
+        config.setProperty("correction.method", "corridor_dp");
+        assertEquals("riptide", BatchTracking.request("video.tif", "video", clip, List.of("cell"),
+            List.of(List.of(new Anchor(10, 8, 9))), config).getString("correction_method"),
+            "a removed style runs as RIPTIDE");
+    }
+
+    @Test
+    void trackRangesTravelWithTheirTracks() {
+        JSONObject request = BatchTracking.request("video.tif", "video", clip, List.of("mother", "free"),
+            List.of(List.of(new Anchor(10, 8, 9)), List.of(new Anchor(11, 8, 9))), new Properties(),
+            Map.of("mother", new int[]{10, 12}));
+        JSONObject mother = request.getJSONArray("tracks").getJSONObject(0);
+        assertEquals(10, mother.getInt("suggest_first"));
+        assertEquals(12, mother.getInt("suggest_last"));
+        assertFalse(request.getJSONArray("tracks").getJSONObject(1).has("suggest_first"));
     }
 
     @Test

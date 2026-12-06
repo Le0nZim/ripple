@@ -74,14 +74,15 @@ Frames are 0-based everywhere in the log (RIPPLE shows them 1-based).
 | `review_jump` | `kind`, `direction`, `track`, `target` | jump to the next anchor, gap or flagged frame |
 | `occlusion_saved` | `track`, `segments` | hidden (occluded) frames are marked |
 | `trim_applied` | `track`, `start`, `end` | a track is trimmed |
+| `track_edited` | `operation` (`divide`, `split`, `join`, `swap`, `unlink`), `track`, and `frame`, `daughters`, `new_track`, `joined`, `other` or `mother` as they apply | a cell division or a link between tracks is edited |
 | `track_completed` | `track`, `time_ms`, `occluded_frames`, `batch` | ✓ (the annotator says the track is done) |
 | `track_resumed` | `track`, `had_occlusions` | a completed track is reopened |
 | `tracks_deleted` | `tracks`, `all` | tracks are deleted |
 | `label_set`, `note_set` | `track`, `label`; `track`, `chars` | a label or note changes (note text is not logged) |
 | `undo`, `redo` | `operation` (what was undone or redone) | undo or redo |
 | `annotations_saved` | `file`, `dir_hash`, `format`, `content`, `tracks` | tracks are saved |
-| `annotations_imported` | `tracks` | tracks are imported |
-| `exported` | `kind`, `file`, `dir_hash`, ... | TrackMate, NumPy, image, video or activity export |
+| `annotations_imported` | `tracks`; for tracks from another tracker also `format` (`ctc`) and `mother_links` | tracks are imported |
+| `exported` | `kind`, `file`, `dir_hash`, ... | TrackMate, CTC, NumPy, image, video or activity export |
 | `setting_changed` | `key`, `from`, `to` | a tracking setting changes |
 | `clip_switched` | `clip` | another clip of a split video is opened |
 | `focus` | `state` (`gained`, `lost`); `delay_ms` on `lost` | RIPPLE becomes or stops being the active window. `lost` is written only after RIPPLE has had no active window for `delay_ms` (1 s), so its own dialogs opening and closing do not count; the focus actually went `delay_ms` before the event |

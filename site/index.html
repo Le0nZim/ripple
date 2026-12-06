@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RIPPLE: point tracking for microscopy videos</title>
-<meta name="description" content="RIPPLE follows cells, neurons, particles and animals through microscopy videos. Click an object once, check the track, correct it with a click. Free for Windows, macOS and Linux.">
+<meta name="description" content="RIPPLE is a free program for tracking cells, neurons and particles in microscopy videos. You click an object on one frame, RIPPLE estimates its position on the other frames, and you correct the frames where it is wrong. It runs on Windows, macOS and Linux.">
 <meta name="theme-color" content="#EEF3F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#070C18" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:title" content="RIPPLE: point tracking for microscopy videos">
-<meta property="og:description" content="Click an object once and RIPPLE tracks it through the whole video; one click fixes a drift. Free for Windows, macOS and Linux.">
+<meta property="og:description" content="RIPPLE is a free program for tracking cells, neurons and particles in microscopy videos. It runs on Windows, macOS and Linux.">
 <meta property="og:url" content="https://le0nzim.github.io/ripple/">
 <meta property="og:image" content="https://le0nzim.github.io/ripple/img/app-tracks.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -27,6 +27,7 @@
     <a class="brand" href="#top"><img src="img/ripple.svg" alt="" width="30" height="30"><span>RIPPLE</span></a>
     <nav aria-label="Sections">
       <a href="#how">How it works</a>
+      <a href="#benchmark">Benchmark</a>
       <a href="#inside">Inside the app</a>
       <a href="#download">Download</a>
       <a href="https://github.com/Le0nZim/ripple">GitHub</a>
@@ -39,14 +40,15 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <h1>Track what moves in your microscopy videos</h1>
-      <p class="lead">Click a cell, a neuron or a particle once and RIPPLE follows it through every frame. Where a
-        track drifts, one more click puts it back, and RIPPLE fits the whole track again.</p>
+      <h1>RIPPLE tracks cells, neurons and particles in microscopy videos.</h1>
+      <p class="lead">You click an object on one frame, and RIPPLE estimates its position on every other frame from
+        the motion in the video. If a position is wrong, you click the object on that frame, and RIPPLE recomputes
+        the track through all of your clicks.</p>
       <div class="cta">
         <a id="primary-download" class="btn btn-primary" href="#download">Download RIPPLE</a>
         <a class="btn btn-quiet" href="#download">All downloads</a>
       </div>
-      <p class="fine" id="version-line">Free and open source under the MIT License, for Windows, macOS and Linux.</p>
+      <p class="fine" id="version-line">RIPPLE is free and open source under the MIT License, and it runs on Windows, macOS and Linux.</p>
     </div>
     <figure class="scope">
       <div class="eyepiece" data-demo="loop">
@@ -55,15 +57,15 @@
         <svg class="reticle" viewBox="0 0 200 200" aria-hidden="true"></svg>
         <div class="scalebar" aria-hidden="true"><span></span><b>50 µm</b></div>
       </div>
-      <figcaption>Seven neurons in a jellyfish, followed by RIPPLE. <span class="frame-readout">Frame <b>1</b> of 80</span></figcaption>
+      <figcaption>RIPPLE tracked these seven neurons in a jellyfish from one click each. <span class="frame-readout">Frame <b>1</b> of 80</span></figcaption>
     </figure>
   </div>
 </section>
 
 <section class="how" id="how">
   <div class="wrap section-head">
-    <h2>How it works</h2>
-    <p>Scroll to play the recording. Every circle and path below is RIPPLE's own output on this video.</p>
+    <h2>This recording shows how RIPPLE tracks a neuron.</h2>
+        <p>Scroll down to play the recording. The circles and paths are RIPPLE's output on this video.</p>
   </div>
   <div class="wrap how-grid">
     <div class="stage">
@@ -81,74 +83,130 @@
     <ol class="steps">
       <li class="step is-active">
         <span class="num" aria-hidden="true">1</span>
-        <h3>Open your video</h3>
-        <p>RIPPLE opens TIFF stacks and measures once how everything moves between frames. This one has 80 frames
-          of fluorescent neurons in a jellyfish, at 2.2 µm per pixel.</p>
+        <h3>You open a video.</h3>
+            <p>RIPPLE opens TIFF stacks and AVI files and measures once how the image moves from frame to frame. This
+              recording has 80 frames of fluorescent neurons in a jellyfish, at 2.2 µm per pixel.</p>
       </li>
       <li class="step">
         <span class="num" aria-hidden="true">2</span>
-        <h3>Click a neuron once</h3>
-        <p>RIPPLE follows it into every frame. Keep scrolling to watch the track build, one frame at a time.</p>
+        <h3>You click a neuron once.</h3>
+            <p>RIPPLE then estimates the neuron's position on every frame. Keep scrolling to see the track grow one
+              frame at a time.</p>
       </li>
       <li class="step">
         <span class="num" aria-hidden="true">3</span>
-        <h3>Fix a drift with one click</h3>
-        <p>On frame 77 this track has slipped about 6 pixels off its neuron (dashed circle). One click on the neuron
-          anchors the track there, and RIPPLE fits every frame between your clicks again.</p>
+        <h3>RIPTIDE keeps the track on the neuron.</h3>
+            <p>RIPTIDE is RIPPLE's default correction style. On every frame it compares the image with what you
+              clicked. On frame 77, the track that the older Full-Blend style made from the same click was 6 pixels
+              from this neuron (dashed circle). RIPTIDE's track is on the neuron (solid circle), and it needed no
+              correction.</p>
       </li>
       <li class="step">
         <span class="num" aria-hidden="true">4</span>
-        <h3>Measure and export</h3>
-        <p>Seven neurons: three needed a single click, four needed one to three corrections. Every track stays
-          within 3.2 pixels of an expert's annotation. Each track's path length, in micrometres:</p>
+        <h3>You measure the tracks and export them.</h3>
+            <p>RIPTIDE tracked all seven neurons from one click each, and every track stays within 2.3 pixels of an
+              expert's annotation. With Full-Blend, the same tracks needed six corrections. These are the path lengths
+              of the seven tracks, in micrometres:</p>
         <ul class="readout" aria-label="Path length of each track"></ul>
       </li>
     </ol>
   </div>
 </section>
 
-<section class="inside" id="inside">
+<section class="bench" id="benchmark">
+      <div class="wrap section-head">
+        <h2>RIPTIDE needs fewer corrections than the older Full-Blend style.</h2>
+        <p>We tested both styles on 20 videos with 140 tracks. A simulated annotator clicked each track once and
+          then corrected it 30 times, each time on the frame where the track was furthest from the truth.</p>
+      </div>
+      <div class="wrap bench-grid">
+        <figure class="chart">
+          <div class="legend">
+            <span><i class="s1"></i>RIPTIDE, the default</span>
+            <span><i class="s2"></i>Full-Blend, the legacy style</span>
+          </div>
+          <div class="plot-box">
+            <svg class="plot" role="img" aria-label="Accuracy against the number of corrections per track. RIPTIDE starts at 0.49 and reaches 0.81 after 10 corrections and 0.92 after 30. Full-Blend starts at 0.35 and reaches 0.73 after 10 corrections and 0.89 after 30."></svg>
+            <div class="tip" hidden></div>
+          </div>
+          <figcaption>Accuracy is the share of frames on which a track is within 1, 2, 4, 8 and 16 pixels of the
+            truth, averaged over the five distances (the APP of point-tracking benchmarks). Each line is the mean
+            over the 20 videos. With 10 corrections, RIPTIDE reached the accuracy that Full-Blend reached with 16.</figcaption>
+          <details class="table-view">
+            <summary>Show the numbers as a table</summary>
+            <table>
+              <thead><tr><th scope="col">Corrections</th><th scope="col">RIPTIDE</th><th scope="col">Full-Blend</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </details>
+        </figure>
+        <div class="bench-notes">
+          <p>The 20 videos were 4 of RIPPLE's recordings (jellyfish, neurons and sperm), 12 sequences of 6 cell types
+            from the <a href="https://celltrackingchallenge.net/">Cell Tracking Challenge</a> and 4 synthetic scenes
+            with exact ground truth.</p>
+          <p>A track reached an accuracy of 0.90 with 12.8 corrections on average instead of 17.1, which is 25% fewer.
+            On the recordings of pinned jellyfish and of jellyfish neurons, the median track reached it with no
+            correction; Full-Blend needed 21 and 4.</p>
+          <p>An update took about as long as with Full-Blend: a median of 69 ms against 63 ms. RIPTIDE gave no gain on
+            points on beating sperm flagella, and on large cells that change shape it was as accurate as
+            Full-Blend.</p>
+          <p>The <a href="https://github.com/Le0nZim/ripple#-riptide">README</a> describes how RIPTIDE works, the full
+            results and the papers it builds on.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="inside" id="inside">
   <div class="wrap section-head">
-    <h2>Inside the app</h2>
-    <p>Everything you need to annotate a video, check the result and hand it on.</p>
+    <h2>The app shows your tracks, guides you through a tutorial and measures the results.</h2>
+        <p>Scroll down to see each part of the window.</p>
   </div>
   <div class="wrap inside-grid">
     <div class="tour">
       <article class="tour-step is-active" data-panel="0">
-        <h3>Every track at a glance</h3>
-        <p>Each track gets its own colour in the video and a card in the track list, with its anchors, the time you
-          spent on it and its label. Correction Style is Full-Blend, RIPPLE's default.</p>
+        <h3>Each track has a colour and a card.</h3>
+            <p>The card shows the track's anchors, the time you spent on it and its label. Correction Style is set
+              to RIPTIDE, the default.</p>
         <img class="tour-inline" src="img/app-tracks.png" alt="RIPPLE with seven neurons tracked in a jellyfish"
              loading="lazy" width="1360" height="820">
       </article>
       <article class="tour-step" data-panel="1">
-        <h3>A tutorial that points</h3>
-        <p>The first time RIPPLE opens, it offers a five-minute tutorial on a recording that comes with it. At every
-          step a yellow box and an arrow show where to click.</p>
+        <h3>A tutorial shows you where to click.</h3>
+            <p>The first time RIPPLE opens, it offers a five-minute tutorial on a recording that comes with it. At
+              each step a yellow box and an arrow mark the button or the neuron to click.</p>
         <img class="tour-inline" src="img/app-tutorial.png" alt="The tutorial: a yellow box and an arrow mark the neuron to click"
              loading="lazy" width="1360" height="820">
       </article>
       <article class="tour-step" data-panel="2">
-        <h3>See how you worked</h3>
-        <p>The annotation activity plots the frame on screen over time, with every click, completion and undo, and
-          sums up each track. It stays on your computer.</p>
+        <h3>The activity view shows how you worked.</h3>
+            <p>It plots the frame on screen over time, with every click, completion and undo, and it sums up each
+              track. The record stays on your computer.</p>
         <img class="tour-inline" src="img/app-activity.png" alt="Annotation activity: the frame on screen over time"
              loading="lazy" width="900" height="456">
       </article>
       <article class="tour-step" data-panel="3">
-        <h3>Numbers you can use</h3>
-        <p>Path length, displacement, speed and straightness for every track, in calibrated units. RIPPLE reads the
-          pixel size from ImageJ TIFFs (2.2 µm here), and the table exports to CSV.</p>
+        <h3>The statistics table measures every track.</h3>
+            <p>It lists path length, displacement, speed and straightness in calibrated units. RIPPLE reads the
+              pixel size from ImageJ TIFFs (2.2 µm here), and the table exports to CSV.</p>
         <img class="tour-inline" src="img/app-statistics.png" alt="Track statistics for the seven neurons, in micrometres"
-             loading="lazy" width="1320" height="227">
-      </article>
+              loading="lazy" width="1320" height="243">
+          </article>
+          <article class="tour-step" data-panel="4">
+            <h3>Cell divisions take one step.</h3>
+            <p>Select the mother's track on the first frame with two daughter cells and press D. The mother's track
+              ends there, and you click the two daughters. These HeLa cells are the Cell Tracking Challenge's ground
+              truth, imported in its format, with each daughter marked with its mother.</p>
+            <img class="tour-inline" src="img/app-lineage.png" alt="Imported HeLa cell tracks; the track list shows which tracks divide and which come from them"
+              loading="lazy" width="1360" height="820">
+          </article>
     </div>
     <div class="window-wrap" aria-hidden="true">
       <div class="window" data-active="0">
         <img class="panel base" src="img/app-tracks.png" alt="" loading="lazy" width="1360" height="820">
         <img class="panel full" data-panel="1" src="img/app-tutorial.png" alt="" loading="lazy" width="1360" height="820">
         <img class="panel dialog" data-panel="2" src="img/app-activity.png" alt="" loading="lazy" width="900" height="456">
-        <img class="panel dialog wide" data-panel="3" src="img/app-statistics.png" alt="" loading="lazy" width="1320" height="227">
+        <img class="panel dialog wide" data-panel="3" src="img/app-statistics.png" alt="" loading="lazy" width="1320" height="243">
+            <img class="panel full" data-panel="4" src="img/app-lineage.png" alt="" loading="lazy" width="1360" height="820">
       </div>
     </div>
   </div>
@@ -156,19 +214,20 @@
 
 <section class="download" id="download">
   <div class="wrap section-head">
-    <h2>Download</h2>
-    <p>The installers include everything RIPPLE needs: you do not have to install Java, Python or anything else.</p>
+    <h2>Download the installer for your computer.</h2>
+        <p>The installers include everything RIPPLE needs, so you do not have to install Java, Python or anything
+          else.</p>
   </div>
   <div class="wrap">
     <div class="downloads">
       <article class="card" data-os="windows">
-        <h3>Windows</h3>
-        <p class="meta">Windows 10 and 11, 64-bit</p>
+        <h3>Install RIPPLE on Windows.</h3>
+            <p class="meta">It runs on 64-bit Windows 10 and 11.</p>
         <a class="btn btn-primary" data-asset="RIPPLE-Windows-x64.exe"
            href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-Windows-x64.exe">Download .exe</a>
         <details>
-          <summary>First start</summary>
-          <p>Run the installer. It installs RIPPLE for you only, so no administrator rights are needed, and adds it
+          <summary>Show the steps for the first start.</summary>
+              <p>Run the installer. It installs RIPPLE for you only, so no administrator rights are needed, and adds it
             to the Start menu and the desktop.</p>
           <p>The installer is not signed yet, so Windows may show <em>Windows protected your PC</em>. Click
             <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
@@ -177,13 +236,13 @@
         </details>
       </article>
       <article class="card" data-os="mac-arm">
-        <h3>macOS, Apple Silicon</h3>
-        <p class="meta">Macs with an M1, M2, M3, M4 or later chip</p>
+        <h3>Install RIPPLE on a Mac with Apple silicon.</h3>
+            <p class="meta">It runs on Macs with an M1, M2, M3, M4 or later chip.</p>
         <a class="btn btn-primary" data-asset="RIPPLE-macOS-AppleSilicon.dmg"
            href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-macOS-AppleSilicon.dmg">Download .dmg</a>
         <details>
-          <summary>First start</summary>
-          <p>Open the .dmg and drag RIPPLE into Applications.</p>
+          <summary>Show the steps for the first start.</summary>
+              <p>Open the .dmg and drag RIPPLE into Applications.</p>
           <p>RIPPLE is not notarized by Apple yet. The first time, macOS refuses to open it: open
             <strong>System Settings › Privacy &amp; Security</strong>, scroll down and click
             <strong>Open Anyway</strong>. If macOS says the app is damaged, run this in Terminal and open it again:</p>
@@ -193,23 +252,24 @@
         </details>
       </article>
       <article class="card" data-os="mac-intel">
-        <h3>macOS, Intel</h3>
-        <p class="meta">Macs with an Intel processor</p>
+        <h3>Install RIPPLE on a Mac with an Intel processor.</h3>
+            <p class="meta">It runs on Macs whose About This Mac window lists a processor.</p>
         <a class="btn btn-primary" data-asset="RIPPLE-macOS-Intel.dmg"
            href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-macOS-Intel.dmg">Download .dmg</a>
         <details>
-          <summary>First start</summary>
-          <p>Same as for Apple Silicon. Not sure which Mac you have? Apple menu › <strong>About This Mac</strong>:
-            a line called <em>Chip</em> means Apple Silicon, <em>Processor</em> means Intel.</p>
+          <summary>Show the steps for the first start.</summary>
+              <p>The steps are the same as for a Mac with Apple silicon. To see which Mac you have, choose Apple menu ›
+                <strong>About This Mac</strong>: a line called <em>Chip</em> means Apple silicon, and a line called
+                <em>Processor</em> means Intel.</p>
         </details>
       </article>
       <article class="card" data-os="linux">
-        <h3>Linux</h3>
-        <p class="meta">Ubuntu, Debian, Linux Mint and other Debian-based systems, 64-bit</p>
+        <h3>Install RIPPLE on Debian-based Linux.</h3>
+            <p class="meta">It runs on 64-bit Ubuntu, Debian, Linux Mint and other Debian-based systems.</p>
         <a class="btn btn-primary" data-asset="RIPPLE-Linux-x64.deb"
            href="https://github.com/Le0nZim/ripple/releases/latest/download/RIPPLE-Linux-x64.deb">Download .deb</a>
         <details>
-          <summary>Install</summary>
+          <summary>Show the install command.</summary>
           <pre><code>sudo apt install ./RIPPLE-Linux-x64.deb</code></pre>
           <p>RIPPLE then appears in the applications menu (it installs to /opt/ripple). On other distributions,
             install from source (below).</p>
@@ -223,33 +283,42 @@
         <a id="release-page" href="https://github.com/Le0nZim/ripple/releases/latest">release page</a>.
         Installed RIPPLE checks for new versions with the <strong>Update</strong> button; installing a new version
         keeps your settings and tracks.</p>
-      <p><strong>From source</strong> (any system, also for developers): clone the repository and run
-        <code>quickstart.sh</code> (macOS, Linux) or <code>quickstart.bat</code> (Windows), as the
-        <a href="https://github.com/Le0nZim/ripple#readme">README</a> describes. Source installs update themselves
-        from GitHub.</p>
+      <p>You can also install RIPPLE from source on any system: clone the repository and run
+            <code>quickstart.sh</code> (macOS, Linux) or <code>quickstart.bat</code> (Windows), as the
+            <a href="https://github.com/Le0nZim/ripple#readme">README</a> describes. Source installs update themselves
+            from GitHub.</p>
     </div>
   </div>
 </section>
 
 <section class="more" id="features">
   <div class="wrap section-head">
-    <h2>What else RIPPLE does</h2>
+    <h2>RIPPLE has tools for long videos, cell divisions, other trackers' output and review.</h2>
   </div>
   <div class="wrap">
     <dl class="facts">
-      <div><dt>Long videos</dt><dd>Videos too large for memory are split into clips; tracks continue from clip to
-        clip and are joined when you export.</dd></div>
-      <div><dt>Review in keystrokes</dt><dd><kbd>N</kbd> and <kbd>P</kbd> jump through gaps, hidden stretches and
-        other problems; <kbd>[</kbd>&nbsp;and&nbsp;<kbd>]</kbd> step through the anchors of the selected track.</dd></div>
-      <div><dt>Checks for mistakes</dt><dd>Finds sudden jumps, tracks that touch (and may have swapped objects) and
-        tracks along the image edge, and takes you to each one.</dd></div>
-      <div><dt>Labels and notes</dt><dd>Label a track or add a note with a right-click; both are saved with the
-        tracks.</dd></div>
-      <div><dt>Works with your tools</dt><dd>Save as JSON or CSV, export to Fiji's TrackMate or to NumPy, or render
-        a video with the tracks drawn on it.</dd></div>
-      <div><dt>Records how you annotate</dt><dd>An activity log on your computer keeps the order of work, every
-        click and every version of every track: data for measuring annotation and for training software that
-        annotates. <a href="https://github.com/Le0nZim/ripple/blob/main/docs/activity-log.md">What it records</a>.</dd></div>
+      <div><dt>Long videos are split into clips.</dt><dd>A video too large for memory is split into clips. Tracks
+            continue from clip to clip, and RIPPLE joins them when you export.</dd></div>
+          <div><dt>Cell divisions take one step.</dt><dd>Select the mother's track on the first frame with two daughter
+            cells and press <kbd>D</kbd>. Saved files, TrackMate exports and Cell Tracking Challenge exports keep the
+            lineage.</dd></div>
+          <div><dt>You can correct another tracker's tracks.</dt><dd>RIPPLE imports the Cell Tracking Challenge format
+            that HOCT and most cell trackers write, and CSV files such as TrackMate's spot table. You then fix the
+            tracks with clicks, Split, Join and Swap instead of creating them.</dd></div>
+      <div><dt>Keys take you to the frames to check.</dt><dd><kbd>N</kbd> and <kbd>P</kbd> jump through gaps, hidden
+            stretches and other problems, <kbd>[</kbd>&nbsp;and&nbsp;<kbd>]</kbd> step through the anchors of the
+            selected track, and <kbd>G</kbd> goes to the frame RIPTIDE suggests checking.</dd></div>
+      <div><dt>A check finds likely mistakes.</dt><dd>It finds sudden jumps, tracks that touch (and may have swapped
+            objects) and tracks along the image edge, and it takes you to each one.</dd></div>
+      <div><dt>Labels and notes are saved with the tracks.</dt><dd>Right-click a track to label it or to add a
+            note.</dd></div>
+      <div><dt>Tracks export to other programs.</dt><dd>You can save tracks as JSON or CSV, export them to Fiji's
+            TrackMate, to the Cell Tracking Challenge format or to NumPy, or render a video with the tracks drawn on
+            it.</dd></div>
+      <div><dt>An activity log records how you annotate.</dt><dd>It keeps, on your computer, the order of your work,
+            every click and every version of every track, as data for measuring annotation and for training software
+            that annotates. <a href="https://github.com/Le0nZim/ripple/blob/main/docs/activity-log.md">The
+            documentation lists what it records</a>.</dd></div>
     </dl>
   </div>
 </section>
@@ -257,18 +326,19 @@
 <section class="start" id="start">
   <div class="wrap two">
     <div>
-      <h2>Get started in five minutes</h2>
-      <p>The first time RIPPLE opens, it offers an interactive tutorial on a short recording of fluorescent
-        neurons in a jellyfish that comes with it: start a track, check it, fix it with one click, mark it complete
-        and save. You can run it again any time from <strong>Help › Interactive tutorial</strong>, and the
-        <strong>?</strong> button opens the full help, with a search box.</p>
-      <p><a href="https://github.com/Le0nZim/ripple#-demos">Demo videos on real datasets</a></p>
+      <h2>The tutorial takes about five minutes.</h2>
+          <p>The first time RIPPLE opens, it offers an interactive tutorial on a short recording of fluorescent
+            neurons in a jellyfish that comes with RIPPLE. You start a track, check it, correct it where needed, mark
+            it complete and save it. You can run it again from <strong>Help › Interactive tutorial</strong>, and the
+            <strong>?</strong> button opens the full help, which has a search box.</p>
+          <p>The README has <a href="https://github.com/Le0nZim/ripple#-demos">demo videos on real datasets</a>.</p>
     </div>
     <div>
-      <h2>Your data stays yours</h2>
-      <p>RIPPLE runs on your computer. Videos, tracks and the activity log never leave it unless you export them.
-        You can turn the activity log off in <strong>Tools › Annotation activity</strong>.</p>
-      <p>Questions and bug reports: <a href="https://github.com/Le0nZim/ripple/issues">GitHub issues</a>.</p>
+      <h2>Your videos and tracks stay on your computer.</h2>
+          <p>RIPPLE runs on your computer. Videos, tracks and the activity log leave it only when you export them.
+            You can turn the activity log off in <strong>Tools › Annotation activity</strong>.</p>
+          <p>You can ask questions and report bugs in the
+            <a href="https://github.com/Le0nZim/ripple/issues">GitHub issues</a>.</p>
     </div>
   </div>
 </section>
@@ -278,8 +348,8 @@
 <footer>
   <div class="wrap foot-row">
     <a class="brand" href="#top"><img src="img/ripple.svg" alt="" width="24" height="24"><span>RIPPLE</span></a>
-    <p>Free software under the MIT License. <a href="https://github.com/Le0nZim/ripple">Source code</a>,
-      <a href="https://github.com/Le0nZim/ripple/releases">all releases</a>.</p>
+    <p>RIPPLE is free software under the MIT License. The <a href="https://github.com/Le0nZim/ripple">source
+          code</a> and <a href="https://github.com/Le0nZim/ripple/releases">all releases</a> are on GitHub.</p>
   </div>
 </footer>
 </body>

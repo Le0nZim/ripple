@@ -15,6 +15,37 @@ System Settings › Privacy & Security (or run
 `xattr -dr com.apple.quarantine /Applications/RIPPLE.app`). On Linux:
 `sudo apt install ./RIPPLE-Linux-x64.deb`.
 
+### New in 1.3.0
+
+- **RIPTIDE is the default correction style.** From each of your clicks it follows the optical
+  flow and, on every frame, moves the point to the spot that best matches what you clicked. It
+  learns from your corrections how far to trust the flow. In a benchmark of 20 videos with 140
+  tracks, a track needed 25% fewer corrections than with Full-Blend to reach the same accuracy,
+  and an update took about as long (a median of 69 ms against 63 ms). On RIPPLE's recordings of
+  pinned jellyfish and of jellyfish neurons, the median track reached that accuracy with no
+  correction (Full-Blend needed 21 and 4). After each update, an amber triangle under
+  the timeline marks the frame most worth checking; press **G** to go there.
+- **Full-Blend is still available** as Full-Blend (legacy) in Correction Style. Settings that
+  named Full-Blend move to RIPTIDE once when you install 1.3.0; choose Full-Blend again if you
+  prefer it. The global path-solver style of versions 1.1 and 1.2 was removed: RIPTIDE is more
+  accurate and about 23 times faster.
+- **Trim works.** The check mark on a track's card now asks how to finish the track: Trim start
+  or end, Mark occlusions, or Mark complete. A trim stays with the track when you correct it
+  later. You can also trim from the track's right-click menu.
+- **Cell divisions in one step.** Go to the first frame with two daughter cells, select the
+  mother's track and press **D**. The mother ends on the frame before, and you click the two
+  daughters (or choose two tracks you already have). Track cards show the links, and saved files
+  keep them.
+- **Fix links between tracks.** Right-click a track to Split it, Join it with a later track, or
+  Swap it with another track from the current frame on.
+- **Start from another tracker's tracks.** File › Import tracks from another tracker reads the
+  Cell Tracking Challenge format (`res_track.txt` or `man_track.txt` with its label images),
+  which HOCT and most cell trackers write. CSV files from other programs, such as TrackMate's
+  spot table, import too, including sub-pixel positions.
+- **New exports.** File › Export tracks in CTC format writes `man_track.txt` with the
+  divisions and one marker image per frame. The TrackMate export stores each division as a
+  branch.
+
 ### New in 1.2.1
 
 - **Full-Blend is the recommended correction style.** It is the default, and the help now

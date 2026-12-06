@@ -309,6 +309,8 @@ class TiffFrameReader:
         self._tif = None
         self._fh = None
         self._array = None
+        self._map = None          # memory map for read_window (made on first use)
+        self._map_state = None    # None: not tried; False: unavailable; else the array view
 
         tif = tifffile.TiffFile(self.path)
         try:
@@ -378,6 +380,56 @@ class TiffFrameReader:
             out = out.astype(out.dtype.newbyteorder("="))
         return out
 
+    def read_window(self, index, y0, y1, x0, x1):
+        """Rows y0..y1-1 and columns x0..x1-1 of frame ``index``: (h,w) or (h,w,C).
+
+        On contiguous stacks only those rows are read from the file, so following
+        a point through a clip costs a few kilobytes per frame instead of the
+        whole video.
+        """
+        import numpy as np
+
+        index = int(index)
+        if self.mode != "contiguous":
+            return np.asarray(self.read(index))[y0:y1, x0:x1]
+        if not 0 <= index < self.num_frames:
+            raise IndexError(f"frame {index} outside 0-{self.num_frames - 1}")
+        y0, y1 = max(0, int(y0)), min(self.height, int(y1))
+        x0, x1 = max(0, int(x0)), min(self.width, int(x1))
+        view = self._mapped()
+        if view is not None:
+            out = view[index, y0:y1, x0:x1]
+            return out if out.dtype.isnative else out.astype(out.dtype.newbyteorder("="))
+        row_shape = self._frame_shape[1:]                       # (W,) or (W, C)
+        row_values = 1
+        for n in row_shape:
+            row_values *= n
+        itemsize = self._file_dtype.itemsize
+        if y1 <= y0 or x1 <= x0:
+            return np.empty((max(0, y1 - y0), max(0, x1 - x0)) + row_shape[1:], self._file_dtype.newbyteorder("="))
+        raw = np.empty((y1 - y0) * row_values * itemsize, dtype=np.uint8)
+        self._fh.seek(self._offset + (index * self._frame_values + y0 * row_values) * itemsize)
+        if self._fh.readinto(memoryview(raw)) != raw.size:
+            raise IOError(f"{self.path}: file ends inside frame {index + 1}")
+        out = raw.view(self._file_dtype).reshape((y1 - y0,) + row_shape)[:, x0:x1]
+        if not out.dtype.isnative:
+            out = out.astype(out.dtype.newbyteorder("="))
+        return out
+
+    def _mapped(self):
+        """The contiguous stack as a memory-mapped array view, or None where mapping
+        is not possible (then windows are read with seek/read)."""
+        import numpy as np
+
+        if self._map_state is None:
+            try:
+                self._map = np.memmap(self.path, dtype=self._file_dtype, mode="r", offset=self._offset,
+                                      shape=(self.num_frames,) + tuple(self._frame_shape))
+                self._map_state = np.asarray(self._map)
+            except (OSError, ValueError):
+                self._map, self._map_state = None, False
+        return None if self._map_state is False else self._map_state
+
     def close(self):
         if self._tif is not None:
             self._tif.close()
@@ -386,6 +438,8 @@ class TiffFrameReader:
             self._fh.close()
             self._fh = None
         self._array = None
+        self._map_state = None
+        self._map = None
 
     def __enter__(self):
         return self

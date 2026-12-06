@@ -22,8 +22,15 @@ restore it.
 IMPORT
 
 Import (bottom bar, File > Import annotations, or Ctrl+I) loads a JSON
-or CSV file saved by RIPPLE. If you already have tracks, RIPPLE asks
-whether to keep or discard them.
+or CSV file saved by RIPPLE. A CSV file from another program works too
+if it has a track, a frame, an x and a y column (TrackMate's spot table
+names them TRACK_ID, FRAME, POSITION_X and POSITION_Y). If you already
+have tracks, RIPPLE asks whether to keep or discard them.
+
+File > Import tracks from another tracker (CTC format) reads the Cell
+Tracking Challenge format that HOCT and most cell trackers write:
+res_track.txt or man_track.txt, with one label image per frame next to
+it. See Tracks & Corrections.
 
 In a split video:
 - A whole-video JSON is divided among the clips (the shared overlap
@@ -38,6 +45,12 @@ File menu:
   open it with Plugins > Tracking > Load a TrackMate file to measure
   and plot the tracks there. Hidden frames become gaps in the track,
   and the scale (Tools > Set scale and frame interval) is included.
+- Export tracks in CTC format (man_track.txt): Cell Tracking Challenge
+  tracking ground truth. RIPPLE writes man_track.txt, with the cell
+  divisions, and one marker image per frame (man_track000.tif and so
+  on) with a small disc at each point; you choose the disc radius. A
+  track that is hidden for some frames continues under a new label, as
+  in the challenge's own ground truth.
 - Export tracks as NumPy arrays (.npz): for Python. numpy.load gives
   tracks (track x frame x 2, NaN where a track has no point),
   occluded (track x frame), track_ids, pixel_size, space_unit,

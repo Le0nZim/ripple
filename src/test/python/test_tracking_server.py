@@ -46,6 +46,11 @@ class TrackingServerRegressionTest(unittest.TestCase):
         return {"video_path": self.video, "frame_start": 10, "frame_end": 13,
                 "output_path": str(self.output / "result.json"), **kwargs}
 
+    # Tests on cache_flow() have optical flow but no video file. RIPTIDE, the default
+    # correction style, reads the video, so they name the flow-only style they test.
+    def flow_only_request(self, **kwargs):
+        return self.request(correction_method="full_blend", **kwargs)
+
     def exchange(self, request):
         # Serve on another thread, as the engine does for a client in another
         # process: macOS socket buffers hold only 8 KB, so a larger reply waits
@@ -85,7 +90,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
 
     def test_batch_anchors_keep_global_frame_numbers(self):
         self.cache_flow()
-        result = self.server._optimize_tracks(self.request(tracks=[{
+        result = self.server._optimize_tracks(self.flow_only_request(tracks=[{
             "track_id": "neuron α", "anchors": [
                 {"frame": 10, "x": 8, "y": 8},
                 {"frame": 13, "x": 11, "y": 8},
@@ -99,7 +104,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
 
     def test_batch_seed_uses_clip_local_index(self):
         self.cache_flow()
-        result = self.server._optimize_tracks(self.request(tracks=[{
+        result = self.server._optimize_tracks(self.flow_only_request(tracks=[{
             "track_id": "neuron", "seed": {"frame": 11, "x": 9, "y": 8},
         }]))
         frames = result["tracks"][0]["frames"]
@@ -108,7 +113,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
     def test_invalid_anchor_reports_track_and_range(self):
         self.cache_flow()
         with self.assertRaisesRegex(ValueError, "neuron.*frame.*9.*10.*13"):
-            self.server._optimize_tracks(self.request(tracks=[{
+            self.server._optimize_tracks(self.flow_only_request(tracks=[{
                 "track_id": "neuron", "anchors": [{"frame": 9, "x": 8, "y": 8}],
             }]))
 
@@ -217,7 +222,8 @@ class TrackingServerRegressionTest(unittest.TestCase):
             command = [sys.executable, str(Path(backend.__file__).with_name("send_command.py")),
                 "optimize_tracks", "--tcp", "--tcp-host", "127.0.0.1", "--tcp-port", str(listener.getsockname()[1]),
                 "--tiff", self.video, "--video-name", "neurons", "--anchors-bundle", str(bundle),
-                "--output-dir", str(output), "--frame-start", "10", "--frame-end", "13"]
+                "--output-dir", str(output), "--frame-start", "10", "--frame-end", "13",
+                "--correction-method", "full_blend"]
             proc = subprocess.run(command, capture_output=True, text=True, timeout=10)
             thread.join(timeout=5)
         self.assertEqual(0, proc.returncode, proc.stderr + proc.stdout)
@@ -237,7 +243,8 @@ class TrackingServerRegressionTest(unittest.TestCase):
                         with patch.object(self.server, "_propagate_with_flows_blob_memmap", side_effect=RuntimeError("failed")):
                             with self.assertRaisesRegex(RuntimeError, "failed"):
                                 self.server._propagate_track(self.request(
-                                    seed_x=8, seed_y=8, seed_frame=11, use_blob_detection=True))
+                                    seed_x=8, seed_y=8, seed_frame=11, use_blob_detection=True,
+                                    correction_method="blob_assisted"))
                     else:
                         with patch.object(backend.FlowBlendBlobTrackBuilder, "build_track", side_effect=RuntimeError("failed")):
                             with self.assertRaisesRegex(RuntimeError, "failed"):
@@ -260,7 +267,7 @@ class TrackingServerRegressionTest(unittest.TestCase):
 
     def test_invalid_batch_returns_useful_error_and_releases_busy_flag(self):
         self.cache_flow()
-        result = self.exchange(self.request(command="optimize_tracks", tracks=[{
+        result = self.exchange(self.flow_only_request(command="optimize_tracks", tracks=[{
             "track_id": "neuron", "anchors": [{"frame": 50, "x": 8, "y": 8}],
         }]))
         self.assertEqual("error", result["status"])
@@ -285,13 +292,21 @@ class TrackingServerRegressionTest(unittest.TestCase):
                         "downsample_factor": 1})
                     self.assertEqual("ok", flow["status"], flow)
                     self.assertEqual([4, 64, 64, 2], flow["shape"])
-                    for correction in ("full_blend", "blob_assisted", "anchortrack"):
-                        result = self.exchange({"command": "optimize_tracks", "video_path": self.video,
-                            "frame_start": start, "frame_end": end, "correction_method": correction,
+                    # None: no style named (RIPTIDE); corridor_dp: a removed style (runs as RIPTIDE).
+                    for correction in ("riptide", "full_blend", "blob_assisted", None, "corridor_dp"):
+                        request = {"command": "optimize_tracks", "video_path": self.video,
+                            "frame_start": start, "frame_end": end,
+                            # settings of a removed style that older clients still send
+                            "object_radius": 3.0, "crop_detection": True,
                             "tracks": [{"track_id": "neuron α", "anchors": [
                                 {"frame": start, "x": 20 + start, "y": 30},
-                                {"frame": end, "x": 20 + end, "y": 30}]}]})
+                                {"frame": end, "x": 20 + end, "y": 30}]}]}
+                        if correction is not None:
+                            request["correction_method"] = correction
+                        result = self.exchange(request)
                         self.assertEqual("ok", result["status"], result)
+                        expected = correction if correction in ("full_blend", "blob_assisted") else "riptide"
+                        self.assertEqual(expected, result["correction_method"])
                         frames = result["tracks"][0]["frames"]
                         self.assertEqual(list(range(start, end + 1)), [p["frame"] for p in frames])
                         self.assertEqual((20 + start, 30), (frames[0]["x"], frames[0]["y"]))
@@ -358,6 +373,35 @@ class TrackingServerRegressionTest(unittest.TestCase):
         self.assertEqual(list(range(2, 10)), [p["frame"] for p in frames])
         self.assertLessEqual(abs(frames[-1]["x"] - 29), 1)  # the blob moves 1 px per frame
         self.assertEqual([], list(self.output.glob("*optical_flow*")))
+
+    def test_riptide_runs_when_no_style_or_a_removed_style_is_named(self):
+        tifffile.imwrite(self.video, self.moving_blob())
+        flow = self.exchange({"command": "compute_dis_flow", "video_path": self.video,
+            "frame_start": 2, "frame_end": 9, "save_to_disk": False, "downsample_factor": 1})
+        self.assertEqual("ok", flow["status"], flow)
+        # Older clients also send object_radius and crop_detection (a removed style's settings).
+        old_client = {"video_path": self.video, "frame_start": 2, "frame_end": 9,
+                      "output_path": str(self.output / "track.json"),
+                      "object_radius": 3.0, "crop_detection": True}
+        for style in (None, "", " riptide ", "corridor_dp", "no_such_style"):
+            with self.subTest(style=style):
+                request = dict(old_client) if style is None else dict(old_client, correction_method=style)
+                log = io.StringIO()
+                with contextlib.redirect_stderr(log), contextlib.redirect_stdout(io.StringIO()):
+                    single = self.server._optimize_track(dict(request, anchors=[
+                        {"frame": 2, "x": 22, "y": 24}, {"frame": 9, "x": 29, "y": 24}]))
+                    batch = self.server._optimize_tracks(dict(request, tracks=[
+                        {"track_id": "blob", "anchors": [{"frame": 2, "x": 22, "y": 24}]}]))
+                    seed = self.server._propagate_track(dict(request, seed_x=22, seed_y=24, seed_frame=2))
+                self.assertEqual("riptide", single["correction_method"])
+                self.assertEqual("riptide", batch["correction_method"])
+                self.assertIn("suggested_frame", seed)  # only RIPTIDE suggests a frame after a first click
+                notes = [line for line in log.getvalue().splitlines() if "no longer available" in line]
+                if style in ("corridor_dp", "no_such_style"):
+                    self.assertEqual(3, len(notes), log.getvalue())  # one line per request
+                    self.assertIn(f"'{style}'", notes[0])
+                else:
+                    self.assertEqual([], notes)
 
     def test_removed_commands_fail_cleanly(self):
         for command in ("compute_flow", "compute_locotrack_flow", "compute_trackpy_flow",

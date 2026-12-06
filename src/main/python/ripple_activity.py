@@ -38,7 +38,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 #: Actions by the annotator that change tracks (track_updated is RIPPLE's response).
 TRACK_ACTIONS = frozenset({
     "track_created", "point_added", "trim_applied", "occlusion_saved", "track_completed",
-    "track_resumed", "tracks_deleted", "undo", "redo", "annotations_imported",
+    "track_resumed", "tracks_deleted", "undo", "redo", "annotations_imported", "track_edited",
 })
 
 

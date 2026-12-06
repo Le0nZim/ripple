@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 import unittest
@@ -70,6 +71,44 @@ class VideoBatchHelpersTest(unittest.TestCase):
             with video_batch.TiffFrameReader(path) as reader:
                 self.assertEqual("pages", reader.mode)
                 np.testing.assert_array_equal(stack[1:4], reader.read_range(1, 3))
+
+    def test_read_window_reads_part_of_a_frame(self):
+        import tempfile
+        from unittest.mock import patch
+
+        import numpy as np
+        import tifffile
+
+        rng = np.random.default_rng(2)
+        gray = rng.integers(0, 65535, (6, 20, 31), dtype=np.uint16)
+        colour = rng.integers(0, 255, (4, 12, 15, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as directory:
+            big_endian = os.path.join(directory, "stack_IJ.tif")
+            tifffile.imwrite(big_endian, gray, imagej=True, byteorder=">")
+            rgb = os.path.join(directory, "rgb.tif")
+            tifffile.imwrite(rgb, colour, photometric="rgb")
+            packed = os.path.join(directory, "zlib.tif")
+            tifffile.imwrite(packed, gray, compression="zlib", photometric="minisblack")
+
+            for mapped in (True, False):       # memory map, then plain seek/read where mapping fails
+                with contextlib.ExitStack() as stack:
+                    if not mapped:
+                        stack.enter_context(patch.object(np, "memmap", side_effect=OSError("no mmap here")))
+                    reader = stack.enter_context(video_batch.TiffFrameReader(big_endian))
+                    self.assertEqual("contiguous", reader.mode)
+                    window = reader.read_window(4, 3, 9, 10, 17)
+                    np.testing.assert_array_equal(gray[4, 3:9, 10:17], window)
+                    self.assertTrue(window.dtype.isnative)
+                    # a rectangle past the edge is cut to the frame
+                    np.testing.assert_array_equal(gray[0, 15:20, 25:31], reader.read_window(0, 15, 40, 25, 99))
+                    self.assertEqual((0, 0), reader.read_window(0, 5, 5, 3, 3).shape)
+                    with self.assertRaises(IndexError):
+                        reader.read_window(6, 0, 2, 0, 2)
+            with video_batch.TiffFrameReader(rgb) as reader:
+                np.testing.assert_array_equal(colour[2, 1:5, 4:9], reader.read_window(2, 1, 5, 4, 9))
+            with video_batch.TiffFrameReader(packed) as reader:
+                self.assertEqual("pages", reader.mode)
+                np.testing.assert_array_equal(gray[5, 2:6, 7:12], reader.read_window(5, 2, 6, 7, 12))
 
     def test_avi_reads_with_opencv_when_there_is_no_ffmpeg(self):
         """The installers ship no ffmpeg program: read_avi must fall back to OpenCV."""

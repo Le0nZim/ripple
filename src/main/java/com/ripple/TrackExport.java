@@ -64,13 +64,23 @@ public final class TrackExport {
     // TrackMate XML
     // ------------------------------------------------------------------
 
+    /** TrackMate XML without cell divisions; see the full method. */
+    public static void writeTrackMate(File out, List<String> trackIds, Map<String, Map<Integer, Point>> tracks,
+                                      Map<String, Set<Integer>> hidden, VideoInfo video,
+                                      double scaleX, double scaleY, Calibration cal, double spotRadius) throws Exception {
+        writeTrackMate(out, trackIds, tracks, hidden, null, video, scaleX, scaleY, cal, spotRadius);
+    }
+
     /**
      * TrackMate XML that Fiji opens with Plugins > Tracking > Load a TrackMate file.
      * Hidden (occluded) frames are left out; TrackMate links the positions on either
      * side with an edge that skips them, as it does for its own gap closing.
+     * A mother and her daughters (from {@code parents}, daughter to mother) form one
+     * TrackMate track, with an edge from the mother's last position to each
+     * daughter's first, which is how TrackMate stores a division.
      */
     public static void writeTrackMate(File out, List<String> trackIds, Map<String, Map<Integer, Point>> tracks,
-                                      Map<String, Set<Integer>> hidden, VideoInfo video,
+                                      Map<String, Set<Integer>> hidden, Map<String, String> parents, VideoInfo video,
                                       double scaleX, double scaleY, Calibration cal, double spotRadius) throws Exception {
         Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument();
         Element root = doc.createElement("TrackMate");
@@ -135,24 +145,46 @@ public final class TrackExport {
         Element allTracks = doc.createElement("AllTracks");
         Element filtered = doc.createElement("FilteredTracks");
         int trackIndex = 0;
-        for (int t = 0; t < trackIds.size(); t++) {
-            List<int[]> spots = trackSpots.get(t);
-            if (spots.size() < 2) {
+        for (List<Integer> family : lineages(trackIds, parents)) {
+            List<int[]> edges = new ArrayList<>();  // {source spot, target spot}
+            int spotCount = 0;
+            int gapCount = 0;
+            int first = Integer.MAX_VALUE;
+            int last = Integer.MIN_VALUE;
+            for (int t : family) {
+                List<int[]> spots = trackSpots.get(t);
+                spotCount += spots.size();
+                gapCount += gaps(spots);
+                for (int i = 1; i < spots.size(); i++) {
+                    edges.add(new int[]{spots.get(i - 1)[1], spots.get(i)[1]});
+                }
+                if (!spots.isEmpty()) {
+                    first = Math.min(first, spots.get(0)[0]);
+                    last = Math.max(last, spots.get(spots.size() - 1)[0]);
+                }
+                String mother = parents == null ? null : parents.get(trackIds.get(t));
+                int m = mother == null ? -1 : trackIds.indexOf(mother);
+                if (m >= 0 && family.contains(m) && !trackSpots.get(m).isEmpty() && !spots.isEmpty()) {
+                    List<int[]> motherSpots = trackSpots.get(m);
+                    edges.add(new int[]{motherSpots.get(motherSpots.size() - 1)[1], spots.get(0)[1]});
+                }
+            }
+            if (edges.isEmpty()) {
                 continue;  // TrackMate tracks need at least one link
             }
             Element track = doc.createElement("Track");
-            track.setAttribute("name", trackIds.get(t));
+            track.setAttribute("name", trackIds.get(family.get(0)));
             track.setAttribute("TRACK_ID", Integer.toString(trackIndex));
             track.setAttribute("TRACK_INDEX", Integer.toString(trackIndex));
-            track.setAttribute("NUMBER_SPOTS", Integer.toString(spots.size()));
-            track.setAttribute("NUMBER_GAPS", Integer.toString(gaps(spots)));
-            track.setAttribute("TRACK_START", num(spots.get(0)[0] * cal.frameInterval));
-            track.setAttribute("TRACK_STOP", num(spots.get(spots.size() - 1)[0] * cal.frameInterval));
-            track.setAttribute("TRACK_DURATION", num((spots.get(spots.size() - 1)[0] - spots.get(0)[0]) * cal.frameInterval));
-            for (int i = 1; i < spots.size(); i++) {
+            track.setAttribute("NUMBER_SPOTS", Integer.toString(spotCount));
+            track.setAttribute("NUMBER_GAPS", Integer.toString(gapCount));
+            track.setAttribute("TRACK_START", num(first * cal.frameInterval));
+            track.setAttribute("TRACK_STOP", num(last * cal.frameInterval));
+            track.setAttribute("TRACK_DURATION", num((last - first) * cal.frameInterval));
+            for (int[] e : edges) {
                 Element edge = doc.createElement("Edge");
-                edge.setAttribute("SPOT_SOURCE_ID", Integer.toString(spots.get(i - 1)[1]));
-                edge.setAttribute("SPOT_TARGET_ID", Integer.toString(spots.get(i)[1]));
+                edge.setAttribute("SPOT_SOURCE_ID", Integer.toString(e[0]));
+                edge.setAttribute("SPOT_TARGET_ID", Integer.toString(e[1]));
                 edge.setAttribute("LINK_COST", "0.0");
                 track.appendChild(edge);
             }
@@ -214,6 +246,32 @@ public final class TrackExport {
         try (OutputStream os = new FileOutputStream(out)) {
             tf.transform(new DOMSource(doc), new StreamResult(os));
         }
+    }
+
+    /**
+     * Track indices grouped by lineage: each group is a first ancestor followed by
+     * its descendants, in the order of {@code trackIds}. Without divisions every
+     * track is its own group.
+     */
+    static List<List<Integer>> lineages(List<String> trackIds, Map<String, String> parents) {
+        java.util.LinkedHashMap<String, List<Integer>> groups = new java.util.LinkedHashMap<>();
+        for (int t = 0; t < trackIds.size(); t++) {
+            String root = trackIds.get(t);
+            int guard = 0;
+            while (parents != null && parents.containsKey(root) && trackIds.contains(parents.get(root))
+                    && guard++ <= trackIds.size()) {
+                root = parents.get(root);
+            }
+            groups.computeIfAbsent(root, k -> new ArrayList<>()).add(t);
+        }
+        List<List<Integer>> out = new ArrayList<>();
+        for (Map.Entry<String, List<Integer>> e : groups.entrySet()) {
+            List<Integer> members = e.getValue();
+            int rootIndex = trackIds.indexOf(e.getKey());
+            members.sort((a, b) -> a == rootIndex ? -1 : b == rootIndex ? 1 : Integer.compare(a, b));
+            out.add(members);
+        }
+        return out;
     }
 
     private static int gaps(List<int[]> spots) {

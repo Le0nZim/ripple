@@ -35,6 +35,8 @@ public final class AnnotationEvents {
         public static final String REVIEW_JUMP = "review_jump";
         public static final String OCCLUSION_SAVED = "occlusion_saved";
         public static final String TRIM_APPLIED = "trim_applied";
+        /** Divide, Split, Join, Swap or a removed mother link (operation names which). */
+        public static final String TRACK_EDITED = "track_edited";
         public static final String TRACK_COMPLETED = "track_completed";
         public static final String TRACK_RESUMED = "track_resumed";
         public static final String TRACKS_DELETED = "tracks_deleted";
