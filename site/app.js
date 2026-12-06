@@ -1,8 +1,15 @@
-// Points the main button at the installer for this computer, and the download links at the
-// newest installer release (vX.Y.Z tags; demo releases are skipped). Without JavaScript, or
-// if GitHub cannot be reached, the links still work: they use GitHub's "latest release".
+// RIPPLE website.
+// 1. Points the main button at the installer for this computer, and the download links at the newest
+//    installer release (vX.Y.Z tags; demo releases are skipped). Without JavaScript, or if GitHub cannot
+//    be reached, the links still work: they use GitHub's "latest release".
+// 2. Draws the tracking demo: a recording of jellyfish neurons (img/jellyfish.webp, 80 frames of 280 x 280
+//    pixels) with the tracks RIPPLE made on it (img/demo-tracks.json): a loop in the hero, and a story in
+//    "How it works" that scrolling plays like RIPPLE's frame slider.
+// 3. Changes the app window in "Inside the app" as its text scrolls past.
 (function () {
   "use strict";
+
+  /* ---------------------------------------------------------------- downloads */
 
   var REPO = "Le0nZim/ripple";
   var labels = {
@@ -92,7 +99,8 @@
         }
         var line = document.getElementById("version-line");
         if (line) {
-          line.textContent = "Version " + best.tag_name.replace(/^v/i, "") + " · free and open source (MIT) · Windows, macOS and Linux.";
+          line.textContent = "Version " + best.tag_name.replace(/^v/i, "") +
+            ". Free and open source under the MIT License, for Windows, macOS and Linux.";
         }
         detect();  // the main button follows the updated links
       })
@@ -101,4 +109,492 @@
 
   detect();
   useNewestRelease();
+
+  /* ---------------------------------------------------------------- navigation */
+
+  var nav = document.querySelector(".nav");
+  function markScrolled() {
+    if (nav) {
+      nav.classList.toggle("is-scrolled", window.scrollY > 8);
+    }
+  }
+  window.addEventListener("scroll", markScrolled, {passive: true});
+  markScrolled();
+
+  /* ---------------------------------------------------------------- inside the app */
+
+  var win = document.querySelector(".window");
+  var tourSteps = Array.prototype.slice.call(document.querySelectorAll(".tour-step"));
+  if (win && tourSteps.length && "IntersectionObserver" in window) {
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting) {
+          var panel = e.target.getAttribute("data-panel");
+          win.setAttribute("data-active", panel);
+          tourSteps.forEach(function (el) { el.classList.toggle("is-active", el === e.target); });
+        }
+      });
+    }, {rootMargin: "-48% 0px -48% 0px"});
+    tourSteps.forEach(function (el) { observer.observe(el); });
+  }
+  /* ---------------------------------------------------------------- demo */
+
+  var TILE = 280, COLS = 10, FRAMES = 80;
+  var COLORS = ["#3BE8D8", "#FFC23D", "#FF6B9A", "#8EA8FF", "#A7E05A", "#FF9447", "#C08BFF"];
+  var DRIFT = 3;  // the fourth track: one click drifts about 6 px by frame 77, and one correction fixes it
+  var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+  function ease(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+
+  // Position of a track at a fractional frame (RIPPLE's positions are whole pixels on whole frames).
+  function at(pts, f) {
+    var i = clamp(Math.floor(f), 0, pts.length - 1), j = Math.min(pts.length - 1, i + 1), a = f - i;
+    var p = pts[i], q = pts[j] || p;
+    if (!p) {
+      return null;
+    }
+    return [p[0] + (q[0] - p[0]) * a, p[1] + (q[1] - p[1]) * a];
+  }
+
+  function mix(a, b, m) {
+    return a.map(function (p, k) {
+      var q = b[k];
+      return p && q ? [p[0] + (q[0] - p[0]) * m, p[1] + (q[1] - p[1]) * m] : p;
+    });
+  }
+
+  function drawReticle(svg) {
+    if (!svg) {
+      return;
+    }
+    var ns = "http://www.w3.org/2000/svg", parts = [];
+    for (var k = 0; k < 120; k++) {
+      var angle = k * Math.PI / 60, long = k % 10 === 0;
+      var r1 = 99, r2 = long ? 92.5 : 96;
+      parts.push("M" + (100 + r1 * Math.cos(angle)).toFixed(2) + " " + (100 + r1 * Math.sin(angle)).toFixed(2) +
+                 "L" + (100 + r2 * Math.cos(angle)).toFixed(2) + " " + (100 + r2 * Math.sin(angle)).toFixed(2));
+    }
+    var path = document.createElementNS(ns, "path");
+    path.setAttribute("d", parts.join(""));
+    path.setAttribute("stroke", "rgba(59, 232, 216, 0.5)");
+    path.setAttribute("stroke-width", "0.6");
+    path.setAttribute("fill", "none");
+    svg.appendChild(path);
+  }
+
+  function Scope(root, sprite) {
+    this.root = root;
+    this.sprite = sprite;
+    this.canvas = root.querySelector("canvas");
+    this.ctx = this.canvas.getContext("2d");
+    this.bar = root.querySelector(".scalebar span");
+    this.barLabel = root.querySelector(".scalebar b");
+    this.um = 2.2;
+    this.view = {cx: TILE / 2, cy: TILE / 2, zoom: 1};
+    drawReticle(root.querySelector(".reticle"));
+    this.resize();
+  }
+
+  Scope.prototype.resize = function () {
+    var css = this.canvas.getBoundingClientRect().width || 400;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    var px = Math.max(64, Math.round(css * this.dpr));
+    if (this.canvas.width !== px) {
+      this.canvas.width = px;
+      this.canvas.height = px;
+    }
+    this.css = css;
+    this.s = px / TILE;
+    this.setView(this.view.cx, this.view.cy, this.view.zoom);
+  };
+
+  // What part of the frame the eyepiece shows: a centre (in pixels of the recording) and a zoom.
+  Scope.prototype.setView = function (cx, cy, zoom) {
+    var half = TILE / (2 * zoom);
+    this.view = {cx: clamp(cx, half, TILE - half), cy: clamp(cy, half, TILE - half), zoom: zoom, half: half};
+    this.k = this.canvas.width / (2 * half);  // canvas pixels per pixel of the recording
+    if (this.bar) {
+      // A scale bar of 100, 50, 20, 10 or 5 µm, whichever is between 36 and 96 screen pixels long.
+      var perUm = (this.css / (2 * half)) / this.um, length = 5;
+      [100, 50, 20, 10, 5].some(function (l) { if (l * perUm <= 96) { length = l; return true; } return false; });
+      this.bar.style.setProperty("--bar", (length * perUm).toFixed(1) + "px");
+      if (this.barLabel && this.barLabel.textContent !== length + " µm") {
+        this.barLabel.textContent = length + " µm";
+      }
+    }
+  };
+
+  // The recording at a fractional frame: the two nearest frames, blended.
+  Scope.prototype.image = function (f) {
+    var ctx = this.ctx, W = this.canvas.width, sprite = this.sprite, v = this.view;
+    var i = clamp(Math.floor(f), 0, FRAMES - 1), j = Math.min(FRAMES - 1, i + 1), a = f - i;
+    var x0 = v.cx - v.half, y0 = v.cy - v.half, size = 2 * v.half;
+    ctx.globalAlpha = 1;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(sprite, (i % COLS) * TILE + x0, Math.floor(i / COLS) * TILE + y0, size, size, 0, 0, W, W);
+    if (a > 0.02 && j !== i) {
+      ctx.globalAlpha = a;
+      ctx.drawImage(sprite, (j % COLS) * TILE + x0, Math.floor(j / COLS) * TILE + y0, size, size, 0, 0, W, W);
+      ctx.globalAlpha = 1;
+    }
+  };
+
+  Scope.prototype.xy = function (p) {
+    var v = this.view;
+    return [(p[0] + 0.5 - (v.cx - v.half)) * this.k, (p[1] + 0.5 - (v.cy - v.half)) * this.k];
+  };
+
+  // Marker sizes grow with the zoom, but less than the image does.
+  Scope.prototype.unit = function () {
+    return this.s * Math.sqrt(this.view.zoom);
+  };
+
+  // A track's path up to frame f; with a tail length, only the last frames, fading like a comet's tail.
+  Scope.prototype.path = function (pts, f, color, tail, alpha) {
+    var ctx = this.ctx, end = clamp(f, 0, pts.length - 1);
+    var start = tail ? Math.max(0, end - tail) : 0;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.7 * this.dpr;
+    if (!tail) {
+      ctx.globalAlpha = alpha == null ? 0.85 : alpha;
+      ctx.beginPath();
+      var first = true;
+      for (var k = 0; k <= Math.floor(end); k++) {
+        if (!pts[k]) {
+          continue;
+        }
+        var c = this.xy(pts[k]);
+        if (first) { ctx.moveTo(c[0], c[1]); first = false; } else { ctx.lineTo(c[0], c[1]); }
+      }
+      var last = at(pts, end);
+      if (last && !first) {
+        var d = this.xy(last);
+        ctx.lineTo(d[0], d[1]);
+      }
+      ctx.stroke();
+    } else {
+      for (var s = Math.floor(start); s < end; s++) {
+        var p = at(pts, Math.max(start, s)), q = at(pts, Math.min(end, s + 1));
+        if (!p || !q) {
+          continue;
+        }
+        var age = (end - (s + 0.5)) / tail;
+        ctx.globalAlpha = clamp(1 - age, 0, 1) * 0.9;
+        var u = this.xy(p), v = this.xy(q);
+        ctx.beginPath();
+        ctx.moveTo(u[0], u[1]);
+        ctx.lineTo(v[0], v[1]);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+  };
+
+  // A track's marker: a circle around the object, glowing like the fluorescence it follows.
+  Scope.prototype.ring = function (p, color, opts) {
+    if (!p) {
+      return;
+    }
+    opts = opts || {};
+    var ctx = this.ctx, c = this.xy(p), alpha = opts.alpha == null ? 1 : opts.alpha, r = 7 * this.unit();
+    ctx.strokeStyle = color;
+    if (opts.dash) {
+      ctx.setLineDash([3.5 * this.dpr, 3 * this.dpr]);
+    } else {
+      ctx.globalAlpha = 0.22 * alpha;  // a soft halo under the ring (cheaper than a canvas shadow)
+      ctx.lineWidth = 6.5 * this.dpr;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = 2.2 * this.dpr;
+    ctx.beginPath();
+    ctx.arc(c[0], c[1], r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  };
+
+  // A click: two rings spreading from where the pointer landed, like the ripples in RIPPLE's icon.
+  Scope.prototype.ripple = function (p, t, color) {
+    if (!p) {
+      return;
+    }
+    var ctx = this.ctx, c = this.xy(p);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2 * this.dpr;
+    [0, 0.28].forEach(function (delay) {
+      var u = clamp((t - delay) / 0.72, 0, 1);
+      if (u <= 0 || u >= 1) {
+        return;
+      }
+      ctx.globalAlpha = (1 - u) * 0.95;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], (3 + 26 * ease(u)) * this.unit(), 0, Math.PI * 2);
+      ctx.stroke();
+    }, this);
+    var dot = clamp(1 - t * 1.4, 0, 1);
+    if (dot > 0) {
+      ctx.globalAlpha = dot;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], 2.4 * this.dpr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  };
+
+  Scope.prototype.dim = function (alpha) {
+    if (alpha <= 0) {
+      return;
+    }
+    this.ctx.globalAlpha = alpha;
+    this.ctx.fillStyle = "#03060C";
+    this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    this.ctx.globalAlpha = 1;
+  };
+
+  var heroRoot = document.querySelector('[data-demo="loop"]');
+  var storyRoot = document.querySelector('[data-demo="story"]');
+  if (!heroRoot && !storyRoot) {
+    return;
+  }
+
+  var sprite = new Image();
+  sprite.decoding = "async";
+  var spriteReady = new Promise(function (resolve, reject) {
+    sprite.onload = resolve;
+    sprite.onerror = reject;
+  });
+  sprite.src = "img/jellyfish.webp";
+  var dataReady = fetch("img/demo-tracks.json").then(function (r) { return r.json(); });
+
+  Promise.all([spriteReady, dataReady]).then(function (results) {
+    var data = results[1];
+    var tracks = data.tracks;
+    var hero = heroRoot ? new Scope(heroRoot, sprite) : null;
+    var story = storyRoot ? new Scope(storyRoot, sprite) : null;
+    if (data.umPerPixel) {
+      [hero, story].forEach(function (s) { if (s) { s.um = data.umPerPixel; s.resize(); } });
+    }
+
+    fillReadout(tracks, data.umPerPixel || 2.2);
+
+    /* --- the hero: the recording loops with every track and a comet's tail behind it --- */
+    var heroFrame = reduceMotion ? 41 : 0;
+    var heroReadout = document.querySelector(".frame-readout b");
+    var shownFrame = -1;
+
+    function drawHero(f) {
+      hero.image(f);
+      tracks.forEach(function (t, k) {
+        hero.path(t.final, f, COLORS[k], 14);
+        hero.ring(at(t.final, f), COLORS[k]);
+      });
+      hero.dim(clamp(f > FRAMES - 3 ? (f - (FRAMES - 3)) / 3 : f < 1 ? 1 - f : 0, 0, 1));  // a short fade where the loop restarts
+      var whole = Math.floor(f) + 1;
+      if (heroReadout && whole !== shownFrame) {
+        heroReadout.textContent = whole;
+        shownFrame = whole;
+      }
+    }
+
+    var running = false, last = 0, visible = true;
+    function tick(now) {
+      if (!running) {
+        return;
+      }
+      requestAnimationFrame(tick);
+      if (last && now - last < 30) {
+        return;  // about 30 drawings a second are plenty for a 10 frames-per-second recording
+      }
+      var dt = last ? Math.min(100, now - last) : 0;
+      last = now;
+      heroFrame = (heroFrame + dt / 100) % FRAMES;  // ten frames a second
+      drawHero(heroFrame);
+    }
+    function play() {
+      if (!running && !reduceMotion && visible && !document.hidden) {
+        running = true;
+        last = 0;
+        requestAnimationFrame(tick);
+      }
+    }
+    function pause() {
+      running = false;
+    }
+    if (hero) {
+      drawHero(heroFrame);
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver(function (entries) {
+          visible = entries[0].isIntersecting;
+          if (visible) { play(); } else { pause(); }
+        }).observe(heroRoot);
+      }
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) { pause(); } else { play(); }
+      });
+      play();
+    }
+
+    /* --- the story: scrolling through the steps plays the recording --- */
+    var steps = Array.prototype.slice.call(document.querySelectorAll(".steps .step"));
+    var scrub = document.querySelector(".scrubber");
+    var scrubLabel = scrub && scrub.querySelector(".scrub-label b");
+    var ticksBox = scrub && scrub.querySelector(".scrub-ticks");
+    var drift = tracks[DRIFT], driftColor = COLORS[DRIFT];
+    var fixFrame = drift.anchors[drift.anchors.length - 1];
+    var tickEls = [0, fixFrame].map(function (frame) {
+      var el = document.createElement("i");
+      el.style.left = (frame / (FRAMES - 1) * 100) + "%";
+      el.style.setProperty("--tick", driftColor);
+      if (ticksBox) {
+        ticksBox.appendChild(el);
+      }
+      return el;
+    });
+
+    function setScrub(f, shownTicks) {
+      if (!scrub) {
+        return;
+      }
+      scrub.style.setProperty("--p", (f / (FRAMES - 1)).toFixed(4));
+      if (scrubLabel) {
+        scrubLabel.textContent = Math.round(f) + 1;
+      }
+      tickEls.forEach(function (el, k) { el.classList.toggle("is-on", shownTicks > k); });
+    }
+
+    var stage = document.querySelector(".stage");
+    var stacked = window.matchMedia("(max-width: 820px)");
+    function position() {
+      var mid = window.innerHeight * 0.5;
+      if (stage && stacked.matches) {
+        mid = (stage.getBoundingClientRect().bottom + window.innerHeight) / 2;
+      }
+      for (var i = 0; i < steps.length; i++) {
+        var r = steps[i].getBoundingClientRect();
+        if (mid < r.top) {
+          return i;
+        }
+        if (mid <= r.bottom) {
+          return i + (mid - r.top) / r.height;
+        }
+      }
+      return steps.length - 0.0001;
+    }
+
+    var activeStep = -1;
+    function drawStory() {
+      var p = position();
+      var i = clamp(Math.floor(p), 0, steps.length - 1), t = clamp(p - i, 0, 1);
+      if (i !== activeStep) {
+        steps.forEach(function (el, k) { el.classList.toggle("is-active", k === i); });
+        activeStep = i;
+      }
+      var f = 0, ticks = 0;
+      story.setView(TILE / 2, TILE / 2, 1);
+      if (i === 0) {
+        // The recording plays as the first step scrolls past.
+        f = ease(t) * (FRAMES - 1);
+        story.image(f);
+      } else if (i === 1) {
+        // The click, then the track grows frame by frame.
+        var seedEnd = 0.16;
+        ticks = 1;
+        if (t < seedEnd) {
+          story.image(0);
+          story.ripple(drift.oneClick[0], t / seedEnd, "#FFFFFF");
+          story.ring(drift.oneClick[0], driftColor, {alpha: clamp((t / seedEnd - 0.35) * 2, 0, 1)});
+        } else {
+          f = (t - seedEnd) / (1 - seedEnd) * (FRAMES - 1);
+          story.image(f);
+          story.path(drift.oneClick, f, driftColor);
+          story.ring(at(drift.oneClick, f), driftColor);
+        }
+      } else if (i === 2) {
+        // Frame 77: the drift, the correcting click, and the track fitted again.
+        f = fixFrame;
+        var a = drift.oneClick[f], b = drift.final[f];
+        var zin = ease(clamp(t / 0.2, 0, 1)), zout = ease(clamp((t - 0.82) / 0.18, 0, 1));
+        var z = zin * (1 - zout);
+        story.setView(TILE / 2 + ((a[0] + b[0]) / 2 + 0.5 - TILE / 2) * z,
+                      TILE / 2 + ((a[1] + b[1]) / 2 + 0.5 - TILE / 2) * z, 1 + 2.4 * z);
+        story.image(f);
+        var m = ease(clamp((t - 0.42) / 0.36, 0, 1));
+        var pts = mix(drift.oneClick, drift.final, m);
+        story.path(pts, f, driftColor);
+        if (m < 1) {
+          story.ring(drift.oneClick[f], driftColor, {dash: true, alpha: 1 - m});
+        }
+        if (t > 0.18) {
+          story.ripple(drift.final[f], clamp((t - 0.18) / 0.4, 0, 1), "#FFFFFF");
+        }
+        if (t > 0.32) {
+          story.ring(drift.final[f], driftColor, {alpha: clamp((t - 0.32) / 0.1, 0, 1)});
+        }
+        ticks = t > 0.32 ? 2 : 1;
+      } else {
+        // Every neuron, with the whole path each track has taken so far.
+        f = ease(t) * (FRAMES - 1);
+        story.image(f);
+        tracks.forEach(function (tk, k) {
+          story.path(tk.final, f, COLORS[k], 0, 0.75);
+          story.ring(at(tk.final, f), COLORS[k]);
+        });
+        ticks = 2;
+      }
+      setScrub(f, ticks);
+    }
+
+    var queued = false;
+    function requestStory() {
+      if (!queued) {
+        queued = true;
+        requestAnimationFrame(function () {
+          queued = false;
+          drawStory();
+        });
+      }
+    }
+    if (story) {
+      drawStory();
+      window.addEventListener("scroll", requestStory, {passive: true});
+    }
+
+    window.addEventListener("resize", function () {
+      if (hero) { hero.resize(); drawHero(heroFrame); }
+      if (story) { story.resize(); requestStory(); }
+    });
+
+    document.documentElement.classList.add("is-ready");
+  }).catch(function () {
+    document.documentElement.classList.add("is-ready");
+  });
+
+  function fillReadout(tracks, um) {
+    var list = document.querySelector(".readout");
+    if (!list) {
+      return;
+    }
+    tracks.forEach(function (t, k) {
+      var length = 0;
+      for (var f = 1; f < t.final.length; f++) {
+        var p = t.final[f - 1], q = t.final[f];
+        if (p && q) {
+          length += Math.hypot(q[0] - p[0], q[1] - p[1]);
+        }
+      }
+      var li = document.createElement("li");
+      li.innerHTML = '<i style="--c:' + COLORS[k] + '"></i><span>Track ' + (k + 1) + '</span><b>' +
+        (length * um).toFixed(1) + ' µm</b>';
+      list.appendChild(li);
+    });
+  }
+
 })();
