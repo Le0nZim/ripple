@@ -277,6 +277,9 @@ def package(stage: Path, build: Path, kind: str, version: str, python: Path) -> 
     if kind == "exe":
         cmd += ["--icon", ROOT / "icons" / "ripple.ico", "--win-menu", "--win-menu-group", "RIPPLE",
                 "--win-shortcut", "--win-dir-chooser", "--win-per-user-install",
+                # %LOCALAPPDATA%\Programs\RIPPLE: the usual place for per-user programs, apart from
+                # RIPPLE's own data in %LOCALAPPDATA%\RIPPLE (settings, activity logs).
+                "--install-dir", "Programs\\RIPPLE",
                 "--win-upgrade-uuid", WINDOWS_UPGRADE_UUID]
     elif kind == "dmg":
         cmd += ["--icon", make_icns(python, build), "--mac-package-identifier", "io.github.le0nzim.ripple",
@@ -292,6 +295,10 @@ def package(stage: Path, build: Path, kind: str, version: str, python: Path) -> 
 
 
 def main() -> None:
+    # Windows consoles default to cp1252, which cannot print the engine's log symbols (such as ✓).
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", required=True, help="numeric version, for example 1.1.0")
     parser.add_argument("--skip-tests", action="store_true", help="do not run the engine self-test")
