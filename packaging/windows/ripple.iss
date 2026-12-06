@@ -47,7 +47,6 @@ UninstallDisplayName=RIPPLE
 WizardStyle=modern
 WizardImageFile=wizard-large-100.bmp,wizard-large-125.bmp,wizard-large-150.bmp,wizard-large-175.bmp,wizard-large-200.bmp,wizard-large-225.bmp,wizard-large-250.bmp
 WizardSmallImageFile=wizard-small-100.bmp,wizard-small-125.bmp,wizard-small-150.bmp,wizard-small-175.bmp,wizard-small-200.bmp,wizard-small-225.bmp,wizard-small-250.bmp
-LicenseFile=..\..\LICENCE
 Compression=lzma2/max
 SolidCompression=yes
 LZMAUseSeparateProcess=yes

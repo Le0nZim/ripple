@@ -152,7 +152,10 @@ class AnchorTrackServerTest(unittest.TestCase):
             handler.start()
             client.settimeout(600)
             client.sendall(json.dumps(request).encode("utf-8") + b"\n")
-            client.shutdown(socket.SHUT_WR)
+            try:
+                client.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass  # the engine already answered and closed; the reply is buffered
             with client.makefile("r", encoding="utf-8") as response:
                 reply = json.load(response)
             handler.join(timeout=60)

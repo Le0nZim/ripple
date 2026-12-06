@@ -1,0 +1,21 @@
+#!/bin/sh
+# prerm for the ripple package (packaging/build_installer.py passes this folder to jpackage as
+# --resource-dir). Removes RIPPLE from the applications menu; a system without a menu must
+# still be able to remove the package.
+set -e
+
+case "$1" in
+    remove|upgrade|deconfigure)
+        xdg-desktop-menu uninstall /opt/ripple/lib/ripple-RIPPLE.desktop || true
+    ;;
+
+    failed-upgrade)
+    ;;
+
+    *)
+        echo "prerm called with unknown argument \`$1'" >&2
+        exit 1
+    ;;
+esac
+
+exit 0

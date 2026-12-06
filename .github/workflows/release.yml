@@ -87,6 +87,7 @@ jobs:
       - name: Install, check and uninstall (Linux)
         if: runner.os == 'Linux'
         run: |
+          sudo mkdir -p /usr/share/applications   # a desktop system has one; the runner may not
           SECONDS=0
           sudo apt-get install -y ./dist/RIPPLE-Linux-x64.deb > apt-install.log || { tail -30 apt-install.log; exit 1; }
           echo "installed in ${SECONDS} s"
@@ -103,7 +104,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           SECONDS=0
-          mnt=$(hdiutil attach "$(ls dist/*.dmg)" -nobrowse | tail -1 | awk -F'\t' '{print $NF}')
+          mnt=$(hdiutil attach "$(ls dist/*.dmg)" -nobrowse -plist | python3 -c "import plistlib, sys; print([e['mount-point'] for e in plistlib.load(sys.stdin.buffer)['system-entities'] if 'mount-point' in e][0])")
+          echo "mounted at $mnt"
           cp -R "$mnt/RIPPLE.app" /Applications/
           hdiutil detach "$mnt"
           echo "installed in ${SECONDS} s"

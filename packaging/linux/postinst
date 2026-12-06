@@ -1,0 +1,24 @@
+#!/bin/sh
+# postinst for the ripple package (packaging/build_installer.py passes this folder to jpackage
+# as --resource-dir). Adds RIPPLE to the applications menu where the system has one. jpackage's
+# own script fails the whole installation when there is no menu directory (servers, WSL,
+# minimal installs); here RIPPLE is installed anyway and starts with /opt/ripple/bin/RIPPLE.
+set -e
+
+case "$1" in
+    configure)
+        xdg-desktop-menu install /opt/ripple/lib/ripple-RIPPLE.desktop \
+            || echo "RIPPLE is installed but could not be added to the applications menu;" \
+                    "start it with /opt/ripple/bin/RIPPLE" >&2
+    ;;
+
+    abort-upgrade|abort-remove|abort-deconfigure)
+    ;;
+
+    *)
+        echo "postinst called with unknown argument \`$1'" >&2
+        exit 1
+    ;;
+esac
+
+exit 0

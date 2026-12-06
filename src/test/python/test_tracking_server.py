@@ -56,7 +56,10 @@ class TrackingServerRegressionTest(unittest.TestCase):
             handler.start()
             client.settimeout(120)
             client.sendall(json.dumps(request).encode("utf-8") + b"\n")
-            client.shutdown(socket.SHUT_WR)
+            try:
+                client.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass  # the engine already answered and closed (quick errors); the reply is buffered
             with client.makefile("r", encoding="utf-8") as response:
                 reply = json.load(response)
             handler.join(timeout=60)
@@ -425,7 +428,10 @@ class ServerProcessTest(unittest.TestCase):
             client.settimeout(30)
             client.connect(self.sock)
             client.sendall(json.dumps(request).encode("utf-8") + b"\n")
-            client.shutdown(socket.SHUT_WR)
+            try:
+                client.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass  # the engine already answered and closed; the reply is buffered
             with client.makefile("r", encoding="utf-8") as reply:
                 return json.load(reply)
 

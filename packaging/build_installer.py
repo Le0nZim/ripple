@@ -338,7 +338,9 @@ def package(stage: Path, build: Path, kind: str, version: str) -> Path:
              ROOT / "packaging" / "windows" / "ripple.iss"])
         return inno / "RIPPLE-Windows-x64.exe"
     if kind == "dmg":
-        run(common + ["--type", "dmg", "--license-file", ROOT / "LICENCE", "--icon", ROOT / "icons" / "ripple.icns",
+        # No click-through licence: the MIT licence asks for no acceptance (it ships inside the app),
+        # and opening the disk image should not stop at an agreement.
+        run(common + ["--type", "dmg", "--icon", ROOT / "icons" / "ripple.icns",
                       "--mac-package-identifier", "io.github.le0nzim.ripple", "--mac-package-name", "RIPPLE"])
     else:
         run(common + ["--type", "deb", "--license-file", ROOT / "LICENCE", "--icon", ROOT / "icons" / "ripple.png",
