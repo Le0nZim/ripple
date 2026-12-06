@@ -92,19 +92,20 @@ jobs:
           sudo apt-get install -y ./dist/RIPPLE-Linux-x64.deb > apt-install.log || { tail -30 apt-install.log; exit 1; }
           echo "installed in ${SECONDS} s"
           test -x /opt/ripple/bin/RIPPLE
-          ls /usr/share/applications | grep -i ripple
+          # xdg-desktop-menu uses the first writable system folder, usually /usr/local/share/applications.
+          ls /usr/share/applications /usr/local/share/applications 2>/dev/null | grep -i ripple
           /opt/ripple/lib/app/python/bin/python3 -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
           echo "files installed: $(find /opt/ripple -type f | wc -l)"
           SECONDS=0
           sudo apt-get remove -y ripple > apt-remove.log || { tail -30 apt-remove.log; exit 1; }
           echo "uninstalled in ${SECONDS} s"
           if [ -e /opt/ripple ]; then find /opt/ripple | head -20; echo "::error::files left in /opt/ripple"; exit 1; fi
-          if ls /usr/share/applications | grep -qi ripple; then echo "::error::menu entry left"; exit 1; fi
+          if ls /usr/share/applications /usr/local/share/applications 2>/dev/null | grep -qi ripple; then echo "::error::menu entry left"; exit 1; fi
       - name: Install, check and uninstall (macOS)
         if: runner.os == 'macOS'
         run: |
           SECONDS=0
-          mnt=$(hdiutil attach "$(ls dist/*.dmg)" -nobrowse -plist | python3 -c "import plistlib, sys; print([e['mount-point'] for e in plistlib.load(sys.stdin.buffer)['system-entities'] if 'mount-point' in e][0])")
+          mnt=$(hdiutil attach "$(ls dist/*.dmg)" -nobrowse -plist | python3 -c "import plistlib, sys; print([e['mount-point'] for e in plistlib.loads(sys.stdin.buffer.read())['system-entities'] if 'mount-point' in e][0])")
           echo "mounted at $mnt"
           cp -R "$mnt/RIPPLE.app" /Applications/
           hdiutil detach "$mnt"
