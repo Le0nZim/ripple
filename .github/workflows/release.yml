@@ -87,13 +87,15 @@ jobs:
       - name: Install, check and uninstall (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo mkdir -p /usr/share/applications   # a desktop system has one; the runner may not
+          # A desktop system has these menu folders; the runner (a server) does not. Without them
+          # the package still installs, only without a menu entry.
+          sudo mkdir -p /usr/share/applications /etc/xdg/menus
           SECONDS=0
-          sudo apt-get install -y ./dist/RIPPLE-Linux-x64.deb > apt-install.log || { tail -30 apt-install.log; exit 1; }
+          sudo apt-get install -y ./dist/RIPPLE-Linux-x64.deb > apt-install.log 2>&1 || { tail -30 apt-install.log; exit 1; }
           echo "installed in ${SECONDS} s"
           test -x /opt/ripple/bin/RIPPLE
           # xdg-desktop-menu uses the first writable system folder, usually /usr/local/share/applications.
-          ls /usr/share/applications /usr/local/share/applications 2>/dev/null | grep -i ripple
+          ls /usr/share/applications /usr/local/share/applications 2>/dev/null | grep -i ripple || { tail -20 apt-install.log; echo "::error::no menu entry"; exit 1; }
           /opt/ripple/lib/app/python/bin/python3 -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
           echo "files installed: $(find /opt/ripple -type f | wc -l)"
           SECONDS=0
