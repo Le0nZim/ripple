@@ -70,7 +70,7 @@ Frames are 0-based everywhere in the log (RIPPLE shows them 1-based).
 | `track_selected` | `track`, `previous`, `via` | a track is selected |
 | `point_added` | `kind` (`seed` or `correction`), `track`, `frame`, `x`, `y`, `scale_x`, `scale_y`, `anchors`, `multi_seed`, `style`; for corrections also `estimate_x`, `estimate_y` (where the track was), `error_px` (distance from it), `replaced` (an existing anchor on that frame was moved), `local` | a click on the video |
 | `track_updated` | `track`, `operation` (`propagation`, `correction`, `local_correction`, `batch`), `frames`, `frames_moved`, `mean_shift_px`, `max_shift_px`, `anchors`, `ms` (engine time) | RIPPLE has re-fitted a track |
-| `suggestion_shown`, `suggestion_followed` | `track`, `target` (frame) | AnchorTrack suggests a frame to check; the annotator goes there |
+| `suggestion_shown`, `suggestion_followed` | `track`, `target` (frame) | RIPPLE suggests a frame to check; the annotator goes there |
 | `review_jump` | `kind`, `direction`, `track`, `target` | jump to the next anchor, gap or flagged frame |
 | `occlusion_saved` | `track`, `segments` | hidden (occluded) frames are marked |
 | `trim_applied` | `track`, `start`, `end` | a track is trimmed |

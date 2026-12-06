@@ -15,6 +15,14 @@ System Settings › Privacy & Security (or run
 `xattr -dr com.apple.quarantine /Applications/RIPPLE.app`). On Linux:
 `sudo apt install ./RIPPLE-Linux-x64.deb`.
 
+### New in 1.2.1
+
+- **Full-Blend is the recommended correction style.** It is the default, and the help now
+  describes the styles most people need.
+- **Tables that line up.** Track statistics, annotation activity and the quality check show the
+  numbers in each column with the same number of decimals (exports keep full precision), with a
+  little room between the text and the grid lines.
+
 ### New in 1.2.0
 
 - **A new icon** and matching installer artwork: a fluorescent point with the ripples it leaves

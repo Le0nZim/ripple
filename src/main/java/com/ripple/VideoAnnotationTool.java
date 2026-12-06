@@ -1266,13 +1266,12 @@ public class VideoAnnotationTool {
 
     private void jumpToAnchorTrackSuggestion() {
         if (selectedTrackId == null) {
-            setStatus("Select a track to jump to AnchorTrack's suggested frame");
+            setStatus("Select a track to jump to its suggested frame");
             return;
         }
         Integer frame = anchorTrackSuggestion(selectedTrackId);
         if (frame == null) {
-            setStatus("No AnchorTrack suggestion for " + selectedTrackId
-                + " (it appears after tracking with Correction Style: AnchorTrack)");
+            setStatus("No suggested frame for " + selectedTrackId);
             return;
         }
         navigateVia("suggestion");
@@ -10062,7 +10061,7 @@ public class VideoAnnotationTool {
         cfgCorrectionMethodCombo = createModernComboBox(TrackingParameters.CORRECTION_METHOD_LABELS);
         cfgCorrectionMethodCombo.setSelectedItem(TrackingParameters.correctionMethodLabel(
             config.getProperty("correction.method", Constants.CORRECTION_METHOD_FULL_BLEND)));
-        cfgCorrectionMethodCombo.setToolTipText("<html><b>Full-Blend:</b> Smooth motion-based correction<br>" +
+        cfgCorrectionMethodCombo.setToolTipText("<html><b>Full-Blend</b> (recommended): Smooth motion-based correction<br>" +
             "<b>Blob-Assisted:</b> Snaps to detected particles<br>" +
             "<b>AnchorTrack:</b> Also matches what the object looks like at your clicks, so the<br>" +
             "track stays on fast, small or blinking objects with fewer corrections.<br>" +
@@ -15845,17 +15844,6 @@ public class VideoAnnotationTool {
         frameSlider.repaint();
     }
 
-    private static String formatNumber(double v) {
-        if (Double.isNaN(v) || Double.isInfinite(v)) {
-            return "–";
-        }
-        double a = Math.abs(v);
-        if (a != 0 && (a < 0.001 || a >= 1e7)) {
-            return String.format(Locale.ROOT, "%.3g", v);
-        }
-        return String.format(Locale.ROOT, a >= 100 ? "%.1f" : "%.3f", v).replaceAll("\\.?0+$", "");
-    }
-
     /** A sortable, read-only table; numbers keep their type so columns sort numerically. */
     private JTable createDataTable(String[] columns, List<Object[]> rows) {
         javax.swing.table.AbstractTableModel model = new javax.swing.table.AbstractTableModel() {
@@ -15883,16 +15871,54 @@ public class VideoAnnotationTool {
         table.setFillsViewportHeight(true);
         table.setRowHeight(24);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
-        table.getModel().addTableModelListener(e -> SwingUtilities.invokeLater(() -> fitColumns(table)));
+        // Text and whole numbers: the usual renderers, with some room between the text and the grid lines.
+        table.setDefaultRenderer(Object.class, paddedRenderer(SwingConstants.LEADING));
+        table.setDefaultRenderer(Number.class, paddedRenderer(SwingConstants.RIGHT));
+        // One number of decimals per column (see TableFormat), worked out again when the rows change.
+        Map<Integer, Integer> decimals = new HashMap<>();
+        table.getModel().addTableModelListener(e -> {
+            decimals.clear();
+            SwingUtilities.invokeLater(() -> fitColumns(table));
+        });
         SwingUtilities.invokeLater(() -> fitColumns(table));
         table.setDefaultRenderer(Double.class, new javax.swing.table.DefaultTableCellRenderer() {
             @Override
-            protected void setValue(Object value) {
+            public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
+                                                           boolean focused, int row, int column) {
+                super.getTableCellRendererComponent(t, value, selected, focused, row, column);
                 setHorizontalAlignment(SwingConstants.RIGHT);
-                setText(value instanceof Double ? formatNumber((Double) value) : String.valueOf(value));
+                setBorder(BorderFactory.createCompoundBorder(getBorder(), CELL_PADDING));
+                if (value instanceof Double) {
+                    int c = t.convertColumnIndexToModel(column);
+                    int d = decimals.computeIfAbsent(c, k -> {
+                        List<Object> values = new ArrayList<>(rows.size());
+                        for (Object[] r : rows) {
+                            values.add(r[k]);
+                        }
+                        return TableFormat.decimals(values);
+                    });
+                    setText(TableFormat.format((Double) value, d));
+                }
+                return this;
             }
         });
         return table;
+    }
+
+    private static final javax.swing.border.Border CELL_PADDING = BorderFactory.createEmptyBorder(0, 6, 0, 6);
+
+    private static javax.swing.table.TableCellRenderer paddedRenderer(int alignment) {
+        javax.swing.table.DefaultTableCellRenderer renderer = new javax.swing.table.DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
+                                                           boolean focused, int row, int column) {
+                super.getTableCellRendererComponent(t, value, selected, focused, row, column);
+                setBorder(BorderFactory.createCompoundBorder(getBorder(), CELL_PADDING));
+                return this;
+            }
+        };
+        renderer.setHorizontalAlignment(alignment);
+        return renderer;
     }
 
     /** Widens each column to its header and widest cell (up to 360 px). */

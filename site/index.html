@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RIPPLE: point tracking for microscopy videos</title>
 <meta name="description" content="RIPPLE follows cells, neurons, particles and animals through microscopy videos. Click an object once, check the track, correct it with a click. Free for Windows, macOS and Linux.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="RIPPLE: point tracking for microscopy videos">
+<meta property="og:description" content="Click an object once and RIPPLE tracks it through the whole video; one click fixes a drift. Free for Windows, macOS and Linux.">
+<meta property="og:url" content="https://le0nzim.github.io/ripple/">
+<meta property="og:image" content="https://le0nzim.github.io/ripple/img/hero.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="img/ripple.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -23,8 +29,8 @@
 
 <main>
 <section class="hero">
-  <div class="wrap hero-grid">
-    <div>
+  <div class="wrap">
+    <div class="hero-copy">
       <h1>Track what moves in your microscopy videos</h1>
       <p class="lead">RIPPLE follows cells, neurons, particles and animals from frame to frame. Click an object
         once and RIPPLE tracks it through the whole video. Where the track drifts, one click fixes it, and the
@@ -36,10 +42,11 @@
       <p class="small" id="version-line">Free and open source (MIT). Windows, macOS and Linux.</p>
     </div>
     <figure class="hero-demo">
-      <img src="img/hero.png" alt="RIPPLE's interactive tutorial: a box and an arrow show which neuron to click"
-           width="1600" height="800">
-      <figcaption>The interactive tutorial: a box and an arrow show where to click, here a neuron in a jellyfish.
-        <a href="https://github.com/Le0nZim/ripple#-demos">Demo videos on real datasets</a></figcaption>
+      <img src="img/hero.png" alt="RIPPLE with seven neurons tracked in a jellyfish, Correction Style set to Full-Blend"
+           width="1360" height="820" fetchpriority="high">
+      <figcaption>Seven neurons in a jellyfish, tracked with Full-Blend, the default correction style: three from a
+        single click, four with one to three corrections. Every track stays within 3.2 pixels of an expert's
+        annotation. <a href="https://github.com/Le0nZim/ripple#-demos">Demo videos on real datasets</a></figcaption>
     </figure>
   </div>
 </section>
@@ -125,8 +132,9 @@
         flow) once, then follows an object from a single click through every frame.</p></div>
       <div class="feature"><h3>Fix drift with a click</h3><p>Click the object on any frame where the track is off.
         Each click anchors the track, and RIPPLE fits the frames between your clicks again.</p></div>
-      <div class="feature"><h3>Told where to look</h3><p>AnchorTrack suggests the frames worth checking, and review
-        jumps take you through gaps, hidden stretches and your anchors.</p></div>
+      <div class="feature"><h3>Review in keystrokes</h3><p><kbd>N</kbd> and <kbd>P</kbd> jump through gaps, hidden
+        stretches and other problems; <kbd>[</kbd>&nbsp;and&nbsp;<kbd>]</kbd> step through your anchors on the
+        selected track.</p></div>
       <div class="feature"><h3>Long videos</h3><p>Videos too large for memory are split into clips; tracks continue
         from clip to clip and are joined when you export.</p></div>
       <div class="feature"><h3>Labels and measurements</h3><p>Label and annotate tracks, set the pixel size and frame
@@ -146,14 +154,18 @@
 <section class="band shots">
   <div class="wrap">
     <h2>A look inside</h2>
-    <div class="gallery">
-      <figure><img src="img/tracks.png" alt="Three labelled tracks in the track list" loading="lazy" width="1600" height="800">
-        <figcaption>Three neurons tracked and labelled; the track list shows anchors, time spent, labels and notes.</figcaption></figure>
-      <figure><img src="img/activity.png" alt="Annotation activity: the order of work over time" loading="lazy" width="900" height="720">
-        <figcaption>Annotation activity: the frame on screen over time, with every click, completion and undo.</figcaption></figure>
-    </div>
-    <figure class="wide"><img src="img/statistics.png" alt="Track statistics table in micrometres and seconds" loading="lazy" width="1180" height="134">
-      <figcaption>Track statistics in calibrated units: duration, path, displacement, speed and straightness per track.</figcaption></figure>
+    <figure class="shot"><img src="img/tutorial.png" alt="Step 3 of the interactive tutorial: a yellow box and an arrow mark the neuron to click"
+        loading="lazy" width="1015" height="550">
+      <figcaption>The interactive tutorial: at every step a yellow box and an arrow show where to click, here the
+        neuron to track.</figcaption></figure>
+    <figure class="shot"><img src="img/activity.png" alt="Annotation activity: the frame on screen over time, and a summary for each track"
+        loading="lazy" width="900" height="456">
+      <figcaption>Annotation activity: the frame on screen over time, with every click, completion and undo, and a
+        summary for each track.</figcaption></figure>
+    <figure class="shot"><img src="img/statistics.png" alt="Track statistics for the seven neurons, in micrometres"
+        loading="lazy" width="1320" height="227">
+      <figcaption>Track statistics for the seven neurons above, in micrometres (RIPPLE reads the pixel size from the
+        TIFF): path, displacement, speed and straightness.</figcaption></figure>
   </div>
 </section>
 

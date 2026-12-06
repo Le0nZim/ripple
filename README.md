@@ -214,9 +214,9 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
 - **Video Annotation**: Load and annotate TIFF video stacks
 - **Optical Flow**: DIS (OpenCV) with a Downsample setting (1 = full resolution, most accurate), and the faster DIS Ultrafast preset
 - **Track Correction Methods**:
-  - Full-Blend: Pure optical flow with bidirectional blending
+  - **Full-Blend** (default, recommended): follows the optical flow forward from one click and back from the next and blends the two; each update takes well under a second
   - Blob-Assisted: Flow + blob detection for particle-like objects
-  - AnchorTrack: Global path solver that also matches the object's appearance at your clicks ([AnchorTrack](https://github.com/Le0nZim/AnchorTrack)); best for fast, small, or blinking objects. Set **Object Radius** in Track Refinement; on large videos, **Search window only** makes it several times faster.
+  - AnchorTrack: a global path solver that also matches the object's appearance at your clicks, from the [AnchorTrack](https://github.com/dineth99-bit/AnchorTrack) project; useful for fast, small or blinking objects, and slower than Full-Blend. Set **Object Radius** in Track Refinement; on large videos, **Search window only** makes it several times faster.
 - **Trajectory Editing**: Multi-anchor trajectory optimization
 - **Labels and notes**: right-click a track to label it or add a note; both are saved with the tracks
 - **Measurements**: Tools › Track statistics (path length, displacement, speed, straightness, effort per track) in µm and seconds once Tools › Set scale and frame interval is set (read from ImageJ TIFFs automatically)

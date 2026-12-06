@@ -18,8 +18,6 @@ slider zooms the timeline, which helps on long videos.
 THE TIMELINE
 
 For the selected track, colored ticks on the slider mark its anchors.
-An amber triangle marks the frame AnchorTrack suggests you check next
-(press G to go there).
 
 REVIEWING TRACKS
 

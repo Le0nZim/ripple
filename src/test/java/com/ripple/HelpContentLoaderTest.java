@@ -24,7 +24,7 @@ class HelpContentLoaderTest {
     @Test
     void helpMentionsTheFeaturesNewUsersAskAbout() {
         String all = String.join(" ", HelpContentLoader.loadAllHelpContent().values()).replaceAll("\\s+", " ");
-        for (String topic : new String[]{"AnchorTrack", "Search window only", "press G", "Update",
+        for (String topic : new String[]{"Full-Blend", "Update",
                 "Tools > Restart tracking engine", "quickstart.bat", "Download ZIP", "autosave",
                 "Interactive tutorial", "TrackMate", "Track statistics", "Check tracks for problems",
                 "Set scale and frame interval", "Annotation activity", "ripple_activity.py"}) {

@@ -34,16 +34,8 @@ OUT OF MEMORY OR VERY SLOW OPTICAL FLOW
 THE TRACK JUMPS TO A NEIGHBORING OBJECT
 
 - Click the correct position on the frame where it jumps.
-- Try Correction Style: AnchorTrack, with Object Radius set to the
-  object's size.
 - Use Local correction only to fix one place without moving the rest.
 - Press N / P to find gaps and other problems quickly.
-
-ANCHORTRACK IS SLOW
-
-The first request on a clip loads its frames; that is normal. On large
-videos, turn on Search window only (Track Refinement). Compressing the
-video or splitting it into clips also helps.
 
 UPDATE DOES NOT WORK
 

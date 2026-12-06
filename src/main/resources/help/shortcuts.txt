@@ -19,7 +19,6 @@ Alt+Left/Right   ±10 frames (same as Alt+mouse wheel)
 Home / End       First / last frame of the current clip
 [ / ]            Previous / next anchor on the selected track
 N / P            Next / previous review issue (gap, occlusion, seed-only)
-G                Go to the frame AnchorTrack is least sure about (selected track)
 
 MOUSE
 Wheel            ±1 frame

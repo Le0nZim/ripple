@@ -29,34 +29,10 @@ Correction Style (Track Refinement) sets how RIPPLE fills the frames
 between your clicks:
 
 Full-Blend  Follows the optical flow forward from one click and back
-  from the next, and blends the two. Fastest; the default.
+  from the next, and blends the two. The default and the recommended
+  style: each update takes well under a second.
 Blob-Assisted  Like Full-Blend, but snaps to detected bright spots
   near the predicted position. For particle-like objects.
-AnchorTrack  Also compares every frame with what the object looks
-  like at your clicks, and picks the best path over the whole
-  segment. Best for fast, small, or blinking objects; slower.
-
-ANCHORTRACK
-
-AnchorTrack is also used for the first click of a track. Its settings
-appear when you select it:
-
-Object Radius  Rough radius of the object in pixels. Sets the size of
-  the appearance template.
-Search window only  When the optical flow misses the object,
-  AnchorTrack looks for it among detected blobs. On: it looks only
-  near where the object should be. Results are the same on videos up
-  to 512 x 512 and much faster on larger videos.
-
-After each update, the status line names the frame AnchorTrack is
-least sure about, and an amber triangle marks it on the timeline.
-Press G to go there. If the track is off, click the object; otherwise
-move on. Checking that frame first usually fixes the most with the
-fewest clicks.
-
-The first AnchorTrack request on a clip loads the clip's frames into
-memory (a few seconds, and about as much RAM as the optical flow).
-Later clicks reuse them.
 
 FINISH A TRACK
 
