@@ -548,8 +548,8 @@ class RiptideServerTest(unittest.TestCase):
             _, rip = self.optimize(source, video, "riptide", frames=(0, 40, 79))
             results.append([[(p["x"], p["y"]) for p in track["frames"]] for track in rip["tracks"]])
             reader = self.server._riptide_context["reader"]
-            self.assertEqual("TiffFrameReader" if source == path else "MemoryMappedVideoAccessor",
-                             type(reader).__name__)
+            # Both are read frame by frame from the file; neither is loaded whole.
+            self.assertEqual("TiffFrameReader", type(reader).__name__)
         self.assertEqual(results[0], results[1])
 
     def test_cancel_stops_a_solve(self):

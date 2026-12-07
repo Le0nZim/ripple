@@ -1457,8 +1457,9 @@ class TrackingServer:
 
         RIPTIDE reads a small window per frame. Uncompressed TIFF stacks are read
         straight from the file, a few rows at a time, so nothing is loaded up front.
-        Other videos (compressed TIFF, AVI, or a resized working copy) go through the
-        video accessor, which memory-maps the file or holds it in memory.
+        Compressed and page-by-page TIFFs are decoded one frame at a time, with the
+        last frames kept. Other videos (AVI, or a size other than the flow's) go
+        through the video accessor, which memory-maps the file or holds it in memory.
         """
         import riptide
 
@@ -1468,11 +1469,27 @@ class TrackingServer:
             reader = None
             try:
                 reader = video_batch.TiffFrameReader(video_path)
-                if (reader.mode == "contiguous" and (reader.height, reader.width) == (input_H, input_W)
-                        and first + T <= reader.num_frames):
-                    clip = riptide.Clip(T, input_H, input_W,
-                                        lambda t, y0, y1, x0, x1: reader.read_window(first + t, y0, y1, x0, x1),
-                                        flows, flow_scale)
+                if (reader.height, reader.width) == (input_H, input_W) and first + T <= reader.num_frames:
+                    if reader.mode == "contiguous":
+                        def read(t, y0, y1, x0, x1):
+                            return reader.read_window(first + t, y0, y1, x0, x1)
+                    else:
+                        # A chain visits the frames in order, so a frame is decoded once and
+                        # the last few are kept; the whole video is never copied or loaded.
+                        import collections
+                        recent = collections.OrderedDict()
+
+                        def read(t, y0, y1, x0, x1):
+                            frame = recent.get(t)
+                            if frame is None:
+                                frame = np.asarray(reader.read(first + t))
+                                recent[t] = frame
+                                while len(recent) > 32:
+                                    recent.popitem(last=False)
+                            else:
+                                recent.move_to_end(t)
+                            return frame[y0:y1, x0:x1]
+                    clip = riptide.Clip(T, input_H, input_W, read, flows, flow_scale)
                     return clip, reader
                 reader.close()
             except Exception:

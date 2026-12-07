@@ -59,7 +59,7 @@ public final class InteractionLog implements AnnotationEvents.Listener {
     /** Cursor moves closer together than this are not recorded (about 30 per second). */
     static final long POINTER_INTERVAL_MS = 33;
     /** Events kept in memory for the activity view (the files keep everything). */
-    static final int MEMORY_LIMIT = 200_000;
+    static final int MEMORY_LIMIT = 60_000;
 
     /** Events after which the tracks may have changed (and are compared with the last revision). */
     private static final Set<String> TRACK_CHANGING = new HashSet<>(Arrays.asList(
