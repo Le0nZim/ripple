@@ -25,6 +25,12 @@ System Settings › Privacy & Security (or run
   asks for the pixel size of a table in micrometres), recognises frames counted from 1, and
   warns when the tracks do not fit the open video. A click on an imported track corrects that
   frame at once, without optical flow and without a question.
+- **RIPPLE can check itself.** `RIPPLE --self-test FOLDER` runs a short session without you:
+  it opens the sample video, starts the tracking engine, computes optical flow, tracks a neuron
+  from one click, corrects it, imports tracks of another tracker, saves the tracks and opens
+  them again. It writes each step with PASS or FAIL to `self-test-report.txt` in the folder and
+  changes none of your settings. Help › Troubleshooting has the command for each system. Every
+  installer is now tested this way on its own system before it is published.
 - **Divisions for any object, also into three or more.** Divide on a track that already divides
   adds one more daughter. A division made by clicking the daughters is one undo step. Join,
   Swap and Divide list the nearest tracks first, with the frame each starts on and its distance.

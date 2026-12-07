@@ -40,6 +40,27 @@ THE TRACK JUMPS TO A NEIGHBORING OBJECT
 - Use Local correction only to fix one place without moving the rest.
 - Press N / P to find gaps and other problems quickly.
 
+CHECK THAT RIPPLE WORKS ON THIS COMPUTER
+
+RIPPLE can run a short session by itself: it opens the sample video,
+starts the tracking engine, computes optical flow, tracks a neuron
+from one click, corrects it, imports tracks of another tracker, saves
+the tracks and opens them again. It takes about a minute and changes
+none of your settings or files. Close RIPPLE, then run in a terminal:
+
+Windows  "%LOCALAPPDATA%\Programs\RIPPLE\RIPPLE.exe" --self-test
+  "%USERPROFILE%\ripple-check"
+macOS  /Applications/RIPPLE.app/Contents/MacOS/RIPPLE --self-test
+  ~/ripple-check
+Linux  /opt/ripple/bin/RIPPLE --self-test ~/ripple-check
+From source  ./RIPPLE.sh --self-test ~/ripple-check (on Windows
+  RIPPLE.bat --self-test "%USERPROFILE%\ripple-check")
+
+The file self-test-report.txt in that folder lists each step with PASS
+or FAIL. Add it when you report a problem. To check that RIPPLE reads
+the file of your tracker, add --import and the file or folder at the
+end of the command.
+
 UPDATE DOES NOT WORK
 
 See Install & Update. If RIPPLE did not reopen after an update, run the
@@ -49,4 +70,5 @@ RIPPLE folder says what failed.
 REPORT A PROBLEM
 
 Use Report a problem below (GitHub Issues). Include what you did, what
-happened, your operating system, and the engine log from above.
+happened, your operating system, the engine log from above, and the
+report of the check above if you ran it.

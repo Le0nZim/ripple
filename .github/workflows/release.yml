@@ -1,8 +1,9 @@
 name: Installers
 
 # Builds the Windows, macOS and Linux installers (packaging/build_installer.py), each tested
-# on its own system: the engine's tests run with the installer's Python, and the installed
-# engine computes optical flow and a track on the tutorial clip.
+# on its own system: the engine's tests run with the installer's Python, the installed
+# engine computes optical flow and a track on the tutorial clip, and the installed program
+# runs a whole session by itself (RIPPLE --self-test).
 # Pushing a version tag (v1.2.3, equal to the version in pom.xml) publishes them as a
 # GitHub release; "Run workflow" builds and tests them without publishing.
 on:
@@ -58,9 +59,9 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { Write-Error "Inno Setup was not installed"; exit 1 }
           "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: fakeroot (Linux)
+      - name: fakeroot and a virtual display (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y fakeroot
+        run: sudo apt-get install -y fakeroot xvfb
       - name: Build and test the installer
         run: python packaging/build_installer.py --version ${{ steps.version.outputs.version }}
       # Install the way users do, check RIPPLE is there, uninstall, and fail if anything is left.
@@ -78,6 +79,15 @@ jobs:
           & (Join-Path $app 'app\python\python.exe') -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
           if ($LASTEXITCODE -ne 0) { throw 'the installed engine does not import' }
           "files installed: " + (Get-ChildItem -Recurse -File $app).Count
+          # The installed program runs a whole session by itself: sample video, engine, optical flow,
+          # a track, a correction, imports (a table and a GEFF folder), saving and reopening.
+          Expand-Archive src\test\resources\geff\geff.zip -DestinationPath geff-fixtures
+          $check = Join-Path $env:RUNNER_TEMP 'self-check'
+          $p = Start-Process -FilePath (Join-Path $app 'RIPPLE.exe') -ArgumentList '--self-test', "`"$check`"", '--import', "`"$PWD\geff-fixtures\tracksdata.geff`"" -Wait -PassThru
+          $report = Get-Content (Join-Path $check 'self-test-report.txt') -ErrorAction SilentlyContinue
+          $report
+          if ($p.ExitCode -ne 0) { throw "the installed RIPPLE failed its self-check (exit code $($p.ExitCode))" }
+          if (-not ($report -match 'RESULT: every step worked')) { throw 'the report does not say that every step worked' }
           # Installing over a RIPPLE that is open: the installed program has to start, and
           # Setup has to close it (a silent install answers its question with OK) and install.
           $running = Start-Process -FilePath (Join-Path $app 'RIPPLE.exe') -PassThru
@@ -87,6 +97,58 @@ jobs:
           if (-not $running.HasExited) { Get-Content reinstall.log -Tail 40; throw 'Setup did not close the open RIPPLE' }
           if (-not (Test-Path (Join-Path $app 'RIPPLE.exe'))) { Get-Content reinstall.log -Tail 40; throw 'RIPPLE.exe is missing after installing over an open RIPPLE' }
           if (Select-String -Path reinstall.log -Pattern 'RIPPLE is open' -Quiet) { 'Setup asked before closing the open RIPPLE' } else { 'Setup closed the open RIPPLE (its question is not in the log)' }
+          # The same with the question on the screen, answered as a person does: Cancel has to stop
+          # Setup and leave RIPPLE open, OK has to close RIPPLE and install.
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          function Answer-Setup($setup, [string]$answer) {
+            # Presses $answer on Setup's question about the open RIPPLE and OK on anything else Setup says.
+            $auto = [System.Windows.Automation.AutomationElement]
+            $isDialog = New-Object System.Windows.Automation.PropertyCondition($auto::ClassNameProperty, '#32770')
+            $isButton = New-Object System.Windows.Automation.PropertyCondition($auto::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+            $asked = $false
+            $deadline = (Get-Date).AddSeconds(420)
+            while (-not $setup.HasExited -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 700
+              foreach ($d in $auto::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isDialog)) {
+                try {
+                  $owner = Get-Process -Id $d.Current.ProcessId -ErrorAction Stop
+                  if ($owner.ProcessName -notmatch 'RIPPLE-Windows|^is-') { continue }
+                  $text = ($d.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | '
+                  $isQuestion = $text -match 'RIPPLE is open'
+                  $press = if ($isQuestion) { $answer } else { 'OK' }
+                  $button = $d.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isButton) | Where-Object { $_.Current.Name -eq $press } | Select-Object -First 1
+                  if (-not $button) { continue }
+                  Write-Host "Setup shows: $text  -> $press"
+                  if ($isQuestion) { $asked = $true }
+                  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                } catch { }
+              }
+            }
+            if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force; throw 'Setup did not finish' }
+            return $asked
+          }
+          $open = Start-Process -FilePath (Join-Path $app 'RIPPLE.exe') -PassThru
+          $null = $open.Handle  # keeps the exit code readable after the process has ended
+          Start-Sleep -Seconds 25
+          if ($open.HasExited) { throw 'the installed RIPPLE did not stay open' }
+          $setup = Start-Process -FilePath dist\RIPPLE-Windows-x64.exe -ArgumentList '/SILENT','/NORESTART','/LOG=cancel.log' -PassThru
+          $null = $setup.Handle
+          $asked = Answer-Setup $setup 'Cancel'
+          $setup.WaitForExit()
+          if (-not $asked) { Get-Content cancel.log -Tail 40; throw 'Setup did not show its question about the open RIPPLE' }
+          if ($open.HasExited) { throw 'RIPPLE was closed although the answer was Cancel' }
+          if ($setup.ExitCode -eq 0) { throw 'Setup went on although the answer was Cancel' }
+          "Cancel: Setup stopped with exit code $($setup.ExitCode) and RIPPLE stayed open"
+          $setup = Start-Process -FilePath dist\RIPPLE-Windows-x64.exe -ArgumentList '/SILENT','/NORESTART','/LOG=ok.log' -PassThru
+          $null = $setup.Handle
+          $asked = Answer-Setup $setup 'OK'
+          $setup.WaitForExit()
+          if (-not $asked) { Get-Content ok.log -Tail 40; throw 'Setup did not show its question about the open RIPPLE' }
+          for ($i = 0; $i -lt 30 -and -not $open.HasExited; $i++) { Start-Sleep -Seconds 1 }
+          if (-not $open.HasExited) { throw 'RIPPLE stayed open although the answer was OK' }
+          if ($setup.ExitCode -ne 0) { Get-Content ok.log -Tail 40; throw "Setup failed after OK (exit code $($setup.ExitCode))" }
+          if (-not (Test-Path (Join-Path $app 'RIPPLE.exe'))) { throw 'RIPPLE.exe is missing after OK' }
+          "OK: Setup closed RIPPLE and installed"
           $sw.Restart()
           Start-Process -FilePath (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           for ($i = 0; $i -lt 60 -and (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }
@@ -106,6 +168,14 @@ jobs:
           ls /usr/share/applications /usr/local/share/applications 2>/dev/null | grep -i ripple || { tail -20 apt-install.log; echo "::error::no menu entry"; exit 1; }
           /opt/ripple/lib/app/python/bin/python3 -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
           echo "files installed: $(find /opt/ripple -type f | wc -l)"
+          # The installed program runs a whole session by itself: sample video, engine, optical flow,
+          # a track, a correction, imports (a table and a GEFF folder), saving and reopening.
+          unzip -q src/test/resources/geff/geff.zip -d geff-fixtures
+          code=0
+          xvfb-run -a /opt/ripple/bin/RIPPLE --self-test "$RUNNER_TEMP/self-check" --import "$PWD/geff-fixtures/tracksdata.geff" || code=$?
+          cat "$RUNNER_TEMP/self-check/self-test-report.txt" || true
+          if [ "$code" -ne 0 ]; then echo "::error::the installed RIPPLE failed its self-check (exit code $code)"; exit 1; fi
+          grep -q "RESULT: every step worked" "$RUNNER_TEMP/self-check/self-test-report.txt"
           SECONDS=0
           sudo apt-get remove -y ripple > apt-remove.log || { tail -30 apt-remove.log; exit 1; }
           echo "uninstalled in ${SECONDS} s"
@@ -122,6 +192,14 @@ jobs:
           echo "installed in ${SECONDS} s"
           /Applications/RIPPLE.app/Contents/app/python/bin/python3 -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
           echo "files installed: $(find /Applications/RIPPLE.app -type f | wc -l)"
+          # The installed program runs a whole session by itself: sample video, engine, optical flow,
+          # a track, a correction, imports (a table and a GEFF folder), saving and reopening.
+          unzip -q src/test/resources/geff/geff.zip -d geff-fixtures
+          code=0
+          /Applications/RIPPLE.app/Contents/MacOS/RIPPLE --self-test "$RUNNER_TEMP/self-check" --import "$PWD/geff-fixtures/tracksdata.geff" || code=$?
+          cat "$RUNNER_TEMP/self-check/self-test-report.txt" || true
+          if [ "$code" -ne 0 ]; then echo "::error::the installed RIPPLE failed its self-check (exit code $code)"; exit 1; fi
+          grep -q "RESULT: every step worked" "$RUNNER_TEMP/self-check/self-test-report.txt"
           SECONDS=0
           rm -rf /Applications/RIPPLE.app
           echo "uninstalled in ${SECONDS} s"

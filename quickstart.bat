@@ -358,13 +358,14 @@ echo     if exist "^^!CONDA_DIR^^!\Scripts\activate.bat" call "^^!CONDA_DIR^^!\S
 echo ^)
 echo.
 echo call conda activate %CONDA_ENV_NAME%
-echo java -jar target\ripple.jar
-echo if errorlevel 1 ^(
+echo java -jar target\ripple.jar %%*
+echo set "RIPPLE_EXIT=%%errorlevel%%"
+echo if not "%%RIPPLE_EXIT%%"=="0" ^(
 echo     echo.
 echo     echo RIPPLE exited with an error. See the messages above.
 echo     pause
 echo ^)
-echo endlocal
+echo endlocal ^& exit /b %%RIPPLE_EXIT%%
 ) > "%~dp0RIPPLE.bat"
 
 echo   [OK] Created RIPPLE.bat

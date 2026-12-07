@@ -680,10 +680,30 @@ public class VideoAnnotationTool {
     private final int FRAME_JUMP_AMOUNT = 10;
 
     public static void main(String[] args) {
+        File selfTest = null;
+        for (int i = 0; i < args.length; i++) {
+            if ("--self-test".equals(args[i])) {
+                selfTest = new File(i + 1 < args.length ? args[i + 1] : "ripple-self-test").getAbsoluteFile();
+            } else if ("--import".equals(args[i]) && i + 1 < args.length) {
+                selfTestImport = new File(args[i + 1]).getAbsoluteFile();
+            }
+        }
         // One RIPPLE per user: a second window would share the first one's tracking
         // engine, and closing either would stop it under the other. Wait briefly in
         // case the previous RIPPLE is still closing.
         if (!SingleInstanceGuard.acquire(SingleInstanceGuard.defaultLockFile(), 3_000)) {
+            if (selfTest != null) {
+                String message = "RIPPLE is open. Close it and run the check again.";
+                System.err.println(message);
+                try {
+                    selfTest.mkdirs();
+                    Files.write(new File(selfTest, SelfTest.REPORT).toPath(), List.of("FAIL  " + message),
+                        StandardCharsets.UTF_8);
+                } catch (IOException e) {
+                    // the message above says it
+                }
+                System.exit(3);
+            }
             if (GraphicsEnvironment.isHeadless()) {
                 System.err.println(SingleInstanceGuard.ALREADY_OPEN_MESSAGE);
             } else {
@@ -696,7 +716,30 @@ public class VideoAnnotationTool {
             }
             System.exit(0);
         }
-        SwingUtilities.invokeLater(() -> new VideoAnnotationTool().initUI());
+        if (selfTest != null) {
+            // The check keeps settings and an activity log of its own: nothing of the user's changes.
+            File data = new File(selfTest, "data");
+            data.mkdirs();
+            File settings = new File(getApplicationDirectory(), CONFIG_FILE);
+            if (!isInstalledApp() && settings.isFile()) {
+                try {
+                    Files.copy(settings.toPath(), new File(data, CONFIG_FILE).toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException e) {
+                    System.err.println("The settings could not be copied: " + e.getMessage());
+                }
+            }
+            System.setProperty("ripple.data.dir", data.getPath());
+            selfTestFolder = selfTest;
+        }
+        final File check = selfTest;
+        SwingUtilities.invokeLater(() -> {
+            VideoAnnotationTool tool = new VideoAnnotationTool();
+            tool.initUI();
+            if (check != null) {
+                tool.new SelfTest(check).start();
+            }
+        });
     }
 
     private static class AnnotationState {
@@ -1516,6 +1559,9 @@ public class VideoAnnotationTool {
      * installed copy (which may not write to its own folder), in the user's data folder.
      */
     private static File configFile() {
+        if (selfTestFolder != null) {
+            return new File(new File(selfTestFolder, "data"), CONFIG_FILE);
+        }
         return isInstalledApp() ? new File(AppDirs.dataDir(), CONFIG_FILE)
             : new File(getApplicationDirectory(), CONFIG_FILE);
     }
@@ -16502,6 +16548,9 @@ public class VideoAnnotationTool {
 
     /** Shows the tutorial's welcome card once, on the first launch. */
     private void maybeOfferTutorial() {
+        if (selfTestFolder != null) {
+            return;
+        }
         if (Boolean.parseBoolean(config.getProperty("tutorial.offered", "false"))) {
             maybeShowActivityNotice();
             return;
@@ -23010,5 +23059,570 @@ public class VideoAnnotationTool {
             }
         }
         return copy;
+    }
+
+    // ------------------------------------------------------------------
+    // Self-check: RIPPLE --self-test FOLDER
+    // ------------------------------------------------------------------
+
+    /** The folder of a running self-check (--self-test), or null. */
+    private static File selfTestFolder;
+    /** Another tracker's file or folder the self-check also imports (--import), or null. */
+    private static File selfTestImport;
+
+    /**
+     * A short session RIPPLE runs by itself to show that this copy works on
+     * this computer. It opens the sample video, waits for the tracking engine,
+     * computes optical flow, tracks a neuron from one click, corrects it,
+     * undoes and redoes the correction, imports tracks of another tracker and
+     * corrects one, saves the tracks and opens them again, and closes. It
+     * presses the New Track button and clicks the video as a person does, and
+     * answers RIPPLE's questions with their default. What worked is written to
+     * self-test-report.txt in the folder. RIPPLE exits with 0 when every step
+     * worked, 1 when one did not, 2 when the check ran out of time and 3 when
+     * RIPPLE was already open. With --import PATH after the folder it also
+     * imports that file or folder of another tracker.
+     */
+    private final class SelfTest implements Runnable {
+
+        static final String REPORT = "self-test-report.txt";
+        private static final int MINUTES = 20;
+
+        private final File folder;
+        private final List<String> lines = Collections.synchronizedList(new ArrayList<>());
+        private final java.util.concurrent.atomic.AtomicInteger failed = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger passed = new java.util.concurrent.atomic.AtomicInteger();
+        private final Map<Window, Long> seen = new WeakHashMap<>();
+        private volatile String step = "starting";
+
+        /** A step the later steps need did not work. */
+        private final class Stopped extends RuntimeException {
+            private static final long serialVersionUID = 1L;
+        }
+
+        SelfTest(File folder) {
+            this.folder = folder;
+        }
+
+        void start() {
+            new Timer(300, e -> answerDialogs()).start();
+            Thread script = new Thread(this, "ripple-self-test");
+            script.setDaemon(true);
+            script.start();
+            Thread limit = new Thread(() -> {
+                try {
+                    Thread.sleep(TimeUnit.MINUTES.toMillis(MINUTES));
+                } catch (InterruptedException e) {
+                    return;
+                }
+                lines.add("FAIL  The check did not finish in " + MINUTES + " minutes. It stopped while " + step + ".");
+                failed.incrementAndGet();
+                writeReport();
+                Runtime.getRuntime().halt(2);
+            }, "ripple-self-test-limit");
+            limit.setDaemon(true);
+            limit.start();
+        }
+
+        @Override
+        public void run() {
+            try {
+                script();
+            } catch (Stopped e) {
+                lines.add("note  The steps after it were not run.");
+            } catch (Throwable t) {
+                StringWriter trace = new StringWriter();
+                t.printStackTrace(new PrintWriter(trace));
+                result(false, "The check stopped while " + step, t.toString());
+                lines.add(trace.toString().trim());
+            }
+            try {
+                step = "closing";
+                boolean wasUp = isServerRunning();
+                SwingUtilities.invokeAndWait(() -> {
+                    cleanupTempVideoFile();
+                    stopServer();
+                });
+                boolean stopped = false;
+                for (int i = 0; i < 80 && !stopped; i++) {
+                    stopped = !isServerRunning();
+                    if (!stopped) {
+                        Thread.sleep(500);
+                    }
+                }
+                if (wasUp) {
+                    result(stopped, "The tracking engine stopped when RIPPLE closed", null);
+                }
+            } catch (Throwable t) {
+                result(false, "The tracking engine stopped when RIPPLE closed", t.toString());
+            }
+            writeReport();
+            engineStoppedForExit = true;
+            System.exit(failed.get() > 0 ? 1 : 0);
+        }
+
+        private void script() throws Exception {
+            step = "opening the window";
+            require(await(60, () -> frame != null && frame.isShowing()), "The window opened", null);
+
+            step = "starting the tracking engine";
+            long t0 = System.currentTimeMillis();
+            boolean up = await(300, () -> serverAvailable && !serverOperationInProgress) && isServerRunning();
+            require(up, "The tracking engine started", seconds(t0)
+                + (tcpPortInUse != null ? "; it answers on port " + tcpPortInUse : ""));
+
+            step = "opening the sample video";
+            List<double[][]> reference = reference();
+            double[][] neuron = reference.get(0);
+            int frames = neuron.length;
+            File clip = Tutorial.copySample();
+            SwingUtilities.invokeLater(() -> openTiff(pageLabel, clip));
+            boolean open = await(180, () -> imp != null && currentImage != null && totalSlices == frames);
+            require(open, "The sample video opened", open ? frames + " frames of " + imp.getWidth() + " x "
+                + imp.getHeight() + " pixels" : null);
+
+            step = "computing optical flow";
+            t0 = System.currentTimeMillis();
+            Thread.sleep(1000);
+            await(30, () -> !serverOperationInProgress);
+            if (!onEdt(() -> opticalFlowComputed)) {
+                SwingUtilities.invokeLater(() -> computeOpticalFlowRemote());
+            }
+            require(await(900, () -> opticalFlowComputed && !serverOperationInProgress), "Optical flow was computed",
+                seconds(t0));
+
+            step = "tracking a neuron from one click";
+            t0 = System.currentTimeMillis();
+            onEdt(() -> {
+                goToFrame(1);
+                Component button = findNamed(frame.getContentPane(), "new-track");
+                if (!(button instanceof AbstractButton)) {
+                    throw new IllegalStateException("The New Track button is not on the window.");
+                }
+                ((AbstractButton) button).doClick();
+                return null;
+            });
+            require(await(30, () -> selectedTrackId != null && trackAnnotations.containsKey(selectedTrackId)),
+                "The New Track button made a track", null);
+            String id = onEdt(() -> selectedTrackId);
+            click(neuron[0]);
+            boolean tracked = await(600, () -> {
+                Map<Integer, Point> points = trackAnnotations.get(id);
+                return points != null && points.size() >= totalSlices && !serverOperationInProgress;
+            });
+            quiet();
+            double[] before = distances(id, neuron);
+            require(tracked, "One click tracked the neuron through all " + frames + " frames",
+                seconds(t0) + "; mean distance to the reference " + number(before[0]) + " px, largest "
+                    + number(before[1]) + " px on frame " + ((int) before[2] + 1));
+
+            step = "correcting the track";
+            t0 = System.currentTimeMillis();
+            // Where the track is furthest from the neuron; a track that is right everywhere is moved aside.
+            boolean toReference = before[1] >= 2 && (int) before[2] > 0;
+            int f = toReference ? (int) before[2] : frames - 1;
+            double[] target = toReference ? neuron[f] : new double[]{neuron[f][0] - 5, neuron[f][1] - 4};
+            Point old = point(id, f);
+            int tx = (int) Math.round(target[0]);
+            int ty = (int) Math.round(target[1]);
+            onEdt(() -> {
+                goToFrame(f + 1);
+                return null;
+            });
+            click(target);
+            Thread.sleep(500);
+            boolean moved = await(600, () -> {
+                Point p = trackAnnotations.get(id).get(f);
+                return !serverOperationInProgress && p != null && Math.abs(p.x - tx) <= 1 && Math.abs(p.y - ty) <= 1
+                    && trackAnchors.get(id).size() == 2;
+            });
+            Thread.sleep(500);
+            await(60, () -> !serverOperationInProgress);
+            double[] after = distances(id, neuron);
+            Point corrected = point(id, f);
+            require(moved && (!toReference || after[0] <= before[0] + 0.5),
+                "A click on frame " + (f + 1) + " corrected the track (" + correctionStyleLabel() + ")",
+                seconds(t0) + "; frame " + (f + 1) + " moved from " + old.x + "," + old.y + " to " + tx + "," + ty
+                    + "; mean distance to the reference " + number(before[0]) + " px before, " + number(after[0])
+                    + " px after");
+
+            step = "undoing and redoing the correction";
+            onEdt(() -> {
+                undo();
+                return null;
+            });
+            await(30, () -> !serverOperationInProgress);
+            Point undone = point(id, f);
+            onEdt(() -> {
+                redo();
+                return null;
+            });
+            await(30, () -> !serverOperationInProgress);
+            Point redone = point(id, f);
+            result(old.equals(undone) && corrected.equals(redone), "Undo took the correction back and Redo made it again",
+                "frame " + (f + 1) + ": " + show(undone) + " after Undo, " + show(redone) + " after Redo");
+
+            step = "saving the tracks";
+            File json = new File(folder, "self-test-tracks.json");
+            File csv = new File(folder, "self-test-tracks.csv");
+            onEdt(() -> {
+                exportToJson(json, ExportContent.RICH);
+                exportToCsv(csv, ExportContent.RICH);
+                return null;
+            });
+            result(json.length() > 0 && csv.length() > 0, "The tracks were saved as JSON and as CSV",
+                json.length() + " and " + csv.length() + " bytes");
+
+            step = "importing tracks of another tracker";
+            File table = new File(folder, "other-tracker.csv");
+            StringBuilder rows = new StringBuilder("TRACK_ID,FRAME,POSITION_X,POSITION_Y\n");
+            for (int o = 1; o < reference.size(); o++) {
+                for (int k = 0; k < reference.get(o).length; k++) {
+                    double[] p = reference.get(o)[k];
+                    if (p != null) {
+                        rows.append(o).append(',').append(k).append(',').append(p[0]).append(',').append(p[1])
+                            .append('\n');
+                    }
+                }
+            }
+            Files.write(table.toPath(), rows.toString().getBytes(StandardCharsets.UTF_8));
+            int others = reference.size() - 1;
+            int tracksBefore = onEdt(() -> trackAnnotations.size());
+            TrackImport in = TrackImport.read(table, () -> false, null);
+            SwingUtilities.invokeLater(() -> applyTrackImport(table, in, true));
+            boolean imported = await(60, () -> trackAnnotations.size() == tracksBefore + others);
+            quiet();
+            double[] first = reference.get(1)[0];
+            String other = onEdt(() -> {
+                for (Map.Entry<String, Map<Integer, Point>> e : trackAnnotations.entrySet()) {
+                    Point p = e.getValue().get(0);
+                    if (!e.getKey().equals(id) && p != null && p.x == Math.round(first[0])
+                            && p.y == Math.round(first[1])) {
+                        return e.getKey();
+                    }
+                }
+                return null;
+            });
+            require(imported && other != null, "Tracks from another tracker's table were imported",
+                others + " tracks beside the one made here");
+
+            step = "correcting an imported track";
+            int g = Math.min(10, frames - 2);
+            Point was = point(other, g);
+            Point next = point(other, g + 1);
+            onEdt(() -> {
+                selectTrack(other);
+                goToFrame(g + 1);
+                return null;
+            });
+            click(new double[]{was.x + 3, was.y + 2});
+            boolean fixed = await(60, () -> {
+                Point p = trackAnnotations.get(other).get(g);
+                return !serverOperationInProgress && p != null && p.x == was.x + 3 && p.y == was.y + 2;
+            });
+            result(fixed && next.equals(point(other, g + 1)),
+                "A click corrected one frame of an imported track and left the next frame alone",
+                "frame " + (g + 1) + ": " + show(was) + " to " + show(point(other, g)));
+
+            if (selfTestImport != null) {
+                step = "importing " + selfTestImport.getName();
+                int tracksNow = onEdt(() -> trackAnnotations.size());
+                TrackImport given = TrackImport.read(selfTestImport, () -> false, null);
+                int expected = given.graph.toTracks().tracks.size();
+                SwingUtilities.invokeLater(() -> applyTrackImport(selfTestImport, given, true));
+                boolean read = await(120, () -> trackAnnotations.size() == tracksNow + expected);
+                quiet();
+                result(read, "Tracks were imported from " + selfTestImport.getName() + " (" + given.format.title + ")",
+                    expected + " tracks from " + given.graph.nodeCount() + " positions");
+            }
+
+            step = "opening the saved tracks again";
+            File all = new File(folder, "self-test-all-tracks.json");
+            Map<String, Map<Integer, Point>> saved = onEdt(() -> {
+                exportToJson(all, ExportContent.RICH);
+                return positions();
+            });
+            String content = new String(Files.readAllBytes(all.toPath()), StandardCharsets.UTF_8);
+            Map<String, Map<Integer, Point>> reopened = onEdt(() -> {
+                importFromJson(content, false, 0);
+                return positions();
+            });
+            int count = 0;
+            for (Map<Integer, Point> points : saved.values()) {
+                count += points.size();
+            }
+            result(saved.equals(reopened), "The saved tracks opened again with every position unchanged",
+                saved.size() + " tracks, " + count + " positions");
+        }
+
+        // ---------------- acting as the user ----------------
+
+        /** A left click on the video at a position in image pixels. */
+        private void click(double[] xy) throws Exception {
+            onEdt(() -> {
+                int x = (int) Math.round(imageOffsetX + (Math.round(xy[0]) + 0.5) * zoomFactor);
+                int y = (int) Math.round(imageOffsetY + (Math.round(xy[1]) + 0.5) * zoomFactor);
+                long when = System.currentTimeMillis();
+                for (int type : new int[]{MouseEvent.MOUSE_PRESSED, MouseEvent.MOUSE_RELEASED, MouseEvent.MOUSE_CLICKED}) {
+                    imageLabel.dispatchEvent(new MouseEvent(imageLabel, type, when,
+                        type == MouseEvent.MOUSE_PRESSED ? InputEvent.BUTTON1_DOWN_MASK : 0, x, y, 1, false,
+                        MouseEvent.BUTTON1));
+                }
+                return null;
+            });
+        }
+
+        /** Records each question or message RIPPLE shows and answers it with its default. */
+        private void answerDialogs() {
+            for (Window w : Window.getWindows()) {
+                if (!(w instanceof JDialog) || !w.isShowing()) {
+                    continue;
+                }
+                JDialog dialog = (JDialog) w;
+                JOptionPane pane = find(dialog.getContentPane(), JOptionPane.class);
+                if (pane != null) {
+                    boolean error = pane.getMessageType() == JOptionPane.ERROR_MESSAGE;
+                    lines.add((error ? "FAIL  RIPPLE reported an error (" : "note  RIPPLE said (") + dialog.getTitle()
+                        + "): " + textOf(pane.getMessage()));
+                    if (error) {
+                        failed.incrementAndGet();
+                    }
+                    Object answer = pane.getInitialValue();
+                    if (answer == null) {
+                        Object[] options = pane.getOptions();
+                        answer = options != null && options.length > 0 ? options[0]
+                            : Integer.valueOf(JOptionPane.OK_OPTION);
+                    }
+                    pane.setValue(answer);
+                } else if (dialog.isModal() && find(dialog.getContentPane(), JProgressBar.class) == null) {
+                    // A window of RIPPLE's own that waits for an answer. The video is opened as it is,
+                    // without making it smaller; any other window gets its default button.
+                    long first = seen.computeIfAbsent(w, k -> System.currentTimeMillis());
+                    if (System.currentTimeMillis() - first > 1000) {
+                        seen.remove(w);
+                        AbstractButton button = buttonNamed(dialog.getContentPane(), "Keep Original");
+                        if (button == null) {
+                            button = dialog.getRootPane().getDefaultButton();
+                        }
+                        String text = textOf(dialog.getContentPane());
+                        lines.add("note  RIPPLE asked (" + dialog.getTitle() + "): "
+                            + (text.length() > 160 ? text.substring(0, 160) + "..." : text)
+                            + (button != null ? " Answer: " + button.getText() + "." : " The window was closed."));
+                        if (button != null) {
+                            button.doClick();
+                        } else {
+                            dialog.dispose();
+                        }
+                    }
+                }
+            }
+        }
+
+        private AbstractButton buttonNamed(Container root, String text) {
+            for (Component c : root.getComponents()) {
+                if (c instanceof AbstractButton && text.equals(((AbstractButton) c).getText())) {
+                    return (AbstractButton) c;
+                }
+                if (c instanceof Container) {
+                    AbstractButton found = buttonNamed((Container) c, text);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private <T> T find(Container root, Class<T> type) {
+            for (Component c : root.getComponents()) {
+                if (type.isInstance(c)) {
+                    return type.cast(c);
+                }
+                if (c instanceof Container) {
+                    T found = find((Container) c, type);
+                    if (found != null) {
+                        return found;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private String textOf(Object message) {
+            StringBuilder text = new StringBuilder();
+            collectText(message, text);
+            return text.toString().replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+        }
+
+        private void collectText(Object o, StringBuilder text) {
+            if (o instanceof Object[]) {
+                for (Object part : (Object[]) o) {
+                    collectText(part, text);
+                }
+            } else if (o instanceof JLabel) {
+                text.append(((JLabel) o).getText()).append(' ');
+            } else if (o instanceof javax.swing.text.JTextComponent) {
+                text.append(((javax.swing.text.JTextComponent) o).getText()).append(' ');
+            } else if (o instanceof Container) {
+                for (Component c : ((Container) o).getComponents()) {
+                    collectText(c, text);
+                }
+            } else if (o != null && !(o instanceof Component)) {
+                text.append(o).append(' ');
+            }
+        }
+
+        // ---------------- reading RIPPLE's state ----------------
+
+        private <T> T onEdt(java.util.concurrent.Callable<T> call) throws Exception {
+            AtomicReference<T> value = new AtomicReference<>();
+            AtomicReference<Exception> thrown = new AtomicReference<>();
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    value.set(call.call());
+                } catch (Exception e) {
+                    thrown.set(e);
+                }
+            });
+            if (thrown.get() != null) {
+                throw thrown.get();
+            }
+            return value.get();
+        }
+
+        private boolean await(int seconds, java.util.concurrent.Callable<Boolean> condition) throws Exception {
+            long end = System.currentTimeMillis() + seconds * 1000L;
+            while (System.currentTimeMillis() < end) {
+                if (Boolean.TRUE.equals(onEdt(condition))) {
+                    return true;
+                }
+                Thread.sleep(200);
+            }
+            return false;
+        }
+
+        /** Waits until RIPPLE's messages are answered, so the next step starts as it would for a person. */
+        private void quiet() throws Exception {
+            Thread.sleep(400);
+            await(15, () -> {
+                for (Window w : Window.getWindows()) {
+                    if (w instanceof JDialog && w.isShowing() && ((JDialog) w).isModal()) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+        }
+
+        private Point point(String id, int frame0) throws Exception {
+            return onEdt(() -> {
+                Point p = trackAnnotations.get(id).get(frame0);
+                return p == null ? null : new Point(p);
+            });
+        }
+
+        private Map<String, Map<Integer, Point>> positions() {
+            Map<String, Map<Integer, Point>> copy = new TreeMap<>();
+            for (Map.Entry<String, Map<Integer, Point>> e : trackAnnotations.entrySet()) {
+                Map<Integer, Point> points = new TreeMap<>();
+                for (Map.Entry<Integer, Point> p : e.getValue().entrySet()) {
+                    points.put(p.getKey(), new Point(p.getValue()));
+                }
+                copy.put(e.getKey(), points);
+            }
+            return copy;
+        }
+
+        /** Distance from a track to the reference positions: {mean, largest, frame of the largest}. */
+        private double[] distances(String id, double[][] reference) throws Exception {
+            return onEdt(() -> {
+                Map<Integer, Point> points = trackAnnotations.get(id);
+                double sum = 0;
+                double largest = -1;
+                int count = 0;
+                int worst = 0;
+                for (int f = 0; f < reference.length; f++) {
+                    Point p = points == null ? null : points.get(f);
+                    if (p != null && reference[f] != null) {
+                        double d = Math.hypot(p.x - reference[f][0], p.y - reference[f][1]);
+                        sum += d;
+                        count++;
+                        if (d > largest) {
+                            largest = d;
+                            worst = f;
+                        }
+                    }
+                }
+                return new double[]{count == 0 ? Double.NaN : sum / count, largest, worst};
+            });
+        }
+
+        /** The positions that come with the sample video, per object and frame: {x, y}. */
+        private List<double[][]> reference() throws IOException {
+            try (InputStream in = Tutorial.class.getClassLoader().getResourceAsStream(Tutorial.TRUTH_RESOURCE)) {
+                if (in == null) {
+                    throw new IOException("The sample video is missing from this copy of RIPPLE.");
+                }
+                JSONObject json = new JSONObject(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                List<double[][]> objects = new ArrayList<>();
+                for (Object o : json.getJSONArray("objects")) {
+                    JSONArray positions = ((JSONObject) o).getJSONArray("positions");
+                    double[][] points = new double[positions.length()][];
+                    for (int i = 0; i < points.length; i++) {
+                        JSONArray p = positions.optJSONArray(i);
+                        points[i] = p == null ? null : new double[]{p.getDouble(0), p.getDouble(1)};
+                    }
+                    objects.add(points);
+                }
+                return objects;
+            }
+        }
+
+        // ---------------- the report ----------------
+
+        private void result(boolean ok, String what, String detail) {
+            String line = (ok ? "PASS  " : "FAIL  ") + what + (detail == null || detail.isEmpty() ? "" : " (" + detail + ")");
+            lines.add(line);
+            (ok ? passed : failed).incrementAndGet();
+            System.out.println(line);
+        }
+
+        private void require(boolean ok, String what, String detail) {
+            result(ok, what, detail);
+            if (!ok) {
+                throw new Stopped();
+            }
+        }
+
+        private String seconds(long since) {
+            return number((System.currentTimeMillis() - since) / 1000.0) + " s";
+        }
+
+        private String number(double v) {
+            return String.format(Locale.ROOT, "%.1f", v);
+        }
+
+        private String show(Point p) {
+            return p == null ? "no position" : p.x + "," + p.y;
+        }
+
+        private void writeReport() {
+            List<String> report = new ArrayList<>();
+            report.add("RIPPLE " + ReleaseChecker.currentVersion() + " self-check on " + System.getProperty("os.name")
+                + " " + System.getProperty("os.version") + " (" + System.getProperty("os.arch") + "), Java "
+                + System.getProperty("java.version") + ", " + (isInstalledApp() ? "installed with an installer"
+                : "installed from source"));
+            synchronized (lines) {
+                report.addAll(lines);
+            }
+            report.add(failed.get() == 0 ? "RESULT: every step worked (" + passed.get() + " steps)."
+                : "RESULT: " + failed.get() + " of " + (passed.get() + failed.get()) + " steps did not work.");
+            try {
+                Files.write(new File(folder, REPORT).toPath(), report, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                System.err.println("The report could not be written: " + e.getMessage());
+            }
+            System.out.println(report.get(report.size() - 1));
+        }
     }
 }

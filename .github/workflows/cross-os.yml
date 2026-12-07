@@ -134,6 +134,23 @@ jobs:
           if kill -0 $engine 2>/dev/null; then echo "engine still running after RIPPLE was closed"; exit 1; fi
           for i in $(seq 1 30); do pgrep -f "target/ripple.jar" >/dev/null || exit 0; sleep 1; done
           echo "RIPPLE did not exit"; exit 1
+      - name: RIPPLE runs a whole session by itself (self-check)
+        shell: bash
+        run: |
+          # Sample video, engine, optical flow, a track from one click, a correction, undo and redo,
+          # imports from a table and from a GEFF folder written by tracksdata, saving and reopening.
+          set -u
+          out="$RUNNER_TEMP/self-check"
+          unzip -q src/test/resources/geff/geff.zip -d "$RUNNER_TEMP/geff"
+          code=0
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a ./RIPPLE.sh --self-test "$out" --import "$RUNNER_TEMP/geff/tracksdata.geff" || code=$?
+          else
+            ./RIPPLE.sh --self-test "$out" --import "$RUNNER_TEMP/geff/tracksdata.geff" || code=$?
+          fi
+          cat "$out/self-test-report.txt" || true
+          if [[ $code -ne 0 ]]; then echo "::error::the self-check failed (exit code $code)"; exit 1; fi
+          grep -q "RESULT: every step worked" "$out/self-test-report.txt"
       - name: Uninstall removes what quickstart made
         shell: bash
         run: |
@@ -250,60 +267,107 @@ jobs:
             }
           }
           Write-Host "engine still running after RIPPLE was closed"; exit 1
-      - name: RIPPLE leaves another user's engine on the port alone and starts its own on the next port
+      - name: RIPPLE runs a whole session by itself (self-check)
         shell: pwsh
         run: |
-          # Something that answers like the tracking engine of another user, on the default port.
-          $py = "$env:USERPROFILE\miniconda3\envs\ripple-env\python.exe"
-          $fake = Join-Path $env:RUNNER_TEMP "other_engine.py"
-          @'
-          import json, socket
-          s = socket.socket()
-          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-          s.bind(("127.0.0.1", 9876))
-          s.listen(8)
-          while True:
-              c, _ = s.accept()
-              try:
-                  c.settimeout(5)
-                  data = b""
-                  while b"\n" not in data:
-                      chunk = c.recv(4096)
-                      if not chunk:
-                          break
-                      data += chunk
-                  c.sendall((json.dumps({"status": "ok", "message": "pong", "user": "someone-else"}) + "\n").encode())
-              except Exception:
-                  pass
-              finally:
-                  c.close()
-          '@ | Set-Content -Path $fake -Encoding ASCII
-          $other = Start-Process -FilePath $py -ArgumentList "`"$fake`"" -PassThru -WindowStyle Hidden
-          Start-Sleep -Seconds 3
-          if ($other.HasExited) { Write-Host "the stand-in engine did not start"; exit 1 }
-          $log = Join-Path $env:RUNNER_TEMP "gui2.log"
-          Start-Process -FilePath cmd.exe -ArgumentList '/c', "RIPPLE.bat > `"$log`" 2>&1" -WorkingDirectory $PWD | Out-Null
-          $ok = $false
-          for ($i = 0; $i -lt 240; $i++) {
-            Start-Sleep -Seconds 1
-            $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
-            if ($text -match 'Tracking engine initialized successfully') { $ok = $true; break }
-            if ($text -match 'Failed to initialize') { break }
+          # Sample video, engine, optical flow, a track from one click, a correction, undo and redo,
+          # imports from a table and from a GEFF folder written by tracksdata, saving and reopening.
+          $out = Join-Path $env:RUNNER_TEMP "self-check"
+          Expand-Archive src\test\resources\geff\geff.zip -DestinationPath (Join-Path $env:RUNNER_TEMP "geff")
+          cmd /c "RIPPLE.bat --self-test `"$out`" --import `"$env:RUNNER_TEMP\geff\tracksdata.geff`" < NUL"
+          $code = $LASTEXITCODE
+          $report = Get-Content (Join-Path $out "self-test-report.txt") -ErrorAction SilentlyContinue
+          $report
+          if ($code -ne 0) { Write-Host "the self-check failed (exit code $code)"; exit 1 }
+          if (-not ($report -match 'RESULT: every step worked')) { Write-Host "the report does not say that every step worked"; exit 1 }
+      - name: A second Windows account runs an engine of its own; RIPPLE leaves it alone and works on the next port
+        shell: pwsh
+        run: |
+          $envDir = "$env:USERPROFILE\miniconda3\envs\ripple-env"
+          $script = Join-Path $PWD "src\main\python\tracking_server.py"
+          function Ping-Engine([int]$port) {
+            try {
+              $c = New-Object System.Net.Sockets.TcpClient
+              $c.Connect("127.0.0.1", $port)
+              $s = $c.GetStream(); $s.ReadTimeout = 5000
+              $b = [Text.Encoding]::UTF8.GetBytes('{"command": "ping"}' + "`n")
+              $s.Write($b, 0, $b.Length); $s.Flush()
+              $line = (New-Object IO.StreamReader($s)).ReadLine()
+              $c.Close()
+              return ($line | ConvertFrom-Json)
+            } catch { return $null }
           }
-          if (-not $ok) { Get-Content $log -ErrorAction SilentlyContinue; Stop-Process -Id $other.Id -Force; Write-Host "RIPPLE did not start an engine of its own"; exit 1 }
-          $mine = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('tracking_server') } | Select-Object -First 1
-          if (-not $mine) { Stop-Process -Id $other.Id -Force; Write-Host "RIPPLE's engine process not found"; exit 1 }
-          Write-Host $mine.CommandLine
-          $next = $mine.CommandLine -match '--tcp-port 9877'
-          $windows = Get-Process java -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
-          $windows | ForEach-Object { [void]$_.CloseMainWindow() }
-          for ($i = 0; $i -lt 30 -and (Get-Process -Id $mine.ProcessId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
-          $windows | ForEach-Object { [void]$_.WaitForExit(30000) }
-          $alive = -not $other.HasExited
-          Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
-          if (-not $next) { Write-Host "RIPPLE's engine is not on the next port"; exit 1 }
-          if (-not $alive) { Write-Host "RIPPLE stopped the other user's engine"; exit 1 }
-          Write-Host "RIPPLE used port 9877 and left the other engine running"
+          function Wait-Engine([int]$port, [int]$seconds) {
+            for ($i = 0; $i -lt $seconds; $i++) {
+              $r = Ping-Engine $port
+              if ($r) { return $r }
+              Start-Sleep -Seconds 1
+            }
+            return $null
+          }
+          function Other-Engines {
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('--tcp-port 9876') }
+          }
+          # A second account on this computer, allowed to read the engine's Python and RIPPLE's files.
+          $name = "ripple-other"
+          $chars = (48..57) + (65..90) + (97..122)
+          $pw = "Rp!" + (-join ($chars | Get-Random -Count 24 | ForEach-Object { [char]$_ })) + "9z"
+          net user $name $pw /add /y | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Host "the second account could not be created"; exit 1 }
+          net localgroup Administrators $name /add | Out-Null
+          icacls $env:USERPROFILE /grant "${name}:(RX)" | Out-Null
+          icacls "$env:USERPROFILE\miniconda3" /grant "${name}:(OI)(CI)RX" /C /Q | Out-Null
+          icacls "$PWD" /grant "${name}:(OI)(CI)RX" /C /Q | Out-Null
+          $logDir = "C:\ripple-other"
+          New-Item -ItemType Directory -Force $logDir | Out-Null
+          icacls $logDir /grant "${name}:(OI)(CI)M" | Out-Null
+          $run = "/c set `"PATH=$envDir;$envDir\Library\mingw-w64\bin;$envDir\Library\usr\bin;$envDir\Library\bin;$envDir\Scripts;%PATH%`" && `"$envDir\python.exe`" `"$script`" --tcp-host 127.0.0.1 --tcp-port 9876 > `"$logDir\engine.log`" 2>&1"
+          $cred = New-Object System.Management.Automation.PSCredential($name, (ConvertTo-SecureString $pw -AsPlainText -Force))
+          $how = "Start-Process with the account's name and password"
+          $reply = $null
+          try {
+            Start-Process -FilePath cmd.exe -ArgumentList $run -Credential $cred -LoadUserProfile -WorkingDirectory C:\ -ErrorAction Stop | Out-Null
+            $reply = Wait-Engine 9876 90
+          } catch {
+            Write-Host "Start-Process as $name did not work: $($_.Exception.Message)"
+          }
+          if (-not $reply) {
+            Get-Content "$logDir\engine.log" -ErrorAction SilentlyContinue | Select-Object -Last 20
+            Other-Engines | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            $how = "a scheduled task of the account"
+            $action = New-ScheduledTaskAction -Execute cmd.exe -Argument $run
+            Register-ScheduledTask -TaskName ripple-other-engine -Action $action -User $name -Password $pw -Force | Out-Null
+            Start-ScheduledTask -TaskName ripple-other-engine
+            $reply = Wait-Engine 9876 120
+          }
+          function Remove-Other {
+            Other-Engines | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Unregister-ScheduledTask -TaskName ripple-other-engine -Confirm:$false -ErrorAction SilentlyContinue
+            net user $name /delete | Out-Null
+          }
+          if (-not $reply) {
+            Get-Content "$logDir\engine.log" -ErrorAction SilentlyContinue | Select-Object -Last 40
+            Remove-Other
+            Write-Host "the second account's engine did not start"; exit 1
+          }
+          $proc = Other-Engines | Select-Object -First 1
+          $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwner).User } else { "" }
+          Write-Host "An engine answers on port 9876 as user '$($reply.user)'; its process $($proc.ProcessId) belongs to '$owner' (started with $how)."
+          if ($reply.user -ne $name -or $owner -ne $name) { Remove-Other; Write-Host "the engine on 9876 does not belong to the second account"; exit 1 }
+
+          # RIPPLE of the runner's own account: the whole self-check, while the other engine is running.
+          $out = Join-Path $env:RUNNER_TEMP "self-check-two-users"
+          cmd /c "RIPPLE.bat --self-test `"$out`" < NUL"
+          $code = $LASTEXITCODE
+          $report = Get-Content (Join-Path $out "self-test-report.txt") -ErrorAction SilentlyContinue
+          $report
+          $after = Ping-Engine 9876
+          $still = Other-Engines | Select-Object -First 1
+          Remove-Other
+          if ($code -ne 0) { Write-Host "RIPPLE's self-check failed beside the other account's engine (exit code $code)"; exit 1 }
+          if (-not ($report -match 'it answers on port 9877')) { Write-Host "RIPPLE's engine was not on the next port"; exit 1 }
+          if (-not $after -or $after.user -ne $name -or -not $still -or $still.ProcessId -ne $proc.ProcessId) { Write-Host "RIPPLE stopped or replaced the other account's engine"; exit 1 }
+          Write-Host "RIPPLE worked on port 9877 while the engine of $name kept answering on port 9876"
       - name: Desktop shortcut uses the RIPPLE icon
         shell: pwsh
         run: |
