@@ -19,7 +19,8 @@ System Settings › Privacy & Security (or run
 
 - **Correct the tracks of any tracker.** File › Import tracks from another tracker now reads
   TrackMate files (`.xml`, with divisions), Cell Tracking Challenge results (`res_track.txt`
-  with its label images, as HOCT writes with `-f ctc`) and tables (`.csv`) from TrackMate,
+  with its label images, as HOCT writes with `-f ctc`), GEFF folders (what HOCT, tracksdata and
+  Ultrack write by default) and tables (`.csv`) from TrackMate,
   trackpy, btrack, ilastik, napari and Motile Tracker. RIPPLE converts positions to pixels (it
   asks for the pixel size of a table in micrometres), recognises frames counted from 1, and
   warns when the tracks do not fit the open video. A click on an imported track corrects that

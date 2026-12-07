@@ -98,10 +98,21 @@ final class TrackImport {
             if (ctcTrackFile(chosen) != null) {
                 return Format.CTC;
             }
+            if (GeffFormat.find(chosen) != null) {
+                return Format.GEFF;
+            }
             throw new IOException(chosen.getName() + " holds no tracks RIPPLE can read. Choose a TrackMate .xml file, "
-                + "a Cell Tracking Challenge res_track.txt, or a table (.csv) with one row per position.");
+                + "a Cell Tracking Challenge res_track.txt, a GEFF folder, or a table (.csv) with one row per "
+                + "position.");
         }
         String name = chosen.getName().toLowerCase(Locale.ROOT);
+        if (GeffFormat.find(chosen) != null) {
+            return Format.GEFF;
+        }
+        if (name.endsWith(".zip") && (name.contains(".geff") || name.contains(".zarr"))) {
+            throw new IOException("RIPPLE reads a GEFF as a folder. Unzip " + chosen.getName()
+                + " and choose the folder.");
+        }
         if (name.endsWith(".xml")) {
             return Format.TRACKMATE;
         }
@@ -119,7 +130,8 @@ final class TrackImport {
             return Format.TABLE;
         }
         throw new IOException(chosen.getName() + " is not a file RIPPLE can read tracks from. Choose a TrackMate "
-            + ".xml file, a Cell Tracking Challenge res_track.txt, or a table (.csv) with one row per position.");
+            + ".xml file, a Cell Tracking Challenge res_track.txt, a GEFF folder, or a table (.csv) with one row "
+            + "per position.");
     }
 
     /** res_track.txt or man_track.txt in a folder, or null. */
@@ -174,6 +186,8 @@ final class TrackImport {
                 return readTrackMate(chosen);
             case CTC:
                 return readCtc(chosen.isDirectory() ? ctcTrackFile(chosen) : chosen, cancelled, progress);
+            case GEFF:
+                return GeffFormat.read(chosen, cancelled);
             default:
                 return readTable(chosen);
         }

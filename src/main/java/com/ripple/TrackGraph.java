@@ -91,6 +91,11 @@ final class TrackGraph {
         return edges.size();
     }
 
+    /** The links as {from, to} detection IDs, in the order they were added. */
+    List<long[]> edges() {
+        return java.util.Collections.unmodifiableList(edges);
+    }
+
     int duplicateNodes() {
         return duplicateNodes;
     }

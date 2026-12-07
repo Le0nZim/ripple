@@ -130,6 +130,11 @@ Cell Tracking Challenge result  res_track.txt or man_track.txt (or
   (mask000.tif or man_track000.tif and so on). Trackers that segment
   their objects can write it, for example HOCT with the option -f ctc.
   Each object becomes a track through the centres of its labels.
+GEFF folder  The folder that tracksdata, HOCT, Ultrack and Motile
+  Tracker write (a name ending in .geff, or a folder inside a .zarr
+  folder). Choose the folder, or the zarr.json file in it. RIPPLE
+  reads the detections, the links between them and the divisions; of
+  a 3D file it reads x and y. A zipped GEFF has to be unzipped first.
 Table (.csv, .tsv, .txt)  One row per position, with a column for the
   frame, for x and for y, and a column that names the track of each
   row. A column for the track it split off from is optional. TrackMate's

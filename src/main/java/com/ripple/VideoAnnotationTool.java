@@ -17363,12 +17363,12 @@ public class VideoAnnotationTool {
             public boolean accept(File f) {
                 String name = f.getName().toLowerCase(Locale.ROOT);
                 return f.isDirectory() || name.endsWith(".xml") || name.endsWith(".csv") || name.endsWith(".tsv")
-                    || name.endsWith(".tab") || name.endsWith(".txt");
+                    || name.endsWith(".tab") || name.endsWith(".txt") || name.equals("zarr.json");
             }
 
             @Override
             public String getDescription() {
-                return "Tracks from another tracker (TrackMate .xml, CTC res_track.txt, table .csv)";
+                return "Tracks from another tracker (TrackMate .xml, CTC res_track.txt, GEFF folder, table .csv)";
             }
         });
         if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) {
