@@ -123,7 +123,7 @@ class GeffFormatTest {
         assertEquals("micrometer", in.spaceUnit);
         assertTrue(!in.positionsArePixels());
         assertEquals(1, in.notes.size(), in.notes.toString());
-        assertTrue(in.notes.get(0).contains("in seconds, not in frames"), in.notes.get(0));
+        assertTrue(in.notes.get(0).contains("is second, not frames"), in.notes.get(0));
     }
 
     @Test

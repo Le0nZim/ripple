@@ -326,8 +326,8 @@ final class GeffFormat {
         }
         if (!frames) {
             result.notes.add(!FRAME_UNITS.contains(timeUnit)
-                ? "The times in the file are in " + time.unit.trim() + "s, not in frames; RIPPLE took the smallest "
-                    + "step between two times as one frame."
+                ? "The unit of the times in the file is " + time.unit.trim() + ", not frames; RIPPLE took the "
+                    + "smallest step between two times as one frame."
                 : "The times in the file are not whole numbers; RIPPLE took the smallest step between two times "
                     + "as one frame.");
         }
