@@ -150,7 +150,7 @@ class InteractionLogTest {
         assertNotNull(session.optString("ended_utc", null));
         assertEquals(9, session.getJSONObject("totals").getInt("events"));
         assertEquals(4, session.getJSONObject("totals").getInt("track_revisions"));
-        assertEquals(2, session.getJSONObject("totals").getInt("pointer_samples"));
+        assertEquals(moves + 1, session.getJSONObject("totals").getInt("pointer_samples"), "the moves kept and the exit");
         assertEquals(9, log.eventsSoFar().size());
     }
 
