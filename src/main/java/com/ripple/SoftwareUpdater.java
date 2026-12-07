@@ -602,23 +602,36 @@ public final class SoftwareUpdater {
             }
         }
 
-        CommandResult merge = runGit(repoRoot, GIT_TIMEOUT_SECONDS, "merge", "--ff-only", targetSha);
-        if (merge.exitCode != 0) {
-            for (Map.Entry<String, String> saved : savedUserText.entrySet()) {
-                Files.writeString(new File(repoRoot, saved.getKey()).toPath(), saved.getValue(),
-                    StandardCharsets.ISO_8859_1);
+        // Whatever stops the update from here on (git fails or hangs, the settings
+        // cannot be merged), the user's own files are put back.
+        boolean complete = false;
+        try {
+            CommandResult merge = runGit(repoRoot, GIT_TIMEOUT_SECONDS, "merge", "--ff-only", targetSha);
+            if (merge.exitCode != 0) {
+                throw new IOException("Git could not fast-forward to the new version:\n"
+                    + firstNonBlank(merge.output, "git merge --ff-only failed."));
             }
-            throw new IOException("Git could not fast-forward to the new version:\n"
-                + firstNonBlank(merge.output, "git merge --ff-only failed."));
-        }
 
-        String userConfig = savedUserText.get(CONFIG_PATH);
-        if (userConfig != null) {
-            Path configPath = new File(repoRoot, CONFIG_PATH).toPath();
-            String upstream = Files.isRegularFile(configPath)
-                ? Files.readString(configPath, StandardCharsets.ISO_8859_1) : "";
-            String merged = UserConfigMerger.merge(baseText.get(CONFIG_PATH), userConfig, upstream);
-            Files.writeString(configPath, merged, StandardCharsets.ISO_8859_1);
+            String userConfig = savedUserText.get(CONFIG_PATH);
+            if (userConfig != null) {
+                Path configPath = new File(repoRoot, CONFIG_PATH).toPath();
+                String upstream = Files.isRegularFile(configPath)
+                    ? Files.readString(configPath, StandardCharsets.ISO_8859_1) : "";
+                String merged = UserConfigMerger.merge(baseText.get(CONFIG_PATH), userConfig, upstream);
+                Files.writeString(configPath, merged, StandardCharsets.ISO_8859_1);
+            }
+            complete = true;
+        } finally {
+            if (!complete) {
+                for (Map.Entry<String, String> saved : savedUserText.entrySet()) {
+                    try {
+                        Files.writeString(new File(repoRoot, saved.getKey()).toPath(), saved.getValue(),
+                            StandardCharsets.ISO_8859_1);
+                    } catch (IOException | RuntimeException ignored) {
+                        // The first failure is the one to report.
+                    }
+                }
+            }
         }
     }
 
@@ -642,9 +655,11 @@ public final class SoftwareUpdater {
 
         ProcessBuilder pb;
         if (windows) {
+            // The script is named relative to the RIPPLE folder, which is the working
+            // directory below: a folder such as C:\R&D\ripple would split the command at "&".
             pb = new ProcessBuilder(
                 "cmd.exe", "/c", "start", "RIPPLE Update",
-                script.getAbsolutePath(), Long.toString(pid));
+                APPLY_SCRIPT_WINDOWS.replace('/', '\\'), Long.toString(pid));
         } else {
             pb = new ProcessBuilder(
                 "bash", "-c",
@@ -764,7 +779,8 @@ public final class SoftwareUpdater {
         String base = "The new version is installed. RIPPLE will now close, rebuild, and reopen "
             + "by itself. The rebuild usually takes 1 to 5 minutes.";
         if (isWindows()) {
-            return base + "\n\nA console window shows the progress. Leave it open until RIPPLE reopens.";
+            return base + "\n\nA console window shows the progress. Leave it open until RIPPLE reopens. "
+                + "If RIPPLE does not reopen, run quickstart.bat in the RIPPLE folder.";
         }
         return base + "\n\nProgress is written to " + UPDATE_LOG_PATH
             + " in the RIPPLE folder. If RIPPLE does not reopen, run quickstart.sh there.";

@@ -31,9 +31,10 @@ Windows  Double-click quickstart.bat. If SmartScreen appears, choose
   More info > Run anyway.
 macOS / Linux  Run: bash quickstart.sh
 
-The installer downloads what is missing (Java 17, Maven, Miniconda)
-into the RIPPLE folder without admin rights, creates the ripple-env
-Python environment, builds RIPPLE, and adds a desktop shortcut.
+The installer downloads what is missing without admin rights (Java 17
+and Maven into the RIPPLE folder, Miniconda into your home folder),
+creates the ripple-env Python environment, builds RIPPLE, and adds a
+desktop shortcut.
 
 Useful options: --yes (no questions), --check (report what is
 installed, change nothing), --no-launch.

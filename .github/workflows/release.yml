@@ -48,7 +48,7 @@ jobs:
           fi
           echo "version=${pom}" >> "$GITHUB_OUTPUT"
       - name: Build RIPPLE
-        run: mvn -B -DskipTests package
+        run: mvn -B package
       - name: Inno Setup (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

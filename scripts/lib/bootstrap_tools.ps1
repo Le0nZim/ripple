@@ -275,7 +275,7 @@ function Write-RippleStatus {
         "JDK_LOCATION=$JdkLocation",
         "MAVEN_LOCATION=$MavenLocation",
         "CONDA_LOCATION=$CondaLocation"
-    ) | Set-Content -Path $StatusFile -Encoding ASCII
+    ) | Set-Content -Path $StatusFile -Encoding Oem
 }
 
 function Write-RippleToolchain {
@@ -295,7 +295,7 @@ function Write-RippleToolchain {
     if ($MavenHome -and (Test-Path (Join-Path $MavenHome "bin\mvn.cmd"))) {
         $lines += "set `"PATH=$MavenHome\bin;%PATH%`""
     }
-    $lines | Set-Content -Path $ToolchainFile -Encoding ASCII
+    $lines | Set-Content -Path $ToolchainFile -Encoding Oem
 }
 
 function Download-RippleFile {

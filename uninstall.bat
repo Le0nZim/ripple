@@ -106,7 +106,7 @@ REM ============================================================================
 REM Remove Conda environment
 REM =============================================================================
 echo [1/6] Removing conda environment...
-call conda env list 2>nul | findstr /C:"ripple-env" >nul 2>&1
+call conda env list 2>nul | findstr /B /C:"ripple-env " >nul 2>&1
 if not errorlevel 1 (
     call conda deactivate 2>nul
     call conda env remove -n ripple-env -y >nul 2>&1

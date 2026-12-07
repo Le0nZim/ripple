@@ -104,9 +104,16 @@ class Session:
         """Every action that changes a track, with the track before and after."""
         actions = [e for e in self.events if e.get("type") in TRACK_ACTIONS]
         end = (self.events[-1]["seq"] + 1) if self.events else 0
+        # Opening another video or clip writes every track of the old one as deleted:
+        # the track "after" an action is the one before that point.
+        borders = [e["seq"] for e in self.events
+                   if e.get("type") in ("video_opened", "clip_switched", "session_end")]
         for i, event in enumerate(actions):
             seq = event["seq"]
             next_seq = actions[i + 1]["seq"] if i + 1 < len(actions) else end
+            later = [b for b in borders if b > seq]
+            if later:
+                next_seq = min(next_seq, later[0])
             track = (event.get("data") or {}).get("track") or (event.get("state") or {}).get("track")
             yield Step(event=event, state=event.get("state") or {}, track=track,
                        before=self.track_at(track, seq) if track else None,

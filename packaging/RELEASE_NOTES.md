@@ -56,6 +56,25 @@ System Settings › Privacy & Security (or run
   only, and counts the time after selecting a track for that track. A scale with pixels that
   are not square is not applied. Three help pages show their tables again. The website no
   longer offers the Apple Silicon installer to Intel Macs in Safari and Firefox.
+- **Fixed in videos split into clips.** Re-split on reopening a video no longer empties every
+  clip, and splitting a video that already has tracks keeps their hidden frames, frame ranges,
+  completion, time and lineage. A correction on the frame two clips share is no longer taken
+  back when the clip is entered again, a track deleted in one clip does not return from its
+  neighbour, and a clip session made at another working size is not resumed over the wrong
+  positions. Exported videos include the tracks of every clip.
+- **Fixed: exported videos drew every track one frame early.** A failed export now shows what
+  the exporter reported and leaves no unfinished file.
+- **Fixed in updating a copy set up from the source.** Settings with characters outside Latin-1
+  (a folder named in Greek or Chinese) no longer stop the update and reset the settings; the
+  settings are merged before any file is replaced; a download that stalls ends with a message;
+  on macOS and Linux a failed rebuild keeps the previous build; a RIPPLE folder with `&` in its
+  path works on Windows.
+- **Fixed in installing and starting.** Installed copies read AVI files when ffmpeg is on the
+  PATH. `quickstart.sh` finds Java when `_JAVA_OPTIONS` is set and no longer changes your shell
+  start files; `quickstart.bat` works from a folder with accented letters and from a network
+  path. On macOS, and on Linux without a runtime folder, each user has their own engine socket
+  and log, and a PID file left by an earlier engine is not trusted. `uninstall.sh` refuses to
+  run through a link. Opening a file that cannot be read leaves the open video as it was.
 
 ### New in 1.3.0
 

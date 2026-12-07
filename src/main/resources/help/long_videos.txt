@@ -9,7 +9,8 @@ WHEN RIPPLE SPLITS A VIDEO
 
 Right after the compression question, RIPPLE estimates how much memory
 the optical flow needs and compares it with free RAM. If it does not
-fit, RIPPLE suggests a number of clips. Type a number (for example 2 or
+fit, or the video has 500 frames or more, RIPPLE suggests a number of
+clips (1 when the flow fits). Type a number (for example 2 or
 4) or drag the slider; small counts are easy to land on.
 
 You can split at any time with Tools > Split video into clips.
@@ -24,8 +25,8 @@ WORKING WITH CLIPS
   (read-only).
 - Neighboring clips share one frame, so tracks line up across clips.
 
-Tools > Fill remaining clips walks through the remaining clips one by
-one and continues your tracks into them, keeping only one clip's
+Tools > Fill remaining clips walks through the clips one by one, from
+the first, and continues your tracks into them, keeping only one clip's
 optical flow in memory.
 
 NAVIGATION IN CLIPS

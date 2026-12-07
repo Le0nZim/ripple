@@ -6,6 +6,8 @@ RIPPLE_REQUIRED_JAVA_MAJOR="${RIPPLE_REQUIRED_JAVA_MAJOR:-17}"
 parse_java_major() {
     local version_output="$1"
     local version_string
+    # With _JAVA_OPTIONS or JAVA_TOOL_OPTIONS set, Java prints "Picked up ..." first.
+    version_output=$(echo "$version_output" | grep -v '^Picked up ')
     version_string=$(echo "$version_output" | head -n1 | sed -n 's/.*"\([^"]*\)".*/\1/p')
     if [[ -z "$version_string" ]]; then
         version_string=$(echo "$version_output" | head -n1 | sed -n 's/.*Java version: \([0-9][^, ]*\).*/\1/p')

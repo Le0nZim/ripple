@@ -32,6 +32,10 @@ public final class VideoBatchStore {
         /** Labels and notes of every track (not only this clip's), so switching clips keeps them. */
         public final Map<String, String> labels = new LinkedHashMap<>();
         public final Map<String, String> notes = new LinkedHashMap<>();
+        /** Mother of every daughter track (not only this clip's), like labels. */
+        public final Map<String, String> parents = new LinkedHashMap<>();
+        /** Tracks the user deleted in this clip only: the neighbours' shared frame does not bring them back. */
+        public final java.util.Set<String> deleted = new java.util.LinkedHashSet<>();
         public int batchIndex = -1;
         public int startFrame = -1;
         public int endFrame = -1;
@@ -69,6 +73,11 @@ public final class VideoBatchStore {
         }
         readStringMap(root.optJSONObject("track_labels"), snapshot.labels);
         readStringMap(root.optJSONObject("track_notes"), snapshot.notes);
+        readStringMap(root.optJSONObject("track_parents"), snapshot.parents);
+        JSONArray deleted = root.optJSONArray("deleted_tracks");
+        for (int i = 0; deleted != null && i < deleted.length(); i++) {
+            snapshot.deleted.add(deleted.optString(i));
+        }
         JSONArray tracks = root.optJSONArray("tracks");
         if (tracks == null) {
             return snapshot;
@@ -237,6 +246,12 @@ public final class VideoBatchStore {
         if (!snapshot.notes.isEmpty()) {
             root.put("track_notes", new JSONObject(snapshot.notes));
         }
+        if (!snapshot.parents.isEmpty()) {
+            root.put("track_parents", new JSONObject(snapshot.parents));
+        }
+        if (!snapshot.deleted.isEmpty()) {
+            root.put("deleted_tracks", new JSONArray(snapshot.deleted));
+        }
         File parent = file.getParentFile();
         if (parent != null) {
             parent.mkdirs();
@@ -248,8 +263,18 @@ public final class VideoBatchStore {
         if (source == null || dest == null || overlapFrame < 0) {
             return;
         }
-        VideoBatchPlan.syncOverlapFrame(source.tracks, dest.tracks, overlapFrame);
+        // A track does not come back into a clip where the user deleted it, nor onto a
+        // shared frame that a trim (or a division) cut from the track in that clip.
+        Map<String, Map<Integer, Point>> wanted = new LinkedHashMap<>();
         for (Map.Entry<String, Map<Integer, Point>> entry : source.tracks.entrySet()) {
+            int[] range = dest.trimRange.get(entry.getKey());
+            boolean cut = range != null && range.length >= 2 && (overlapFrame < range[0] || overlapFrame > range[1]);
+            if (entry.getKey() != null && !cut && !dest.deleted.contains(entry.getKey())) {
+                wanted.put(entry.getKey(), entry.getValue());
+            }
+        }
+        VideoBatchPlan.syncOverlapFrame(wanted, dest.tracks, overlapFrame);
+        for (Map.Entry<String, Map<Integer, Point>> entry : wanted.entrySet()) {
             String trackId = entry.getKey();
             Point point = entry.getValue() == null ? null : entry.getValue().get(overlapFrame);
             if (trackId == null || point == null) {

@@ -127,6 +127,64 @@ class ReviewFixesTest {
         assertEquals(expected, found);
     }
 
+    @Test
+    void mergedSettingsKeepCharactersOutsideLatin1() throws IOException {
+        // The app saves a folder named in Greek as Unicode escapes; the merged file must too.
+        String user = "ui.recent.videos=C\\:\\\\Users\\\\\\u039B\\u03B5\\u03C9\\\\cells.tif\nflow.method=dis_fast\n";
+        String merged = UserConfigMerger.merge("flow.method=dis\n", user, "flow.method=dis\ncorrection.method=riptide\n");
+        assertTrue(merged.chars().allMatch(c -> c < 128), merged);
+        java.util.Properties read = UserConfigMerger.parse(merged);
+        assertEquals("C:\\Users\\\u039B\u03B5\u03C9\\cells.tif", read.getProperty("ui.recent.videos"));
+        assertEquals("dis_fast", read.getProperty("flow.method"));
+        assertEquals("riptide", read.getProperty("correction.method"));
+    }
+
+    @Test
+    void aRequestThatStallsEndsWithAnErrorInsteadOfWaitingForEver() {
+        java.util.concurrent.CompletableFuture<String> never = new java.util.concurrent.CompletableFuture<>();
+        IOException stalled = assertThrows(IOException.class, () -> SourceArchiveUpdater.within(never, 1, "The download"));
+        assertTrue(stalled.getMessage().contains("did not finish"), stalled.getMessage());
+        assertTrue(never.isCancelled());
+    }
+
+    @Test
+    void theSharedFrameDoesNotBringBackDeletedOrTrimmedTracks() throws Exception {
+        VideoBatchStore.ClipSnapshot neighbour = new VideoBatchStore.ClipSnapshot();
+        for (String id : List.of("Track1", "Track2", "Track3")) {
+            Map<Integer, Point> points = new HashMap<>();
+            points.put(100, new Point(7, 7));
+            neighbour.tracks.put(id, points);
+        }
+        VideoBatchStore.ClipSnapshot clip = new VideoBatchStore.ClipSnapshot();
+        clip.deleted.add("Track1");                      // deleted in this clip only
+        clip.trimRange.put("Track2", new int[]{0, 50});  // trimmed to end before the shared frame
+        Map<Integer, Point> own = new HashMap<>();
+        own.put(40, new Point(1, 1));
+        clip.tracks.put("Track2", own);
+        VideoBatchStore.syncOverlapSnapshots(neighbour, clip, 100);
+        assertFalse(clip.tracks.containsKey("Track1"));
+        assertFalse(clip.tracks.get("Track2").containsKey(100));
+        assertEquals(new Point(7, 7), clip.tracks.get("Track3").get(100));
+
+        // Lineage and the deletions of a clip are kept in its file.
+        clip.parents.put("Track3", "Track2");
+        File file = dir.resolve("clip.json").toFile();
+        VideoBatchStore.save(file, clip, "cells", null, 200);
+        VideoBatchStore.ClipSnapshot read = VideoBatchStore.load(file);
+        assertEquals("Track2", read.parents.get("Track3"));
+        assertTrue(read.deleted.contains("Track1"));
+    }
+
+    @Test
+    void aTrackCompletedTwiceIsOneCompletedTrack() {
+        List<JSONObject> events = new ArrayList<>();
+        events.add(event(0, "session_start", null));
+        events.add(event(1, "track_completed", "Track1", "track", "Track1"));
+        events.add(event(5, "track_completed", "Track1", "track", "Track1"));
+        events.add(event(6, "track_completed", "Track2", "track", "Track2"));
+        assertEquals(2, ActivityStats.compute(events, null, 60_000).tracksCompleted);
+    }
+
     private static JSONObject event(double seconds, String type, String selected, Object... data) {
         JSONObject d = new JSONObject();
         for (int i = 0; i + 1 < data.length; i += 2) {

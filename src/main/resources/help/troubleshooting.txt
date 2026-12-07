@@ -6,9 +6,12 @@ Tracking runs in a background engine that starts with RIPPLE. If it
 stopped or never started, use Tools > Restart tracking engine. If that
 fails, the engine's log says why:
 
-Windows  %TEMP%\ripple-env.log
-macOS  /tmp/ripple-env.log
-Linux  $XDG_RUNTIME_DIR/ripple-env.log (or /tmp/ripple-env.log)
+Windows  %TEMP%\ripple-env.log, and ripple-env.log.err for Python's
+  own error messages
+macOS  ripple-env.log in the folder ripple-<your user number> of
+  $TMPDIR (in a terminal: open "$TMPDIR/ripple-$(id -u)")
+Linux  $XDG_RUNTIME_DIR/ripple-env.log, or ripple-env.log in
+  /tmp/ripple-<your user number>
 
 Common causes are a missing or broken ripple-env environment; run the
 installer again (quickstart.bat --yes or bash quickstart.sh --yes).

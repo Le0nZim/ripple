@@ -202,9 +202,12 @@ def read_avi(video_path):
     import shutil
 
     if shutil.which("ffmpeg"):
-        import mediapy as media
-
-        return media.read_video(str(video_path))
+        try:
+            import mediapy as media
+        except ImportError:
+            media = None  # the installers leave mediapy out; OpenCV reads the file
+        if media is not None:
+            return media.read_video(str(video_path))
     return load_avi_range(video_path)[0]
 
 

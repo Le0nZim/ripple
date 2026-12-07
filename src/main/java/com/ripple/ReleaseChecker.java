@@ -47,13 +47,8 @@ final class ReleaseChecker {
             .header("User-Agent", "RIPPLE")
             .timeout(Duration.ofSeconds(20))
             .build();
-        HttpResponse<String> response;
-        try {
-            response = client.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("interrupted", e);
-        }
+        HttpResponse<String> response = SourceArchiveUpdater.within(
+            client.sendAsync(request, HttpResponse.BodyHandlers.ofString()), 30, "GitHub's answer");
         if (response.statusCode() != 200) {
             throw new IOException("GitHub answered with status " + response.statusCode());
         }

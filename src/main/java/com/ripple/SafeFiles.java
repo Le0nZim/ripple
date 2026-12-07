@@ -42,6 +42,21 @@ final class SafeFiles {
         }
     }
 
+    /** The temporary file to write for {@code target}; hand it to {@link #commit} when it is complete. */
+    static File temporaryFor(File target) {
+        return new File(target.getAbsoluteFile().getParentFile(), target.getName() + ".part");
+    }
+
+    /** Puts a complete temporary file in its target's place. */
+    static void commit(File temporary, File target) throws IOException {
+        try {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
     /** Same, for content that is already in memory. */
     static void write(File target, byte[] content) throws IOException {
         try {

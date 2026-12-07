@@ -111,6 +111,7 @@ final class ActivityStats {
         List<long[]> away = new ArrayList<>();
         long lostAt = -1;
         TreeMap<Long, String> selected = new TreeMap<>();
+        Set<String> completedTracks = new HashSet<>();
         for (JSONObject e : events) {
             long t = Math.round(e.optDouble("t_ms", 0));
             if (AnnotationEvents.Type.FOCUS.equals(e.optString("type"))) {
@@ -236,7 +237,10 @@ final class ActivityStats {
                     }
                     break;
                 case AnnotationEvents.Type.TRACK_COMPLETED:
-                    s.tracksCompleted++;
+                    // Completed, reopened and completed again is still one completed track.
+                    if (track.isEmpty() || completedTracks.add(track)) {
+                        s.tracksCompleted++;
+                    }
                     if (!track.isEmpty()) {
                         s.row(track).completedAt = t;
                     }

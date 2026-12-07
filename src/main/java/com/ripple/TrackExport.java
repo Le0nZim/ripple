@@ -243,8 +243,14 @@ public final class TrackExport {
         tf.setOutputProperty(OutputKeys.INDENT, "yes");
         tf.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
         tf.setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "2");
-        try (OutputStream os = new FileOutputStream(out)) {
-            tf.transform(new DOMSource(doc), new StreamResult(os));
+        File part = SafeFiles.temporaryFor(out);
+        try {
+            try (OutputStream os = new FileOutputStream(part)) {
+                tf.transform(new DOMSource(doc), new StreamResult(os));
+            }
+            SafeFiles.commit(part, out);
+        } finally {
+            java.nio.file.Files.deleteIfExists(part.toPath());
         }
     }
 
@@ -365,7 +371,8 @@ public final class TrackExport {
                 occluded[i * t + f] = h != null && h.contains(f);
             }
         }
-        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(out))) {
+        File part = SafeFiles.temporaryFor(out);
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(part))) {
             putNpy(zip, "tracks", "<f4", new int[]{n, t, 2}, floats(xy));
             putNpy(zip, "occluded", "|b1", new int[]{n, t}, bools(occluded));
             putNpy(zip, "track_ids", unicodeDescr(trackIds), new int[]{n}, unicode(trackIds));
@@ -375,7 +382,11 @@ public final class TrackExport {
             putNpy(zip, "time_unit", unicodeDescr(List.of(cal.timeUnit)), new int[0], unicode(List.of(cal.timeUnit)));
             String name = videoName == null ? "" : videoName;
             putNpy(zip, "video_name", unicodeDescr(List.of(name)), new int[0], unicode(List.of(name)));
+        } catch (IOException | RuntimeException e) {
+            java.nio.file.Files.deleteIfExists(part.toPath());
+            throw e;
         }
+        SafeFiles.commit(part, out);
     }
 
     /** One .npy file (format version 1.0) inside the archive. */

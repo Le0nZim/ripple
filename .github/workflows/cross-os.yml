@@ -148,7 +148,9 @@ jobs:
       - name: Engine log
         if: always()
         shell: bash
-        run: cat "${XDG_RUNTIME_DIR:-/tmp}/ripple-env.log" /tmp/ripple-env.log 2>/dev/null || true
+        run: |
+          tmp="${TMPDIR:-/tmp}"
+          cat "${XDG_RUNTIME_DIR:-/tmp}/ripple-env.log" "${tmp%/}/ripple-$(id -u)/ripple-env.log" "/tmp/ripple-$(id -u)/ripple-env.log" 2>/dev/null || true
 
   install-windows:
     name: Install from zero (windows-latest)

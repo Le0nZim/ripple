@@ -63,11 +63,14 @@ final class UserConfigMerger {
 
     /** Store with keys sorted so the file stays readable and diffs stay small. */
     static String store(Properties props) throws IOException {
-        StringWriter writer = new StringWriter();
-        props.store(writer, HEADER);
+        // Through a byte stream, Properties escapes characters outside Latin-1 (a
+        // folder named in Greek or Chinese) as Unicode escapes, the way the app saves them.
+        // A Writer would keep them, and the file could then not be written.
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        props.store(bytes, HEADER);
         List<String> header = new ArrayList<>();
         List<String> entries = new ArrayList<>();
-        for (String line : writer.toString().split("\\R")) {
+        for (String line : bytes.toString(java.nio.charset.StandardCharsets.ISO_8859_1).split("\\R")) {
             if (line.startsWith("#")) {
                 header.add(line);
             } else if (!line.isEmpty()) {

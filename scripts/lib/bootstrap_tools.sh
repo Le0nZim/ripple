@@ -445,13 +445,11 @@ ripple_install_miniconda() {
     # or one with spaces), so they need its Python on PATH.
     PATH="${RIPPLE_MINICONDA_HOME}/bin:${PATH}"
     export PATH
-    # Hook this session; initialize common login shells so later terminals work.
+    # Hook this session only. The user's shell start files are left alone ("conda
+    # init" would make every new terminal start in conda's base environment);
+    # RIPPLE.sh finds conda by the path recorded when it was written.
     # shellcheck disable=SC1091
     source "${RIPPLE_MINICONDA_HOME}/bin/activate" 2>/dev/null || true
-    "${RIPPLE_MINICONDA_HOME}/bin/conda" init bash >/dev/null 2>&1 || true
-    if [[ "$(uname -s)" == "Darwin" ]]; then
-        "${RIPPLE_MINICONDA_HOME}/bin/conda" init zsh >/dev/null 2>&1 || true
-    fi
     echo "  Installed Miniconda to ${RIPPLE_MINICONDA_HOME}"
     return 0
 }

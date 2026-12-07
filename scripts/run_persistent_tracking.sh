@@ -67,11 +67,18 @@ else
 fi
 
 pick_runtime_dir() {
-  local d testfile
-  for d in "${XDG_RUNTIME_DIR:-}" "/tmp" "/var/tmp" "$HOME/.cache/ripple"; do
+  local d testfile uid tmp
+  uid="$(id -u 2>/dev/null || echo user)"
+  tmp="${TMPDIR:-/tmp}"
+  tmp="${tmp%/}"
+  # A folder of this user only. In a shared /tmp (macOS has no XDG_RUNTIME_DIR) the
+  # socket, PID file and log of one user would block the next user's engine.
+  for d in "${XDG_RUNTIME_DIR:-}" "${tmp}/ripple-${uid}" "/tmp/ripple-${uid}" "$HOME/.cache/ripple"; do
     [[ -n "${d}" ]] || continue
-    mkdir -p "${d}" 2>/dev/null || continue
-    [[ -w "${d}" ]] || continue
+    # A Unix socket address holds about 100 characters.
+    (( ${#d} + 16 <= 100 )) || continue
+    mkdir -p -m 700 "${d}" 2>/dev/null || continue
+    [[ -O "${d}" && -w "${d}" ]] || continue
     testfile="${d}/.ripple_write_test.$$"
     if ( : >"${testfile}" ) 2>/dev/null; then
       rm -f "${testfile}" 2>/dev/null || true
@@ -82,6 +89,16 @@ pick_runtime_dir() {
 
   echo "/tmp"
   return 0
+}
+
+# True when this process ID is a running tracking engine. A PID file can outlive
+# its engine, and the system gives the number to another program later.
+pid_is_engine() {
+  local pid="$1" cmd
+  [[ -n "${pid}" ]] || return 1
+  kill -0 "${pid}" 2>/dev/null || return 1
+  cmd="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
+  [[ "${cmd}" == *tracking_server* ]]
 }
 
 ensure_writable_append_file() {
@@ -259,10 +276,14 @@ is_server_running() {
   if [[ -f "${PID_FILE}" ]]; then
     local pid
     pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
-    [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null
-    return $?
+    if pid_is_engine "${pid}"; then
+      return 0
+    fi
+    # A PID file left by an engine that is gone (RIPPLE stops it over the socket,
+    # and the number may belong to another program by now).
+    rm -f "${PID_FILE}" 2>/dev/null || true
   fi
-  # No PID file (removed by a temp cleaner, or a server started by hand): ask the socket.
+  # No usable PID file: ask the socket.
   unix_can_connect
 }
 
@@ -388,7 +409,7 @@ stop_server() {
   if [[ -f "${PID_FILE}" ]]; then
     local pid
     pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
-    if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
+    if pid_is_engine "${pid}"; then
       kill -TERM "${pid}" 2>/dev/null || true
       sleep 1
       kill -KILL "${pid}" 2>/dev/null || true

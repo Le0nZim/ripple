@@ -2083,6 +2083,18 @@ class TrackingServer:
     def _flow_cache_mb(self):
         return sum(getattr(e.get("flows_np"), "nbytes", 0) for e in self.flow_cache.values()) / (1024 * 1024)
 
+    def _expected_flow_steps(self, video_path, frame_start, frame_end):
+        """Flow steps this video (or clip) has: one fewer than its frames. None when unknown."""
+        try:
+            if video_batch.has_frame_range(frame_start, frame_end):
+                return int(frame_end) - int(frame_start)
+            if str(video_path).lower().endswith((".tif", ".tiff")):
+                with video_batch.TiffFrameReader(video_path) as reader:
+                    return max(0, int(reader.num_frames) - 1)
+        except Exception:
+            pass
+        return None
+
     def _clear_cache(self, request):
         """Free all cached flow data (for example when another video is opened)."""
         freed = self._flow_cache_mb()
@@ -3415,7 +3427,9 @@ class TrackingServer:
             if builder.last_suggestion is not None:
                 suggested_frame = video_batch.to_global_frame(builder.last_suggestion, frame_start)
             print(f"  ✓ RIPTIDE propagation completed in {time.time() - t_start:.2f}s", file=sys.stderr)
-        elif use_blob_detection:
+        elif use_blob_detection or correction_method == "blob_assisted":
+            # The Blob-Assisted style snaps from the first click on, also when the
+            # separate "blob snapping for rough tracks" box is not ticked.
             # Use cached video accessor for blob detection (if caching enabled)
             # This avoids expensive re-initialization for AVI and mixed-memmappable TIFFs
             target_width = resized_shape[2] if resized_shape and len(resized_shape) >= 3 else None
@@ -3917,6 +3931,12 @@ class TrackingServer:
                     print(f"  Sliced flow to frames {frame_start}-{frame_end}: {raw_flows.shape}")
             # Memory-efficient loading with automatic float16 compression
             flows = load_flows_memory_efficient(raw_flows)
+            expected_steps = self._expected_flow_steps(video_path, frame_start, frame_end)
+            if expected_steps is not None and int(flows.shape[0]) != expected_steps:
+                raise UserFacingError(
+                    f"The stored optical flow has {int(flows.shape[0])} steps, but this video needs "
+                    f"{expected_steps} (one fewer than its frames). The flow belongs to another video or clip "
+                    "with the same name: choose Recalculate when RIPPLE offers to load the stored flow.")
             del raw_flows
             
             # Load metadata - handle all fields that may be saved

@@ -140,6 +140,7 @@
         if (e.isIntersecting) {
           var panel = e.target.getAttribute("data-panel");
           win.setAttribute("data-active", panel);
+          document.documentElement.classList.add("tour-live");
           tourSteps.forEach(function (el) { el.classList.toggle("is-active", el === e.target); });
         }
       });
@@ -630,6 +631,7 @@
       var p = position();
       var i = clamp(Math.floor(p), 0, steps.length - 1), t = clamp(p - i, 0, 1);
       if (i !== activeStep) {
+        document.documentElement.classList.add("story-live");
         steps.forEach(function (el, k) { el.classList.toggle("is-active", k === i); });
         activeStep = i;
       }

@@ -245,6 +245,16 @@ final class SourceArchiveUpdater {
         String baseConfig = Files.isRegularFile(basePath)
             ? Files.readString(basePath, StandardCharsets.ISO_8859_1) : null;
 
+        // The merged settings are worked out before any file is replaced: if that
+        // fails, the installation is untouched. The settings and the version file are
+        // written last, so an update that stops half-way keeps the user's settings
+        // and still counts as the old version.
+        Path upstreamConfigPath = sourceRoot.resolve(SoftwareUpdater.CONFIG_PATH);
+        String upstreamConfig = Files.isRegularFile(upstreamConfigPath)
+            ? Files.readString(upstreamConfigPath, StandardCharsets.ISO_8859_1) : null;
+        String mergedConfig = upstreamConfig != null && userConfig != null
+            ? UserConfigMerger.merge(baseConfig, userConfig, upstreamConfig) : null;
+
         List<Path> files;
         try (Stream<Path> walk = Files.walk(sourceRoot)) {
             files = walk.filter(Files::isRegularFile).toList();
@@ -252,6 +262,10 @@ final class SourceArchiveUpdater {
         for (Path file : files) {
             Path rel = sourceRoot.relativize(file);
             if (rel.getNameCount() > 0 && rel.getName(0).toString().equals(".git")) {
+                continue;
+            }
+            String relative = rel.toString().replace('\\', '/');
+            if (relative.equals(VERSION_FILE) || (mergedConfig != null && relative.equals(SoftwareUpdater.CONFIG_PATH))) {
                 continue;
             }
             Path dest = repoRoot.resolve(rel.toString());
@@ -267,18 +281,37 @@ final class SourceArchiveUpdater {
 
         removeDeletedJavaSources(sourceRoot, repoRoot);
 
-        Path upstreamConfigPath = sourceRoot.resolve(SoftwareUpdater.CONFIG_PATH);
-        if (Files.isRegularFile(upstreamConfigPath)) {
-            String upstreamConfig = Files.readString(upstreamConfigPath, StandardCharsets.ISO_8859_1);
-            if (userConfig != null) {
-                String merged = UserConfigMerger.merge(baseConfig, userConfig, upstreamConfig);
-                Files.writeString(configPath, merged, StandardCharsets.ISO_8859_1);
+        if (upstreamConfig != null) {
+            if (mergedConfig != null) {
+                Files.writeString(configPath, mergedConfig, StandardCharsets.ISO_8859_1);
             }
             Files.createDirectories(basePath.getParent());
             Files.writeString(basePath, upstreamConfig, StandardCharsets.ISO_8859_1);
         }
 
         writeVersionFile(repoRoot, sha, date);
+    }
+
+    /**
+     * The answer of a request, or an IOException when it does not arrive whole
+     * within the limit. The request's own timeout only covers the time until
+     * the first bytes, so a connection that dies in the middle would wait for ever.
+     */
+    static <T> T within(java.util.concurrent.CompletableFuture<T> pending, long seconds, String what) throws IOException {
+        try {
+            return pending.get(seconds, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            pending.cancel(true);
+            throw new IOException(what + " did not finish within " + (seconds >= 120 ? seconds / 60 + " minutes" : seconds + " seconds")
+                + ". Check the internet connection and try again.");
+        } catch (InterruptedException e) {
+            pending.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IOException(what + " was interrupted", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            throw cause instanceof IOException ? (IOException) cause : new IOException(cause.getMessage(), cause);
+        }
     }
 
     private static void removeDeletedJavaSources(Path sourceRoot, Path repoRoot) throws IOException {
@@ -452,13 +485,8 @@ final class SourceArchiveUpdater {
                 .timeout(Duration.ofMinutes(15))
                 .GET()
                 .build();
-            HttpResponse<Path> response;
-            try {
-                response = client.send(request, HttpResponse.BodyHandlers.ofFile(destination));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Download interrupted", e);
-            }
+            HttpResponse<Path> response = within(
+                client.sendAsync(request, HttpResponse.BodyHandlers.ofFile(destination)), 15 * 60, "The download");
             if (response.statusCode() != 200) {
                 Files.deleteIfExists(destination);
                 throw new IOException("GitHub returned HTTP " + response.statusCode()
@@ -473,12 +501,8 @@ final class SourceArchiveUpdater {
                 .timeout(Duration.ofSeconds(60))
                 .GET()
                 .build();
-            try {
-                return client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Request interrupted", e);
-            }
+            return within(client.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)),
+                60, "GitHub's answer");
         }
 
         private static void requireOk(HttpResponse<String> response, String what) throws IOException {

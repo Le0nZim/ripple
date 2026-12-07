@@ -68,6 +68,14 @@ echo ""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
 
+# Run through a link, this script would see the link's folder and remove tools/,
+# target/ and caches there. It works only inside the RIPPLE folder.
+if [[ ! -f "${SCRIPT_DIR}/quickstart.sh" || ! -f "${SCRIPT_DIR}/scripts/lib/bootstrap_tools.sh" ]]; then
+    echo -e "${RED:-}${SCRIPT_DIR} is not a RIPPLE folder.${NC:-}"
+    echo "Run uninstall.sh from the RIPPLE folder itself, not through a link to it."
+    exit 1
+fi
+
 if pgrep -f "target/ripple.jar" >/dev/null 2>&1; then
     echo -e "${YELLOW}RIPPLE is still open. Close it, then run uninstall again.${NC}"
     exit 1

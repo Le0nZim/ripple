@@ -36,6 +36,11 @@ public final class VideoBatchManifest {
         public boolean flowComputed;
         public long lastSavedMs;
         public boolean hasAnnotations;
+        /**
+         * Tracks whose position on a frame shared with a neighbour was corrected
+         * in that neighbour: this clip tracks them again when it is entered.
+         */
+        public final java.util.Set<String> retrack = new java.util.LinkedHashSet<>();
 
         public VideoBatchPlan.ClipRange toRange() {
             return new VideoBatchPlan.ClipRange(index, startFrame, endFrame);
@@ -136,6 +141,9 @@ public final class VideoBatchManifest {
             obj.put("flow_computed", entry.flowComputed);
             obj.put("last_saved_ms", entry.lastSavedMs);
             obj.put("has_annotations", entry.hasAnnotations);
+            if (!entry.retrack.isEmpty()) {
+                obj.put("retrack", new JSONArray(entry.retrack));
+            }
             array.put(obj);
         }
         root.put("batches", array);
@@ -171,6 +179,10 @@ public final class VideoBatchManifest {
                 entry.flowComputed = obj.optBoolean("flow_computed", false);
                 entry.lastSavedMs = obj.optLong("last_saved_ms", 0L);
                 entry.hasAnnotations = obj.optBoolean("has_annotations", false);
+                JSONArray retrack = obj.optJSONArray("retrack");
+                for (int k = 0; retrack != null && k < retrack.length(); k++) {
+                    entry.retrack.add(retrack.optString(k));
+                }
                 manifest.batches.add(entry);
             }
         }

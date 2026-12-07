@@ -46,10 +46,21 @@ fi
 
 if [[ "$SKIP_QUICKSTART" != "1" ]]; then
     log "Rebuilding RIPPLE..."
+    # The rebuild deletes target/ first. If it fails, the jar that worked is put
+    # back, so RIPPLE still starts and the update can be tried again.
+    PREVIOUS_JAR="${REPO_ROOT}/tools/ripple.jar.previous"
+    if [[ -f "${REPO_ROOT}/target/ripple.jar" ]]; then
+        mkdir -p "${REPO_ROOT}/tools" && cp -f "${REPO_ROOT}/target/ripple.jar" "${PREVIOUS_JAR}" 2>/dev/null || true
+    fi
     if ! RIPPLE_FORCE_REBUILD=1 bash "${REPO_ROOT}/quickstart.sh" --yes --no-launch; then
+        if [[ -f "${PREVIOUS_JAR}" && ! -f "${REPO_ROOT}/target/ripple.jar" ]]; then
+            mkdir -p "${REPO_ROOT}/target" && mv -f "${PREVIOUS_JAR}" "${REPO_ROOT}/target/ripple.jar" 2>/dev/null || true
+            log "Rebuild failed; the previous build was put back."
+        fi
         log "Rebuild failed. Run quickstart.sh in ${REPO_ROOT} to see the error."
         exit 1
     fi
+    rm -f "${PREVIOUS_JAR}" 2>/dev/null || true
 else
     log "Skipping quickstart (RIPPLE_UPDATE_SKIP_QUICKSTART=1)."
 fi
