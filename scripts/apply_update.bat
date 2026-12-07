@@ -57,11 +57,24 @@ if "%RIPPLE_UPDATE_SKIP_QUICKSTART%"=="1" goto skip_quickstart
 echo Rebuilding RIPPLE...
 echo Rebuilding RIPPLE...>> "%LOG%"
 set "RIPPLE_FORCE_REBUILD=1"
+REM The rebuild deletes target first. If it fails, the build that worked is put back,
+REM so RIPPLE still starts and the update can be tried again.
+set "PREVIOUS_JAR=%REPO_ROOT%\tools\ripple.jar.previous"
+if not exist "%REPO_ROOT%\tools" mkdir "%REPO_ROOT%\tools"
+if exist "%REPO_ROOT%\target\ripple.jar" copy /y "%REPO_ROOT%\target\ripple.jar" "%PREVIOUS_JAR%" >nul
 call "%REPO_ROOT%\quickstart.bat" --yes --no-launch
 if errorlevel 1 goto rebuild_failed
+if exist "%PREVIOUS_JAR%" del /q "%PREVIOUS_JAR%"
 goto relaunch
 
 :rebuild_failed
+if exist "%REPO_ROOT%\target\ripple.jar" goto rebuild_failed_message
+if not exist "%PREVIOUS_JAR%" goto rebuild_failed_message
+if not exist "%REPO_ROOT%\target" mkdir "%REPO_ROOT%\target"
+move /y "%PREVIOUS_JAR%" "%REPO_ROOT%\target\ripple.jar" >nul
+echo The previous build was put back.
+echo The previous build was put back.>> "%LOG%"
+:rebuild_failed_message
 echo Rebuild failed. Run quickstart.bat in the RIPPLE folder to see the error.
 echo Rebuild failed.>> "%LOG%"
 goto failed

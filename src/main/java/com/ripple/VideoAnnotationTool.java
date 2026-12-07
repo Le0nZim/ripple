@@ -477,6 +477,7 @@ public class VideoAnnotationTool {
     /** RIPTIDE's "check this frame next" hint per track (see frameSuggestion). */
     private final Map<String, FrameSuggestion> frameSuggestions = new HashMap<>();
     private File trackScratchDir;   // see trackScratchDirectory()
+    private Integer tcpPortInUse;   // see engineTcpPort()
     private final Map<String, String> settingsLogged = new HashMap<>();   // see logSettingChanges()
     private final List<String> exportOutputTail = new ArrayList<>();   // last lines the video export printed
     private final Set<String> tracksDeletedInClip = new LinkedHashSet<>();   // "This clip only" deletions of the working clip
@@ -2321,6 +2322,8 @@ public class VideoAnnotationTool {
             return;  // tracking the daughter was cancelled, which took the division back
         }
         if (last) {
+            events.emit(AnnotationEvents.Type.TRACK_EDITED, "operation", "divide", "track", motherId, "frame", f,
+                "daughters", new JSONArray(TrackEdits.daughters(trackParents, motherId)));
             setStatus(motherId + " divides on frame " + (f + 1) + " into "
                 + andList(TrackEdits.daughters(trackParents, motherId)));
         } else {
@@ -3676,6 +3679,11 @@ public class VideoAnnotationTool {
     
 
     private void setStatus(String message) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            // Workers report progress too; Swing components are only touched on its own thread.
+            SwingUtilities.invokeLater(() -> setStatus(message));
+            return;
+        }
         lastStatusMessage = message;
         if (statusLabel != null) {
             // Add status icon based on message type
@@ -3820,6 +3828,12 @@ public class VideoAnnotationTool {
                     
                     if (toRemove.contains(selectedTrackId)) {
                         selectedTrackId = null;
+                    }
+                    for (String trackId : toRemove) {
+                        frameSuggestions.remove(trackId);
+                    }
+                    if (!toRemove.isEmpty()) {
+                        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(toRemove));
                     }
                     
                     refreshAnnotationList();
@@ -6591,7 +6605,8 @@ public class VideoAnnotationTool {
             VideoBatchPlan.ClipRange clip = batchCoordinator.isWork() ? batchCoordinator.workingRange() : null;
             if (clip != null) {
                 result.removeIf(file -> !VideoBatchPlan.flowFileMatchesClip(file.getName(), clip));
-            } else if (batchCoordinator.isEnabled()) {
+            } else {
+                // Without a working clip the whole video is meant: the flow of one clip does not fit it.
                 result.removeIf(file -> file.getName().matches(".*_f\\d+-\\d+_.*"));
             }
             // Sort by modification time, newest first
@@ -6609,7 +6624,8 @@ public class VideoAnnotationTool {
     private int[] extractResolutionFromFlowFile(File flowFile) {
         String filename = flowFile.getName();
         // Pattern: _WxH_ where W and H are integers (e.g., _512x384_)
-        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("_(\\d+)x(\\d+)_");
+        // The size comes after the method: a video may have a size in its own name ("x_1024x1024_y.tif").
+        java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("_dis(?:_fast)?_(\\d+)x(\\d+)_");
         java.util.regex.Matcher matcher = pattern.matcher(filename);
         if (matcher.find()) {
             try {
@@ -7845,6 +7861,8 @@ public class VideoAnnotationTool {
                 args.add(blobSearchRadius);
                 args.add("--blob-radius");
                 args.add(blobRadius);
+                args.add("--cache-video");
+                args.add(config.getProperty("dis.cache.video", "false"));
                 
                 JSONObject response = runServerCommand(args);
                 frameSuggestionRef.set(TrackingParameters.suggestedFrame(response));
@@ -7933,6 +7951,10 @@ public class VideoAnnotationTool {
                         setStatus("Track optimized successfully with " + plural(anchors.size(), "anchor"));
                     }
                     
+                    if (!trackAnnotations.containsKey(trackId)) {
+                        setStatus(trackId + " was removed while it was tracked; the result was dropped");
+                        return;
+                    }
                     finalPoints = withinTrackRange(trackId, finalPoints);
                     trackAnnotations.put(trackId, finalPoints);
                     emitTrackUpdated(trackId, finalLocalMode ? "local_correction" : "correction", originalTrackData,
@@ -8182,6 +8204,9 @@ public class VideoAnnotationTool {
                     // Update tracks
                     for (Map.Entry<String, Map<Integer, Point>> entry : results.entrySet()) {
                         String trackId = entry.getKey();
+                        if (!trackAnnotations.containsKey(trackId)) {
+                            continue;  // removed while the batch ran
+                        }
                         Map<Integer, Point> points = withinTrackRange(trackId, entry.getValue());
                         
                         Map<Integer, Point> previousPoints = trackAnnotations.get(trackId);
@@ -8375,10 +8400,32 @@ public class VideoAnnotationTool {
      */
     private TrackingServerClient trackingClient() {
         if ("tcp".equals(getTrackingTransport())) {
-            return TrackingServerClient.tcp(config.getProperty("local.tcp.host", "127.0.0.1"),
-                Integer.parseInt(config.getProperty("local.tcp.port", "9876").trim()));
+            return TrackingServerClient.tcp(config.getProperty("local.tcp.host", "127.0.0.1"), engineTcpPort());
         }
         return TrackingServerClient.unix(resolveRippleSocketPath());
+    }
+
+    /**
+     * The TCP port of this user's engine (Windows). It is the configured port
+     * unless another user's engine or another program has it; then the next
+     * free one. Chosen once per session.
+     */
+    private int engineTcpPort() {
+        if (tcpPortInUse == null) {
+            int first;
+            try {
+                first = Integer.parseInt(config.getProperty("local.tcp.port", "9876").trim());
+            } catch (NumberFormatException e) {
+                first = 9876;
+            }
+            int[] candidates = new int[20];
+            for (int i = 0; i < candidates.length; i++) {
+                candidates[i] = first + i;
+            }
+            tcpPortInUse = TrackingServerClient.pickTcpPort(config.getProperty("local.tcp.host", "127.0.0.1"),
+                candidates, System.getProperty("user.name", ""));
+        }
+        return tcpPortInUse;
     }
 
     /**
@@ -8736,6 +8783,8 @@ public class VideoAnnotationTool {
         args.add(blobSearchRadius);
         args.add("--blob-radius");
         args.add(blobRadius);
+        args.add("--cache-video");
+        args.add(config.getProperty("dis.cache.video", "false"));
         
         JSONObject response = runServerCommand(args);
         recordFrameSuggestionLater(trackId, TrackingParameters.suggestedFrame(response));
@@ -8781,12 +8830,16 @@ public class VideoAnnotationTool {
      */
     private void putCorrectionStyleParams(JSONObject req, String trackId) {
         req.put("correction_method", correctionMethod());
+        // Only used when the engine has no optical flow and computes it itself.
+        req.put("downsample_factor", parsePositiveInt(config.getProperty("dis.downsample.factor", "2"), 2));
         putSuggestRange(req, trackId);
     }
 
     private void appendCorrectionStyleArgs(List<String> args, String trackId) {
         args.add("--correction-method");
         args.add(correctionMethod());
+        args.add("--downsample-factor");
+        args.add(String.valueOf(parsePositiveInt(config.getProperty("dis.downsample.factor", "2"), 2)));
         appendSuggestRangeArgs(args, trackId);
     }
 
@@ -8868,6 +8921,10 @@ public class VideoAnnotationTool {
         // already contain the tracks, so no annotation file needs to be overwritten.
         JSONObject response = sendTrackingServerRequest(request);
         ensureOkResponse(response);
+        Map<String, Integer> suggestions = BatchTracking.suggestedFrames(response);
+        for (String id : trackIds) {
+            recordFrameSuggestionLater(id, suggestions.get(id));
+        }
         return BatchTracking.parseResults(response, trackIds, range);
     }
 
@@ -9546,6 +9603,10 @@ public class VideoAnnotationTool {
                 
                 try {
                     Map<Integer, Point> points = withinTrackRange(trackId, get());
+                    if (!trackAnnotations.containsKey(trackId)) {
+                        setStatus(trackId + " was removed while it was tracked; the result was dropped");
+                        return;
+                    }
                     
                     setStatus("Track propagated successfully (" + points.size() + " frames)");
                     
@@ -10385,7 +10446,7 @@ public class VideoAnnotationTool {
         egbc.gridx = 0; egbc.gridy = erow; egbc.weightx = 0.3;
         JLabel socketLabel = createConfigLabel("Socket Path:");
         socketLabel.setToolTipText("<html>Unix domain socket path for internal communication.<br>" +
-            "Change this if you run multiple instances or have permission issues.</html>");
+            "Change this if the folder cannot be written to.</html>");
         envContent.add(socketLabel, egbc);
         egbc.gridx = 1; egbc.weightx = 0.7;
         JTextField socketPathField = createConfigTextField(config.getProperty("local.socket.path", "/tmp/ripple-env.sock"), 25);
@@ -13369,7 +13430,11 @@ public class VideoAnnotationTool {
             File originalFile = new File(originalPath);
             String baseName = originalFile.getName().replaceFirst("\\.[^.]+$", "");
             String tempFileName = baseName + "_compressed_" + System.currentTimeMillis() + ".tif";
-            File tempFile = new File(originalFile.getParent(), tempFileName);
+            File folder = originalFile.getAbsoluteFile().getParentFile();
+            if (folder == null || !Files.isWritable(folder.toPath())) {
+                folder = new File(trackScratchDirectory());  // a read-only video folder
+            }
+            File tempFile = new File(folder, tempFileName);
             
             setStatus("Saving compressed video for backend processing...");
             
@@ -13416,7 +13481,12 @@ public class VideoAnnotationTool {
             File inputFile = new File(inputPath);
             String baseName = inputFile.getName().replaceFirst("\\.[^.]+$", "");
             String tempFileName = baseName + "_compressed_" + System.currentTimeMillis() + ".tif";
-            File tempFile = new File(inputFile.getParent(), tempFileName);
+            File folder = inputFile.getAbsoluteFile().getParentFile();
+            if (folder == null || !Files.isWritable(folder.toPath())) {
+                folder = new File(trackScratchDirectory());  // a read-only video folder
+            }
+            File tempFile = new File(folder, tempFileName);
+            tempFile.deleteOnExit();
             String outputPath = tempFile.getAbsolutePath();
             
             System.out.println("[FastCompress] Input: " + inputPath);
@@ -14373,7 +14443,8 @@ public class VideoAnnotationTool {
         // so that the shell script, Python server, and Java direct IPC all agree.
         env.put("SOCKET_PATH", resolveRippleSocketPath());
         env.put("SOCKET_HOST", config.getProperty("local.tcp.host", "127.0.0.1"));
-        env.put("SOCKET_PORT", config.getProperty("local.tcp.port", "9876"));
+        env.put("SOCKET_PORT", "tcp".equals(getTrackingTransport())
+            ? String.valueOf(engineTcpPort()) : config.getProperty("local.tcp.port", "9876"));
         env.put("RIPPLE_TRANSPORT", getTrackingTransport());
         File python = bundledPython();
         if (python != null) {
@@ -15108,6 +15179,9 @@ public class VideoAnnotationTool {
         qualityCombo.setToolTipText("Video compression quality (lower CRF = higher quality, larger file)");
         gbc.gridx = 1; gbc.gridwidth = 2;
         videoPanel.add(qualityCombo, gbc);
+        // The video writer takes no quality setting, so none is offered.
+        qualityLabel.setVisible(false);
+        qualityCombo.setVisible(false);
         
         mainPanel.add(videoPanel);
         
@@ -17575,19 +17649,40 @@ public class VideoAnnotationTool {
         }
         int width = (int) Math.round(imp.getWidth() * scaleFactorX);
         int height = (int) Math.round(imp.getHeight() * scaleFactorY);
-        Cursor previous = frame.getCursor();
-        frame.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
-        try {
-            int labels = CtcFormat.write(folder, outputs, width, height, totalSlices, radius, null);
-            events.emit(AnnotationEvents.Type.EXPORTED, "kind", "ctc", "path", folder.getAbsolutePath(),
-                "tracks", ids.size());
-            setStatus(ids.size() + " tracks (" + labels + " CTC labels) written to " + folder.getName());
-        } catch (IOException ex) {
-            JOptionPane.showMessageDialog(frame, "Could not export to " + folder + ":\n" + ex.getMessage(),
-                "Export tracks", JOptionPane.ERROR_MESSAGE);
-        } finally {
-            frame.setCursor(previous);
-        }
+        final int frames = totalSlices;
+        final int discRadius = radius;
+        ProgressMonitor monitor = new ProgressMonitor(frame, "Writing man_track.txt and " + frames + " marker images to "
+            + folder.getName(), "", 0, 100);
+        monitor.setMillisToDecideToPopup(300);
+        monitor.setMillisToPopup(300);
+        setStatus("Exporting " + ids.size() + " tracks in CTC format...");
+        SwingWorker<Integer, Void> writer = new SwingWorker<>() {
+            @Override
+            protected Integer doInBackground() throws Exception {
+                return CtcFormat.write(folder, outputs, width, height, frames, discRadius, monitor::isCanceled);
+            }
+
+            @Override
+            protected void done() {
+                boolean cancelled = monitor.isCanceled();
+                monitor.close();
+                try {
+                    int labels = get();
+                    events.emit(AnnotationEvents.Type.EXPORTED, "kind", "ctc", "path", folder.getAbsolutePath(),
+                        "tracks", ids.size());
+                    setStatus(ids.size() + " tracks (" + labels + " CTC labels) written to " + folder.getName());
+                } catch (Exception ex) {
+                    if (cancelled) {
+                        setStatus("CTC export cancelled; " + folder.getName() + " holds an unfinished export");
+                        return;
+                    }
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    JOptionPane.showMessageDialog(frame, "Could not export to " + folder + ":\n" + cause.getMessage(),
+                        "Export tracks", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        };
+        writer.execute();
     }
 
     private void exportTrackMateXml() {
@@ -22098,6 +22193,8 @@ public class VideoAnnotationTool {
         args.add(config.getProperty("dis.blob.search.radius", "15"));
         args.add("--blob-radius");
         args.add(config.getProperty("dis.blob.radius", "5.0"));
+        args.add("--cache-video");
+        args.add(config.getProperty("dis.cache.video", "false"));
         JSONObject response;
         try {
             response = runServerCommand(args);

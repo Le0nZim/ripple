@@ -197,6 +197,19 @@ jobs:
           call scripts\run_persistent_tracking.bat stop || exit /b 1
           call scripts\run_persistent_tracking.bat status && (echo engine still running after stop & exit /b 1)
           exit /b 0
+      - name: quickstart.bat --check from a folder with an accent and through a network path
+        shell: pwsh
+        run: |
+          # The portable JDK and Maven are in tools\ of the checkout; a copy of the
+          # installation in a folder named with an accented letter has to find its own.
+          $t = "C:\ripple-t" + [char]0xE9 + "st"
+          robocopy . $t /e /xd .git paper_code target /nfl /ndl /njh /njs /np | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "copying the installation failed" }
+          cmd /c "`"$t\quickstart.bat`" --check < NUL"
+          if ($LASTEXITCODE -ne 0) { throw "quickstart.bat --check failed in a folder with an accented letter" }
+          net share rippletest="$t" /grant:everyone,full | Out-Null
+          cmd /c "\\localhost\rippletest\quickstart.bat --check < NUL"
+          if ($LASTEXITCODE -ne 0) { throw "quickstart.bat --check failed through a network path" }
       - name: Lint the RIPPLE.bat quickstart wrote
         shell: cmd
         run: '"%USERPROFILE%\miniconda3\envs\ripple-env\python.exe" scripts\lint_batch.py RIPPLE.bat'

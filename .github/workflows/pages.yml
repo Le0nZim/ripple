@@ -28,7 +28,7 @@ jobs:
         run: |
           mkdir -p _site/img
           cp -R site/. _site/
-          cp icons/ripple.svg _site/img/ripple.svg
+          cp icons/ripple.svg icons/ripple-32.png icons/ripple.png _site/img/
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

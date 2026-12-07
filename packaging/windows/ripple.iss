@@ -107,6 +107,20 @@ begin
     '-ErrorAction SilentlyContinue }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+{ True when RIPPLE or its tracking engine runs from Folder. }
+function RunsFrom(Folder: string): Boolean;
+var
+  Quoted: string;
+  ResultCode: Integer;
+begin
+  Quoted := Folder;
+  StringChangeEx(Quoted, '''', '''''', True);
+  Result := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "exit @(Get-CimInstance Win32_Process | ' +
+    'Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith(''' + Quoted + '\'', ' +
+    '[System.StringComparison]::OrdinalIgnoreCase) }).Count"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+    and (ResultCode > 0);
+end;
+
 { Uninstalls RIPPLE 1.1.0 (MSI) if present, so the two versions do not sit side by side. }
 procedure RemoveOldMsiVersion();
 var
@@ -138,6 +152,19 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  Result := '';
+  { Unsaved annotations would be lost: ask before closing a RIPPLE that is open.
+    A silent install takes the default answer, OK. }
+  if RunsFrom(ExpandConstant('{app}')) then
+  begin
+    if SuppressibleMsgBox('RIPPLE is open.' + #13#10 + #13#10 +
+        'Save your annotations in RIPPLE, then choose OK: Setup closes RIPPLE and goes on.' + #13#10 +
+        'Choose Cancel to stop Setup.', mbConfirmation, MB_OKCANCEL, IDOK) = IDCANCEL then
+    begin
+      Result := 'Setup stopped so that you can save your work. Run it again when RIPPLE is closed.';
+      Exit;
+    end;
+  end;
   StopRunningRipple(ExpandConstant('{app}'));
   StopRunningRipple(ExpandConstant('{localappdata}\RIPPLE'));
   RemoveOldMsiVersion();

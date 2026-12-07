@@ -288,7 +288,17 @@ final class CtcFormat {
         int next = 1;
         // Mothers before daughters, so a daughter can name its mother's last label.
         List<Output> ordered = new ArrayList<>(tracks);
-        ordered.sort((a, b) -> Integer.compare(depth(a, tracks), depth(b, tracks)));
+        Map<String, String> mothers = new LinkedHashMap<>();
+        for (Output o : tracks) {
+            if (o.mother != null) {
+                mothers.put(o.id, o.mother);
+            }
+        }
+        Map<String, Integer> depths = new LinkedHashMap<>();
+        for (Output o : tracks) {
+            depths.put(o.id, depth(o, mothers, tracks.size()));
+        }
+        ordered.sort((a, b) -> Integer.compare(depths.get(a.id), depths.get(b.id)));
         for (Output t : ordered) {
             List<int[]> runs = visibleRuns(t);
             Integer previous = null;
@@ -315,16 +325,10 @@ final class CtcFormat {
         return entries;
     }
 
-    private static int depth(Output t, List<Output> all) {
-        Map<String, String> mothers = new LinkedHashMap<>();
-        for (Output o : all) {
-            if (o.mother != null) {
-                mothers.put(o.id, o.mother);
-            }
-        }
+    private static int depth(Output t, Map<String, String> mothers, int tracks) {
         int d = 0;
         String m = t.mother;
-        while (m != null && d <= all.size()) {
+        while (m != null && d <= tracks) {
             d++;
             m = mothers.get(m);
         }

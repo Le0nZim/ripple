@@ -127,6 +127,45 @@ final class TrackingServerClient {
         }
     }
 
+    /**
+     * The user an answering engine runs as: "" for an engine that does not say
+     * (older versions), null when no engine answers.
+     */
+    String pingOwner(int timeoutMs) {
+        try {
+            JSONObject reply = send(new JSONObject().put("command", "ping"), timeoutMs);
+            return "ok".equals(reply.optString("status")) ? reply.optString("user", "") : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The first of these TCP ports that this user's engine can use: one on
+     * which this user's engine already answers, or one nothing listens on. A
+     * port on which another user's engine or another program listens is passed
+     * over, so that people logged in to one computer each get their own engine
+     * and nobody stops somebody else's.
+     */
+    static int pickTcpPort(String host, int[] candidates, String user) {
+        for (int port : candidates) {
+            String owner = tcp(host, port).pingOwner(1500);
+            if (owner != null) {
+                if (owner.isEmpty() || owner.equalsIgnoreCase(user)) {
+                    return port;
+                }
+                continue;
+            }
+            try (java.net.Socket probe = new java.net.Socket()) {
+                probe.connect(new InetSocketAddress(host, port), 500);
+                // Something that is not a tracking engine listens here.
+            } catch (IOException nothingListens) {
+                return port;
+            }
+        }
+        return candidates[0];
+    }
+
     private SocketChannel connect() throws IOException {
         if (isTcp()) {
             SocketChannel channel = SocketChannel.open();

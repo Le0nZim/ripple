@@ -26,7 +26,7 @@ One folder per annotator ID, one subfolder per session (one run of RIPPLE):
 
 | File | Content |
 |---|---|
-| `session.json` | schema version, session UUID, annotator ID, self-reported experience, actor (`human`, or another value set with `-Dripple.actor=...` for agent runs), start and end time, RIPPLE version and commit, OS, Java, screen size and scale, the tracking settings, totals |
+| `session.json` | schema version, session UUID, annotator ID, self-reported experience, actor (`human`, or another value set with `-Dripple.actor=...` for agent runs), start and end time, RIPPLE version and commit, OS, Java, screen size and scale, the tracking settings, `pointer_logged` (whether the cursor was recorded when the session started), totals |
 | `events.jsonl` | one event per line, flushed line by line (a crash loses at most one line) |
 | `tracks.jsonl` | one track revision per line |
 | `pointer.csv` | cursor samples over the video: `t_ms,frame,kind,x,y` |

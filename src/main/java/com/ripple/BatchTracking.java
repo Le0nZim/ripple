@@ -101,6 +101,19 @@ final class BatchTracking {
         return results;
     }
 
+    /** The frame RIPTIDE suggests checking next for each track of a batch reply that has one. */
+    static Map<String, Integer> suggestedFrames(JSONObject response) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        JSONArray perTrack = response == null ? null : response.optJSONArray("per_track");
+        for (int i = 0; perTrack != null && i < perTrack.length(); i++) {
+            JSONObject info = perTrack.optJSONObject(i);
+            if (info != null && info.has("track_id") && info.optInt("suggested_frame", -1) >= 0) {
+                out.put(info.getString("track_id"), info.getInt("suggested_frame"));
+            }
+        }
+        return out;
+    }
+
     static String errorMessage(Throwable error) {
         while ((error instanceof java.util.concurrent.ExecutionException
                 || error instanceof java.util.concurrent.CompletionException) && error.getCause() != null) {

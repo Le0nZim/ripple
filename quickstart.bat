@@ -78,6 +78,10 @@ if exist "%PREFLIGHT_ENV%" (
 if "%CHECK_ONLY%"=="1" (
     if "%PREFLIGHT_RC%"=="0" (
         powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_BOOTSTRAP%" -Action ValidateJava -ProjectDir "%PROJECT_DIR%"
+        if errorlevel 1 (
+            echo   [^^!] Doctor check: Java could not be validated.
+            exit /b 1
+        )
         echo   [OK] Doctor check passed
         exit /b 0
     )

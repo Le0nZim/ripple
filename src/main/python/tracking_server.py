@@ -209,6 +209,24 @@ def load_flows_memory_efficient(flows_array):
 FLOW_RAM_HEADROOM = 0.85
 
 
+def _current_user():
+    """Name of the user the engine runs as, or "" when the system does not say."""
+    try:
+        import getpass
+        return getpass.getuser()
+    except Exception:
+        return ""
+
+
+def _part_path(path):
+    """Name under which a flow file is written before it takes its real name.
+
+    It ends in .npz (np.savez would add that otherwise) and does not match the
+    pattern stored flows are found by, so a half-written file is never loaded.
+    """
+    return path[:-4] + ".part.npz" if path.endswith(".npz") else path + ".part.npz"
+
+
 _DIS_MIN_SIDE = 32
 
 
@@ -1677,7 +1695,8 @@ class TrackingServer:
         
         # Filter by resolution: files have resolution suffix like _WxH_ or no resolution suffix.
         # Resolution pattern: _(\d+)x(\d+) followed by more suffix or _optical_flow.npz.
-        resolution_pattern = re.compile(r'_(\d+)x(\d+)(?:_|_optical_flow\.npz)')
+        # After the method: a video may carry a size in its own name.
+        resolution_pattern = re.compile(r'_dis(?:_fast)?_(\d+)x(\d+)(?:_|_optical_flow\.npz)')
         
         filtered_files = []
         for f in matching_files:
@@ -1973,7 +1992,9 @@ class TrackingServer:
             
             try:
                 if command == "ping":
-                    response = {"status": "ok", "message": "pong"}
+                    # The user name lets a second person on the same computer see that
+                    # this engine is not theirs (the TCP port is shared by the machine).
+                    response = {"status": "ok", "message": "pong", "user": _current_user()}
                 elif command == "memory_status":
                     response = self._memory_status(request)
                 elif command == "clear_cache":
@@ -2682,7 +2703,7 @@ class TrackingServer:
             # Get raw array for saving (handles MemoryEfficientFlowArray)
             flows_to_save = flows_np.get_raw() if hasattr(flows_np, 'get_raw') else flows_np
             np.savez(
-                actual_output_path,
+                _part_path(actual_output_path),
                 flows=flows_to_save,
                 original_shape=metadata['original_shape'],
                 resized_shape=metadata['resized_shape'],
@@ -2692,6 +2713,7 @@ class TrackingServer:
                 downsample_factor=DS,
                 flow_to_input_scale=DS,
             )
+            os.replace(_part_path(actual_output_path), actual_output_path)
             print(f"✓ DIS flow saved to {actual_output_path}")
         
         return {
@@ -2888,7 +2910,7 @@ class TrackingServer:
             )
             flows_to_save = flows_np.get_raw() if hasattr(flows_np, 'get_raw') else flows_np
             np.savez(
-                actual_output_path,
+                _part_path(actual_output_path),
                 flows=flows_to_save,
                 original_shape=metadata['original_shape'],
                 resized_shape=metadata['resized_shape'],
@@ -2897,6 +2919,7 @@ class TrackingServer:
                 method='dis_fast',
                 flow_to_input_scale=1,
             )
+            os.replace(_part_path(actual_output_path), actual_output_path)
             print(f"✓ DIS Ultrafast flow saved to {actual_output_path}")
         
         return {

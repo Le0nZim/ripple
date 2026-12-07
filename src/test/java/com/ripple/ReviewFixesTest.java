@@ -185,6 +185,48 @@ class ReviewFixesTest {
         assertEquals(2, ActivityStats.compute(events, null, 60_000).tracksCompleted);
     }
 
+    @Test
+    void anotherUsersEngineOnThePortIsPassedOver() throws Exception {
+        try (java.nio.channels.ServerSocketChannel alice = java.nio.channels.ServerSocketChannel.open()) {
+            alice.bind(new java.net.InetSocketAddress("127.0.0.1", 0));
+            int alicePort = ((java.net.InetSocketAddress) alice.getLocalAddress()).getPort();
+            Thread engine = new Thread(() -> {
+                while (true) {
+                    try (java.nio.channels.SocketChannel connection = alice.accept()) {
+                        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(4096);
+                        while (connection.read(buffer) >= 0) {
+                            buffer.clear();
+                        }
+                        connection.write(java.nio.ByteBuffer.wrap(
+                            "{\"status\": \"ok\", \"message\": \"pong\", \"user\": \"alice\"}\n".getBytes(StandardCharsets.UTF_8)));
+                    } catch (IOException closed) {
+                        return;
+                    }
+                }
+            });
+            engine.setDaemon(true);
+            engine.start();
+            int freePort;
+            try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+                freePort = probe.getLocalPort();
+            }
+            int[] ports = {alicePort, freePort};
+            assertEquals(freePort, TrackingServerClient.pickTcpPort("127.0.0.1", ports, "bob"),
+                "bob does not take alice's engine");
+            assertEquals(alicePort, TrackingServerClient.pickTcpPort("127.0.0.1", ports, "Alice"),
+                "alice finds her own engine again");
+        }
+    }
+
+    @Test
+    void batchRepliesCarryTheFrameToCheckForEachTrack() {
+        JSONObject reply = new JSONObject("{\"status\":\"ok\",\"per_track\":[{\"track_id\":\"Track1\",\"suggested_frame\":10},"
+            + "{\"track_id\":\"Track2\"}]}");
+        Map<String, Integer> frames = BatchTracking.suggestedFrames(reply);
+        assertEquals(10, frames.get("Track1"));
+        assertFalse(frames.containsKey("Track2"));
+    }
+
     private static JSONObject event(double seconds, String type, String selected, Object... data) {
         JSONObject d = new JSONObject();
         for (int i = 0; i + 1 < data.length; i += 2) {
