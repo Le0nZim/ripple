@@ -99,32 +99,62 @@ jobs:
           if (Select-String -Path reinstall.log -Pattern 'RIPPLE is open' -Quiet) { 'Setup asked before closing the open RIPPLE' } else { 'Setup closed the open RIPPLE (its question is not in the log)' }
           # The same with the question on the screen, answered as a person does: Cancel has to stop
           # Setup and leave RIPPLE open, OK has to close RIPPLE and install.
-          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          Add-Type @"
+          using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+          public static class Win {
+            public delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, StringBuilder l);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+            public static string Text(IntPtr h) { var s = new StringBuilder(4096); SendMessage(h, 0x000D, (IntPtr)s.Capacity, s); return s.ToString(); }
+            public static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, s.Capacity); return s.ToString(); }
+            public static uint Pid(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
+            public static List<IntPtr> Top() { var l = new List<IntPtr>(); EnumWindows((h, p) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
+            public static List<IntPtr> Children(IntPtr parent) { var l = new List<IntPtr>(); EnumChildWindows(parent, (h, p) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
+          }
+          "@
+          function Setup-Dialogs {
+            # The message boxes that Setup (the installer and its helper process) has on the screen.
+            foreach ($h in [Win]::Top()) {
+              if ([Win]::Class($h) -ne '#32770') { continue }
+              $p = Get-Process -Id ([Win]::Pid($h)) -ErrorAction SilentlyContinue
+              if (-not $p -or $p.ProcessName -notmatch 'RIPPLE-Windows|^is-') { continue }
+              $parts = @([Win]::Children($h) | ForEach-Object { [pscustomobject]@{ Handle = $_; Class = [Win]::Class($_); Text = [Win]::Text($_) } })
+              [pscustomobject]@{ Handle = $h; Text = (($parts | Where-Object { $_.Class -ne 'Button' } | ForEach-Object Text) -join ' ').Trim(); Buttons = @($parts | Where-Object { $_.Class -eq 'Button' }) }
+            }
+          }
           function Answer-Setup($setup, [string]$answer) {
             # Presses $answer on Setup's question about the open RIPPLE and OK on anything else Setup says.
-            $auto = [System.Windows.Automation.AutomationElement]
-            $isDialog = New-Object System.Windows.Automation.PropertyCondition($auto::ClassNameProperty, '#32770')
-            $isButton = New-Object System.Windows.Automation.PropertyCondition($auto::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
             $asked = $false
-            $deadline = (Get-Date).AddSeconds(420)
+            $deadline = (Get-Date).AddSeconds(300)
             while (-not $setup.HasExited -and (Get-Date) -lt $deadline) {
               Start-Sleep -Milliseconds 700
-              foreach ($d in $auto::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isDialog)) {
-                try {
-                  $owner = Get-Process -Id $d.Current.ProcessId -ErrorAction Stop
-                  if ($owner.ProcessName -notmatch 'RIPPLE-Windows|^is-') { continue }
-                  $text = ($d.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join ' | '
-                  $isQuestion = $text -match 'RIPPLE is open'
-                  $press = if ($isQuestion) { $answer } else { 'OK' }
-                  $button = $d.FindAll([System.Windows.Automation.TreeScope]::Descendants, $isButton) | Where-Object { $_.Current.Name -eq $press } | Select-Object -First 1
-                  if (-not $button) { continue }
-                  Write-Host "Setup shows: $text  -> $press"
-                  if ($isQuestion) { $asked = $true }
-                  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                } catch { }
+              foreach ($d in @(Setup-Dialogs)) {
+                $isQuestion = $d.Text -match 'RIPPLE is open'
+                $press = if ($isQuestion) { $answer } else { 'OK' }
+                $button = $d.Buttons | Where-Object { ($_.Text -replace '&', '') -eq $press } | Select-Object -First 1
+                if (-not $button) { continue }
+                Write-Host "Setup shows: $($d.Text)  [buttons: $(($d.Buttons | ForEach-Object Text) -join ', ')]  -> $press"
+                if ($isQuestion) { $asked = $true }
+                # What pressing the button sends to the message box.
+                [void][Win]::PostMessage($d.Handle, 0x0111, [IntPtr][Win]::GetDlgCtrlID($button.Handle), $button.Handle)
+                Start-Sleep -Seconds 2
               }
             }
-            if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force; throw 'Setup did not finish' }
+            if (-not $setup.HasExited) {
+              Write-Host "Windows on the screen while Setup was waiting:"
+              foreach ($h in [Win]::Top()) {
+                $p = Get-Process -Id ([Win]::Pid($h)) -ErrorAction SilentlyContinue
+                $t = [Win]::Text($h)
+                if ($p -and ($t -or $p.ProcessName -match 'RIPPLE|^is-')) { Write-Host "  $($p.ProcessName): [$([Win]::Class($h))] $t" }
+              }
+              Get-Process | Where-Object { $_.ProcessName -match 'RIPPLE-Windows|^is-' } | Stop-Process -Force -ErrorAction SilentlyContinue
+              throw 'Setup did not finish'
+            }
             return $asked
           }
           $open = Start-Process -FilePath (Join-Path $app 'RIPPLE.exe') -PassThru

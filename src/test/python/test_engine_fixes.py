@@ -105,5 +105,28 @@ class CompressVideoTest(unittest.TestCase):
             self.assertEqual((6, 20, 30), tifffile.imread(target).shape)
 
 
+class EngineOwnerTest(unittest.TestCase):
+    def test_the_account_is_asked_from_the_system_not_read_from_the_environment(self):
+        # A process started by another account's program can inherit that account's
+        # USERNAME; the engine must still say whose it is.
+        names = ("USERNAME", "LOGNAME", "USER", "LNAME")
+        before = {n: os.environ.get(n) for n in names}
+        try:
+            for n in names:
+                os.environ.pop(n, None)
+            real = tracking_server._current_user()
+            for n in names:
+                os.environ[n] = "someone-else"
+            self.assertEqual(real, tracking_server._current_user())
+            self.assertNotEqual("someone-else", real)
+            self.assertTrue(real)
+        finally:
+            for n, value in before.items():
+                if value is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = value
+
+
 if __name__ == "__main__":
     unittest.main()

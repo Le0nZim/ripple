@@ -210,7 +210,24 @@ FLOW_RAM_HEADROOM = 0.85
 
 
 def _current_user():
-    """Name of the user the engine runs as, or "" when the system does not say."""
+    """Name of the account the engine runs as, or "" when the system does not say.
+
+    The system is asked. USERNAME and LOGNAME are not trusted: a process started
+    by a program of another account can inherit that account's environment, and
+    RIPPLE would then take this engine for its own.
+    """
+    try:
+        if os.name == "nt":
+            import ctypes
+            size = ctypes.c_ulong(257)
+            name = ctypes.create_unicode_buffer(size.value)
+            if ctypes.windll.advapi32.GetUserNameW(name, ctypes.byref(size)) and name.value:
+                return name.value
+        else:
+            import pwd
+            return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        pass
     try:
         import getpass
         return getpass.getuser()
