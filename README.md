@@ -251,6 +251,7 @@ We compared the styles on 20 datasets with 140 tracks: 4 of RIPPLE's own recordi
 
 ### Where the ideas come from
 
+- Most directly, the [AnchorTrack](https://github.com/dineth99-bit/AnchorTrack) project, whose solver was RIPPLE's AnchorTrack style in versions 1.1 and 1.2. We developed RIPTIDE after studying AnchorTrack's code, and RIPTIDE uses four of its ideas: a template stored with each click and matched by normalised cross-correlation, flow trust calibrated from how far the flow misses the next click, a Viterbi path search that weighs the template match against a truncated flow term, and suggesting the frame to check next.
 - Combining a forward and a backward estimate: the two-filter smoother of [Fraser and Potter (1969)](https://doi.org/10.1109/TAC.1969.1099196). With equal uncertainty everywhere it is the linear blend that Full-Blend uses.
 - Tracking forward and backward and comparing the two paths to find failures: [Kalal, Mikolajczyk and Matas (ICPR 2010)](https://dspace.cvut.cz/handle/10467/9553).
 - Drift comes from updating a template; matching against the original template stops it: [Matthews, Ishikawa and Baker (PAMI 2004)](https://www.ri.cmu.edu/publications/the-template-update-problem/).
@@ -259,7 +260,7 @@ We compared the styles on 20 datasets with 140 tracks: 4 of RIPPLE's own recordi
 - Flow-assisted interpolation between annotator clicks: [TAP-Vid (NeurIPS 2022)](https://arxiv.org/abs/2211.03726). Choosing among flow chains by their estimated reliability: [MFT (WACV 2024)](https://arxiv.org/abs/2305.12998).
 - Semi-supervised keypoint tracking in microscopy with few annotations: [ZephIR (PLOS Computational Biology 2024)](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11142724/).
 
-RIPTIDE combines these in a way we did not find in this literature: a hand-over between the two chains that reduces to the linear blend, flow trust calibrated from the user's clicks, and a per-track fall-back decided by which model predicted those clicks better.
+RIPTIDE's own parts are the chains from each click, which move to the best template match on every frame and are cached so that a new click recomputes only two of them; the hand-over between the forward and the backward chain, which reduces to the linear blend; the template size taken from the image, so there is no object radius to set; the rotation-averaged template; the test that accepts a distant match only if it is the only one of its kind; and the per-track fall-back to the plain flow when the flow predicts the clicks at least as well.
 
 ## 🔧 Troubleshooting
 
