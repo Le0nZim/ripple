@@ -222,6 +222,13 @@ class GeffFormatTest {
     }
 
     @Test
+    void reportsEachArrayItReads() throws IOException {
+        java.util.List<String> told = new java.util.ArrayList<>();
+        TrackImport.read(dir.resolve("reference_v3.geff").toFile(), () -> false, (done, total) -> told.add(done + "/" + total));
+        assertEquals(java.util.List.of("1/5", "2/5", "3/5", "4/5", "5/5"), told);
+    }
+
+    @Test
     void stopsWhenTheUserCancels() {
         assertThrows(IOException.class,
             () -> TrackImport.read(dir.resolve("reference_v3.geff").toFile(), () -> true, null));

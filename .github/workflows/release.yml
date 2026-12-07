@@ -206,6 +206,34 @@ jobs:
           cat "$RUNNER_TEMP/self-check/self-test-report.txt" || true
           if [ "$code" -ne 0 ]; then echo "::error::the installed RIPPLE failed its self-check (exit code $code)"; exit 1; fi
           grep -q "RESULT: every step worked" "$RUNNER_TEMP/self-check/self-test-report.txt"
+          # Two people on one computer: a second account runs the installed RIPPLE at the same time as
+          # this one, each with its own engine, socket and settings in the shared /tmp.
+          sudo useradd -m ripple-other
+          cp -r geff-fixtures/tracksdata.geff /tmp/shared.geff && chmod -R a+rX /tmp/shared.geff
+          env -u XDG_RUNTIME_DIR xvfb-run -n 91 /opt/ripple/bin/RIPPLE --self-test "$RUNNER_TEMP/check-me" > me.log 2>&1 &
+          me=$!
+          sudo -u ripple-other -H env -i HOME=/home/ripple-other PATH=/usr/bin:/bin USER=ripple-other LOGNAME=ripple-other \
+            xvfb-run -n 92 /opt/ripple/bin/RIPPLE --self-test /home/ripple-other/check --import /tmp/shared.geff > other.log 2>&1 &
+          other=$!
+          seen=""
+          while kill -0 $me 2>/dev/null || kill -0 $other 2>/dev/null; do
+            seen="$seen $(ps -eo user:20,args | grep '[t]racking_server' | awk '{print $1}' | sort -u | tr '\n' ' ')"
+            sleep 1
+          done
+          code_me=0; code_other=0
+          wait $me || code_me=$?
+          wait $other || code_other=$?
+          echo "== this account ($(id -un))"; cat "$RUNNER_TEMP/check-me/self-test-report.txt" || tail -30 me.log
+          echo "== ripple-other"; sudo cat /home/ripple-other/check/self-test-report.txt || tail -30 other.log
+          engines="$(echo $seen | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+          echo "tracking engines ran as: $engines"
+          if [ $code_me -ne 0 ] || [ $code_other -ne 0 ]; then echo "::error::a self-check failed with two accounts at once ($code_me, $code_other)"; exit 1; fi
+          grep -q "RESULT: every step worked" "$RUNNER_TEMP/check-me/self-test-report.txt"
+          sudo grep -q "RESULT: every step worked" /home/ripple-other/check/self-test-report.txt
+          case " $engines " in *" $(id -un) "*) ;; *) echo "::error::no engine of this account was seen"; exit 1;; esac
+          case " $engines " in *" ripple-other "*) ;; *) echo "::error::no engine of the second account was seen"; exit 1;; esac
+          echo "Two accounts ran RIPPLE at the same time, each with its own engine, and every step worked for both"
+          sudo userdel -r ripple-other 2>/dev/null || true
           SECONDS=0
           sudo apt-get remove -y ripple > apt-remove.log || { tail -30 apt-remove.log; exit 1; }
           echo "uninstalled in ${SECONDS} s"

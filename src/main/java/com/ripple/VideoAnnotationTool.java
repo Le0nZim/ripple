@@ -17472,8 +17472,9 @@ public class VideoAnnotationTool {
             lastImportAnnotationsDirectory = parent;
             persistChooserDirectories();
         }
+        TrackImport.Format kind;
         try {
-            TrackImport.detect(chosen);
+            kind = TrackImport.detect(chosen);
         } catch (IOException ex) {
             JOptionPane.showMessageDialog(frame, ex.getMessage(), "Import tracks", JOptionPane.INFORMATION_MESSAGE);
             return;
@@ -17497,9 +17498,12 @@ public class VideoAnnotationTool {
         SwingWorker<TrackImport, Void> reader = new SwingWorker<>() {
             @Override
             protected TrackImport doInBackground() throws Exception {
+                // The window with the progress and Cancel appears once the reader reports progress.
                 return TrackImport.read(chosen, monitor::isCanceled, (done, total) -> SwingUtilities.invokeLater(() -> {
-                    monitor.setProgress(Math.min(99, 100 * done / Math.max(1, total)));
-                    monitor.setNote("Frame " + done + " of " + total);
+                    int percent = Math.min(99, 100 * done / Math.max(1, total));
+                    monitor.setProgress(percent);
+                    monitor.setNote(kind == TrackImport.Format.CTC ? "Frame " + done + " of " + total
+                        : kind == TrackImport.Format.GEFF ? "Array " + done + " of " + total : percent + "%");
                 }));
             }
 

@@ -22,6 +22,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TrackImportTest {
 
+    @Test
+    void tablesAndTrackMateFilesReportProgressAndCanBeCancelled() throws IOException {
+        StringBuilder rows = new StringBuilder("TRACK_ID,FRAME,POSITION_X,POSITION_Y\n");
+        for (int f = 0; f < 20000; f++) {
+            rows.append(f % 7).append(',').append(f / 7).append(',').append(f % 97).append(".5,3.25\n");
+        }
+        File table = write("big.csv", rows.toString());
+        List<Integer> told = new java.util.ArrayList<>();
+        TrackImport in = TrackImport.read(table, () -> false, (done, total) -> {
+            assertEquals(1000, (int) total);
+            told.add(done);
+        });
+        assertEquals(20000, in.graph.nodeCount());
+        assertTrue(told.size() > 5 && told.get(told.size() - 1) == 1000, told.toString());
+        for (int i = 1; i < told.size(); i++) {
+            assertTrue(told.get(i) > told.get(i - 1), "progress only grows");
+        }
+        IOException stop = assertThrows(IOException.class, () -> TrackImport.read(table, () -> true, null));
+        assertTrue(stop.getMessage().contains("cancelled"), stop.getMessage());
+
+        File xml = write("tracks.xml", "<?xml version=\"1.0\"?>",
+            "<Tracks nTracks=\"1\" spaceUnits=\"pixel\" frameInterval=\"1.0\" timeUnits=\"frame\">",
+            "<particle nSpots=\"2\"><detection t=\"0\" x=\"1.0\" y=\"2.0\" z=\"0.0\" />",
+            "<detection t=\"1\" x=\"1.5\" y=\"2.5\" z=\"0.0\" /></particle></Tracks>");
+        List<Integer> toldXml = new java.util.ArrayList<>();
+        assertEquals(2, TrackImport.read(xml, () -> false, (done, total) -> toldXml.add(done)).graph.nodeCount());
+        assertEquals(1000, (int) toldXml.get(toldXml.size() - 1));
+        assertThrows(IOException.class, () -> TrackImport.read(xml, () -> true, null));
+    }
+
+    @Test
+    void aTableInLatin1IsStillRead() throws IOException {
+        Path file = dir.resolve("latin1.csv");
+        Files.write(file, "TRACK_ID;FRAME;POSITION_X;POSITION_Y;LABEL\n1;0;1,5;2,5;Zelle \u00e4\n1;1;2,5;3,5;Zelle \u00e4\n"
+            .getBytes(StandardCharsets.ISO_8859_1));
+        assertEquals(2, TrackImport.read(file.toFile(), () -> false, null).graph.nodeCount());
+    }
+
     @TempDir
     Path dir;
 

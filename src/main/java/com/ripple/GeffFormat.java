@@ -124,6 +124,12 @@ final class GeffFormat {
     }
 
     static TrackImport read(File chosen, BooleanSupplier cancelled) throws IOException {
+        return read(chosen, cancelled, null);
+    }
+
+    /** @param progress told (arrays read, arrays to read), or null */
+    static TrackImport read(File chosen, BooleanSupplier cancelled, java.util.function.BiConsumer<Integer, Integer> progress)
+            throws IOException {
         File root = find(chosen);
         if (root == null) {
             throw new IOException(chosen.getName() + " is not a GEFF folder.");
@@ -209,7 +215,9 @@ final class GeffFormat {
                 + "and the positions. RIPPLE needs a time axis and two position axes.");
         }
 
+        int arrays = 5;
         ZarrArray ids = ZarrArray.read(new File(nodes, "ids"));
+        tell(progress, 1, arrays);
         int n = ids.length();
         ZarrArray[] values = new ZarrArray[3];
         boolean[] missing = new boolean[n];
@@ -217,6 +225,7 @@ final class GeffFormat {
         for (int k = 0; k < 3; k++) {
             check(cancelled);
             values[k] = property(props, wanted[k].name, n);
+            tell(progress, 2 + k, arrays);
             ZarrArray gaps = optional(new File(new File(props, wanted[k].name), "missing"), n);
             for (int i = 0; gaps != null && i < n; i++) {
                 missing[i] |= gaps.longAt(i) != 0;
@@ -294,6 +303,8 @@ final class GeffFormat {
         File edges = new File(root, "edges");
         if (ZarrArray.isArray(new File(edges, "ids"))) {
             ZarrArray links = ZarrArray.read(new File(edges, "ids"));
+            tell(progress, arrays, arrays);
+            check(cancelled);
             if (links.length() > 0 && (links.shape.length != 2 || links.shape[1] != 2)) {
                 throw new IOException("The links in " + root.getName() + " are not pairs of detections.");
             }
@@ -349,6 +360,12 @@ final class GeffFormat {
             throw new IOException(root.getName() + " holds no detections with a time and a position.");
         }
         return result;
+    }
+
+    private static void tell(java.util.function.BiConsumer<Integer, Integer> progress, int done, int total) {
+        if (progress != null) {
+            progress.accept(done, total);
+        }
     }
 
     private static void check(BooleanSupplier cancelled) throws IOException {

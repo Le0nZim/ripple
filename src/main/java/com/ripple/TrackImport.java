@@ -176,21 +176,63 @@ final class TrackImport {
      * Reads the tracks of a file or folder in any of the formats.
      *
      * @param cancelled polled while reading; reading stops with an IOException when it returns true
-     * @param progress  told (done, total) by readers that take long, or null
+     * @param progress  told (done, total): frames for the Cell Tracking Challenge format, thousandths of
+     *                  the file for TrackMate files and tables, arrays for GEFF; or null
      */
     static TrackImport read(File chosen, BooleanSupplier cancelled, BiConsumer<Integer, Integer> progress)
             throws IOException {
         Format format = detect(chosen);
         switch (format) {
             case TRACKMATE:
-                return readTrackMate(chosen);
+                return readTrackMate(chosen, cancelled, progress);
             case CTC:
                 return readCtc(chosen.isDirectory() ? ctcTrackFile(chosen) : chosen, cancelled, progress);
             case GEFF:
-                return GeffFormat.read(chosen, cancelled);
+                return GeffFormat.read(chosen, cancelled, progress);
             default:
-                return readTable(chosen);
+                return readTable(chosen, cancelled, progress);
         }
+    }
+
+    /**
+     * A file's stream that tells {@code progress} how much of it was read (in
+     * thousandths) and stops with an IOException when {@code cancelled} says so.
+     */
+    static InputStream watched(File file, BooleanSupplier cancelled, BiConsumer<Integer, Integer> progress)
+            throws IOException {
+        long size = Math.max(1, file.length());
+        return new java.io.FilterInputStream(Files.newInputStream(file.toPath())) {
+            private long read;
+            private int told = -1;
+
+            private void count(long n) throws IOException {
+                if (n > 0) {
+                    read += n;
+                }
+                if (cancelled != null && cancelled.getAsBoolean()) {
+                    throw new IOException("Reading was cancelled.");
+                }
+                int done = (int) Math.min(1000, 1000 * read / size);
+                if (progress != null && done != told) {
+                    told = done;
+                    progress.accept(done, 1000);
+                }
+            }
+
+            @Override
+            public int read() throws IOException {
+                int b = super.read();
+                count(b < 0 ? 0 : 1);
+                return b;
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                int n = super.read(buffer, offset, length);
+                count(n);
+                return n;
+            }
+        };
     }
 
     // ------------------------------------------------------------------
@@ -244,8 +286,13 @@ final class TrackImport {
      * only those are read, and spots that belong to no track are left out.
      */
     static TrackImport readTrackMate(File file) throws IOException {
+        return readTrackMate(file, null, null);
+    }
+
+    static TrackImport readTrackMate(File file, BooleanSupplier cancelled, BiConsumer<Integer, Integer> progress)
+            throws IOException {
         TrackMateHandler handler = new TrackMateHandler();
-        try (InputStream in = Files.newInputStream(file.toPath())) {
+        try (InputStream in = watched(file, cancelled, progress)) {
             SAXParserFactory factory = SAXParserFactory.newInstance();
             // The file comes from outside: no document type, no external entities.
             factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
@@ -456,13 +503,37 @@ final class TrackImport {
      * spaces.
      */
     static TrackImport readTable(File file) throws IOException {
+        return readTable(file, null, null);
+    }
+
+    static TrackImport readTable(File file, BooleanSupplier cancelled, BiConsumer<Integer, Integer> progress)
+            throws IOException {
+        byte[] bytes;
+        try (InputStream in = watched(file, cancelled, progress)) {
+            bytes = in.readAllBytes();
+        }
         List<String> lines;
         try {
-            lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
-        } catch (java.nio.charset.MalformedInputException e) {
-            lines = Files.readAllLines(file.toPath(), StandardCharsets.ISO_8859_1);
+            lines = linesOf(bytes, StandardCharsets.UTF_8);
+        } catch (java.nio.charset.CharacterCodingException e) {
+            lines = linesOf(bytes, StandardCharsets.ISO_8859_1);
         }
         return readTable(lines, file.getName());
+    }
+
+    /** The lines of a text, as Files.readAllLines splits them; a byte that is not in the charset is an error. */
+    private static List<String> linesOf(byte[] bytes, java.nio.charset.Charset charset) throws IOException {
+        java.nio.charset.CharsetDecoder decoder = charset.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(
+                new java.io.InputStreamReader(new java.io.ByteArrayInputStream(bytes), decoder))) {
+            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+                lines.add(line);
+            }
+        }
+        return lines;
     }
 
     static TrackImport readTable(List<String> lines, String name) throws IOException {

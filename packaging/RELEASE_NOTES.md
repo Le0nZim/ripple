@@ -27,8 +27,11 @@ System Settings › Privacy & Security (or run
   people who open the same video in a shared folder no longer remove each other's copy. The
   temporary folder of a RIPPLE that did not close normally is removed the next time RIPPLE
   tracks.
+- **Imports of TrackMate files, tables and GEFF folders show their progress** and can be
+  cancelled, like imports in the Cell Tracking Challenge format.
 - **The self-check also opens a trajectories file and exports in the Cell Tracking Challenge
-  format** (22 steps).
+  format** (22 steps). Before a release, two accounts of one Linux computer run it at the
+  same time on the installed RIPPLE.
 
 ### New in 1.4.0
 
