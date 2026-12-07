@@ -209,6 +209,28 @@ def load_flows_memory_efficient(flows_array):
 FLOW_RAM_HEADROOM = 0.85
 
 
+_DIS_MIN_SIDE = 32
+
+
+def _dis_flow(dis, prev, curr):
+    """DIS optical flow from ``prev`` to ``curr``.
+
+    OpenCV's DIS ends the process (a segmentation fault) on short, wide frames:
+    one side under about 25 px with the other 64 px or more. Such frames are
+    padded to 32 px by repeating their edge, and the flow is cut back to the
+    frame. Other frames are computed as they are.
+    """
+    h, w = prev.shape[:2]
+    pad_h = max(0, _DIS_MIN_SIDE - h)
+    pad_w = max(0, _DIS_MIN_SIDE - w)
+    if not (pad_h or pad_w) or max(h, w) < 64:
+        return dis.calc(prev, curr, None)
+    import cv2
+    a = cv2.copyMakeBorder(prev, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
+    b = cv2.copyMakeBorder(curr, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE)
+    return dis.calc(a, b, None)[:h, :w]
+
+
 class UserFacingError(Exception):
     """An error whose message is written for the person using RIPPLE."""
 
@@ -436,7 +458,7 @@ class MemoryMappedVideoAccessor:
                     self._tiff.close()
                     self._tiff = None
                     
-                    vol = tifffile.imread(self.video_path)
+                    vol = video_batch.read_tiff_stack(self.video_path)
                     if vol.ndim == 4:
                         vol = np.mean(vol[..., :3], axis=-1)
                     self._video_array = vol.astype(np.float32)
@@ -456,7 +478,7 @@ class MemoryMappedVideoAccessor:
                 if self._tiff:
                     self._tiff.close()
                     self._tiff = None
-                vol = tifffile.imread(self.video_path)
+                vol = video_batch.read_tiff_stack(self.video_path)
                 if vol.ndim == 4:
                     vol = np.mean(vol[..., :3], axis=-1)
                 self._video_array = vol.astype(np.float32)
@@ -1630,7 +1652,7 @@ class TrackingServer:
                 break
         
         # Search for files matching pattern: videoname_method[_params]_optical_flow.npz
-        pattern = os.path.join(directory, f"{video_name}_{method}*_optical_flow.npz")
+        pattern = os.path.join(glob.escape(directory), f"{glob.escape(video_name)}_{method}*_optical_flow.npz")
         matching_files = glob.glob(pattern)
         
         if not matching_files:
@@ -1859,14 +1881,15 @@ class TrackingServer:
         """Handle a client connection."""
         try:
             # Receive request (format: JSON with newline delimiter)
-            data = b""
+            chunks = []
             while True:
-                chunk = conn.recv(4096)
+                chunk = conn.recv(65536)
                 if not chunk:
                     break
-                data += chunk
-                if b"\n" in data:
+                chunks.append(chunk)
+                if b"\n" in chunk:
                     break
+            data = b"".join(chunks)
             
             if not data:
                 return
@@ -2067,7 +2090,9 @@ class TrackingServer:
         self.flow_cache.clear()
         self.video_metadata.clear()
         self._current_video_path = None
-        # RIPTIDE's cache holds the old flow and keeps the old video file open.
+        # RIPTIDE's cache holds the old flow, and both it and the Blob-Assisted style
+        # keep the old video file open (which also stops its deletion on Windows).
+        self._clear_video_accessor_cache()
         self._release_riptide_context()
         gc.collect()
         if HAS_PSUTIL:
@@ -2082,6 +2107,7 @@ class TrackingServer:
         self.flow_cache.clear()
         self.video_metadata.clear()
         # RIPTIDE's cache holds the flow too; the next flow would not be built on it anyway.
+        self._clear_video_accessor_cache()
         self._release_riptide_context()
         gc.collect()
         return {"status": "ok", "message": f"Cleared {freed:.0f} MB flow cache", "flow_cache_freed_mb": freed}
@@ -2108,10 +2134,11 @@ class TrackingServer:
         # Check for cancellation before starting
         self._check_cancelled("Video compression")
 
-        input_path = request.get("input_path")
-        output_path = request.get("output_path")
-        target_width = request.get("target_width")
-        target_height = request.get("target_height")
+        # The GUI's command line calls them --input, --output, --width and --height.
+        input_path = request.get("input_path") or request.get("input")
+        output_path = request.get("output_path") or request.get("output")
+        target_width = request.get("target_width") or request.get("width")
+        target_height = request.get("target_height") or request.get("height")
         
         if not input_path or not output_path:
             return {"status": "error", "message": "Missing input_path or output_path"}
@@ -2142,6 +2169,8 @@ class TrackingServer:
                     video_path_str, output_path, target_width, target_height, start_time
                 )
                 
+        except OperationCancelledError:
+            raise
         except Exception as e:
             print(f"[ERROR] Compression failed: {e}")
             import traceback
@@ -2152,15 +2181,16 @@ class TrackingServer:
         """Compress TIFF frame-by-frame to avoid loading entire video into memory."""
         import cv2
         
-        with tifffile.TiffFile(input_path) as tif:
-            n_frames = len(tif.pages)
+        # The frame reader counts frames as the GUI does (ImageJ stores stacks over
+        # 4 GB in a single directory) and reads compressed pages.
+        with video_batch.TiffFrameReader(input_path) as reader:
+            n_frames = reader.num_frames
             if n_frames == 0:
                 return {"status": "error", "message": "No frames found in TIFF"}
             
-            # Get info from first frame
-            first_page = tif.pages[0]
-            original_shape = first_page.shape
-            original_dtype = first_page.dtype
+            first = reader.read(0)
+            original_shape = first.shape
+            original_dtype = first.dtype
             H, W = original_shape[:2]
             
             # Check if it's RGB
@@ -2176,7 +2206,7 @@ class TrackingServer:
                 if i % 10 == 0:
                     self._check_cancelled("Video compression")
                 # Read single frame
-                frame = tif.pages[i].asarray()
+                frame = first if i == 0 else reader.read(i)
                 
                 # Handle RGB -> grayscale if needed
                 if is_rgb or (frame.ndim == 3 and frame.shape[-1] in (3, 4)):
@@ -2567,7 +2597,7 @@ class TrackingServer:
                 else:
                     small1, small2 = prev_frame, curr_frame
 
-                flow_small = dis.calc(small1, small2, None)
+                flow_small = _dis_flow(dis, small1, small2)
                 if DS > 1:
                     flow_small *= DS
                 flows_np[t] = flow_small
@@ -2790,7 +2820,7 @@ class TrackingServer:
             for t in range(num_flow_frames):
                 self._check_cancelled("DIS Ultrafast flow computation")
                 curr_frame = get_frame_gray(clip_start + t + 1)
-                flows_np[t] = dis.calc(prev_frame, curr_frame, None)
+                flows_np[t] = _dis_flow(dis, prev_frame, curr_frame)
                 prev_frame = curr_frame
                 if (t + 1) % 50 == 0 or t == num_flow_frames - 1:
                     print(f"  DIS Ultrafast: {t + 1}/{num_flow_frames} frames processed")

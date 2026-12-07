@@ -90,11 +90,22 @@ final class ActivityStats {
         return tracks.computeIfAbsent(track, TrackRow::new);
     }
 
-    static ActivityStats compute(List<JSONObject> events, long[] pointerMs, long idleMs) {
+    static ActivityStats compute(List<JSONObject> allEvents, long[] pointerMs, long idleMs) {
+        // The numbers describe the video that is open: Track1 of an earlier video
+        // of the same session is another track, and its frames are other frames.
+        int from = 0;
+        for (int i = 0; i < allEvents.size(); i++) {
+            if (AnnotationEvents.Type.VIDEO_OPENED.equals(allEvents.get(i).optString("type"))) {
+                from = i;
+            }
+        }
+        List<JSONObject> events = allEvents.subList(from, allEvents.size());
+        long since = events.isEmpty() ? 0 : Math.round(events.get(0).optDouble("t_ms", 0));
         ActivityStats s = new ActivityStats();
         s.idleLimitMs = idleMs;
         s.events = events.size();
-        long[] pointer = pointerMs == null ? new long[0] : pointerMs;
+        long[] pointer = pointerMs == null ? new long[0]
+            : from == 0 ? pointerMs : Arrays.stream(pointerMs).filter(t -> t >= since).toArray();
 
         // When RIPPLE was not the active window.
         List<long[]> away = new ArrayList<>();
@@ -112,7 +123,12 @@ final class ActivityStats {
                     lostAt = -1;
                 }
             }
-            selected.put(t, state(e).optString("track", ""));
+            // The state of an event is the one before it: a selection takes effect with its own event.
+            String track = state(e).optString("track", "");
+            if (AnnotationEvents.Type.TRACK_SELECTED.equals(e.optString("type")) && data(e).has("track")) {
+                track = data(e).optString("track", track);
+            }
+            selected.put(t, track);
         }
         if (lostAt >= 0) {
             away.add(new long[]{lostAt, Long.MAX_VALUE});

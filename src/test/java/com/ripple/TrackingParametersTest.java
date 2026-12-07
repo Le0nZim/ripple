@@ -63,6 +63,39 @@ class TrackingParametersTest {
     }
 
     @Test
+    void anInstalledCopyMovesTheUsersOwnSettingsNotTheShippedOnes() {
+        java.util.Properties shipped = new java.util.Properties();
+        shipped.setProperty("correction.method", "riptide");
+        shipped.setProperty(TrackingParameters.KEY_CORRECTION_METHOD_DEFAULT_OF, TrackingParameters.RIPTIDE_DEFAULT_RELEASE);
+        shipped.setProperty("flow.method", "dis");
+
+        // Settings saved by 1.2.1: Full-Blend was the default, and there is no mark.
+        java.util.Properties old = new java.util.Properties();
+        old.setProperty("correction.method", "full_blend");
+        java.util.Properties merged = TrackingParameters.overShippedSettings(shipped, old);
+        assertEquals("dis", merged.getProperty("flow.method"), "shipped settings fill what the user's file lacks");
+        assertTrue(TrackingParameters.migrateCorrectionMethod(merged), "the shipped mark must not hide the user's old file");
+        assertEquals("riptide", merged.getProperty("correction.method"));
+
+        // Settings saved by 1.3.0 from an installer carry the 1.3.0 mark with the old style.
+        java.util.Properties stale = new java.util.Properties();
+        stale.setProperty("correction.method", "full_blend");
+        stale.setProperty(TrackingParameters.KEY_CORRECTION_METHOD_DEFAULT_OF, "1.3.0");
+        merged = TrackingParameters.overShippedSettings(shipped, stale);
+        assertTrue(TrackingParameters.migrateCorrectionMethod(merged));
+        assertEquals("riptide", merged.getProperty("correction.method"));
+
+        // A style chosen after the move is kept, and a first start has nothing to move.
+        java.util.Properties chosen = new java.util.Properties();
+        chosen.setProperty("correction.method", "full_blend");
+        chosen.setProperty(TrackingParameters.KEY_CORRECTION_METHOD_DEFAULT_OF, TrackingParameters.RIPTIDE_DEFAULT_RELEASE);
+        merged = TrackingParameters.overShippedSettings(shipped, chosen);
+        assertFalse(TrackingParameters.migrateCorrectionMethod(merged));
+        assertEquals("full_blend", merged.getProperty("correction.method"));
+        assertFalse(TrackingParameters.migrateCorrectionMethod(TrackingParameters.overShippedSettings(shipped, null)));
+    }
+
+    @Test
     void readsSuggestedFrameFromServerReply() {
         assertEquals(42, TrackingParameters.suggestedFrame(
             new org.json.JSONObject("{\"status\":\"ok\",\"suggested_frame\":42}")));

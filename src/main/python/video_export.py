@@ -415,9 +415,9 @@ def draw_tracks_on_frame(
     output = frame.copy()
     
     for track_id, track_points in tracks.items():
-        color = colors.get(track_id, (255, 255, 255))
-        # OpenCV uses BGR, convert from RGB
-        bgr_color = (color[2], color[1], color[0])
+        # The frame is RGB here (it is converted for the video writer later), so the
+        # track is drawn in its RGB colour as given.
+        color = tuple(int(c) for c in colors.get(track_id, (255, 255, 255))[:3])
         
         # Get frames for this track up to current frame
         if persistent_trails:
@@ -448,7 +448,7 @@ def draw_tracks_on_frame(
                     alpha = 1.0
                 
                 # Apply alpha by blending color
-                faded_color = tuple(int(c * alpha) for c in bgr_color)
+                faded_color = tuple(int(c * alpha) for c in color)
                 
                 cv2.line(output, pt1, pt2, faded_color, trail_thickness, cv2.LINE_AA)
         
@@ -457,7 +457,7 @@ def draw_tracks_on_frame(
             cx, cy = track_points[current_frame]
             
             # Draw filled circle with outline
-            cv2.circle(output, (cx, cy), point_size, bgr_color, -1, cv2.LINE_AA)
+            cv2.circle(output, (cx, cy), point_size, color, -1, cv2.LINE_AA)
             # White outline for visibility
             cv2.circle(output, (cx, cy), point_size, (255, 255, 255), 1, cv2.LINE_AA)
     

@@ -265,50 +265,97 @@ public final class TrackMeasurements {
         if (limit <= 0) {
             return out;
         }
-        for (int a = 0; a < ids.size(); a++) {
-            Map<Integer, Point> ta = tracks.get(ids.get(a));
-            if (ta == null || ta.isEmpty()) {
+        // Comparing every pair of tracks takes minutes with thousands of tracks.
+        // A grid with cells of the limit's size gives, frame by frame, the pairs
+        // that come within the limit at all; only those are examined.
+        Map<Integer, Map<Long, List<Integer>>> grids = new java.util.HashMap<>();
+        for (int i = 0; i < ids.size(); i++) {
+            Map<Integer, Point> points = tracks.get(ids.get(i));
+            if (points == null) {
                 continue;
             }
-            Set<Integer> ha = hidden == null ? null : hidden.get(ids.get(a));
-            for (int b = a + 1; b < ids.size(); b++) {
-                Map<Integer, Point> tb = tracks.get(ids.get(b));
-                if (tb == null || tb.isEmpty()) {
+            Set<Integer> hide = hidden == null ? null : hidden.get(ids.get(i));
+            for (Map.Entry<Integer, Point> e : points.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null || (hide != null && hide.contains(e.getKey()))) {
                     continue;
                 }
-                Set<Integer> hb = hidden == null ? null : hidden.get(ids.get(b));
-                int[] frames = ta.keySet().stream().filter(tb::containsKey)
-                    .filter(f -> (ha == null || !ha.contains(f)) && (hb == null || !hb.contains(f)))
-                    .mapToInt(Integer::intValue).sorted().toArray();
-                int runStart = -1;
-                int runLength = 0;
-                double closest = Double.MAX_VALUE;
-                int last = Integer.MIN_VALUE;
-                for (int f : frames) {
-                    double d = distance(ta.get(f), tb.get(f), scaleX, scaleY);
-                    boolean close = d < limit;
-                    if (close && runLength > 0 && f == last + 1) {
-                        runLength++;
-                        closest = Math.min(closest, d);
-                    } else {
-                        if (runLength > 0) {
-                            out.add(closeIssue(ids.get(a), ids.get(b), runStart, runLength, closest));
-                            runLength = 0;
-                        }
-                        if (close) {
-                            runStart = f;
-                            runLength = 1;
-                            closest = d;
+                long cell = cellOf(e.getValue(), scaleX, scaleY, limit, 0, 0);
+                grids.computeIfAbsent(e.getKey(), k -> new java.util.HashMap<>())
+                    .computeIfAbsent(cell, k -> new ArrayList<>()).add(i);
+            }
+        }
+        java.util.TreeSet<Long> pairs = new java.util.TreeSet<>();
+        long n = ids.size();
+        for (Map.Entry<Integer, Map<Long, List<Integer>>> frame : grids.entrySet()) {
+            for (Map.Entry<Long, List<Integer>> cell : frame.getValue().entrySet()) {
+                for (int i : cell.getValue()) {
+                    Point p = tracks.get(ids.get(i)).get(frame.getKey());
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dx = -1; dx <= 1; dx++) {
+                            List<Integer> near = frame.getValue().get(cellOf(p, scaleX, scaleY, limit, dx, dy));
+                            if (near == null) {
+                                continue;
+                            }
+                            for (int j : near) {
+                                if (j > i && distance(p, tracks.get(ids.get(j)).get(frame.getKey()), scaleX, scaleY) < limit) {
+                                    pairs.add(i * n + j);
+                                }
+                            }
                         }
                     }
-                    last = f;
-                }
-                if (runLength > 0) {
-                    out.add(closeIssue(ids.get(a), ids.get(b), runStart, runLength, closest));
                 }
             }
         }
+        for (long pair : pairs) {
+            closeRuns(ids.get((int) (pair / n)), ids.get((int) (pair % n)), tracks, hidden, scaleX, scaleY, limit, out);
+        }
         return out;
+    }
+
+    /** Grid cell of a point, moved by (dx, dy) cells, as one number. */
+    private static long cellOf(Point p, double scaleX, double scaleY, double limit, int dx, int dy) {
+        long cx = (long) Math.floor(p.x * scaleX / limit) + dx;
+        long cy = (long) Math.floor(p.y * scaleY / limit) + dy;
+        return cx * 4_000_003L + cy;
+    }
+
+    /** The stretches of frames on which two tracks are closer than the limit. */
+    private static void closeRuns(String idA, String idB, Map<String, Map<Integer, Point>> tracks,
+                                  Map<String, Set<Integer>> hidden, double scaleX, double scaleY, double limit,
+                                  List<Issue> out) {
+        Map<Integer, Point> ta = tracks.get(idA);
+        Map<Integer, Point> tb = tracks.get(idB);
+        Set<Integer> ha = hidden == null ? null : hidden.get(idA);
+        Set<Integer> hb = hidden == null ? null : hidden.get(idB);
+        int[] frames = ta.keySet().stream().filter(tb::containsKey)
+            .filter(f -> (ha == null || !ha.contains(f)) && (hb == null || !hb.contains(f)))
+            .mapToInt(Integer::intValue).sorted().toArray();
+        int runStart = -1;
+        int runLength = 0;
+        double closest = Double.MAX_VALUE;
+        int last = Integer.MIN_VALUE;
+        for (int f : frames) {
+            double d = distance(ta.get(f), tb.get(f), scaleX, scaleY);
+            boolean close = d < limit;
+            if (close && runLength > 0 && f == last + 1) {
+                runLength++;
+                closest = Math.min(closest, d);
+            } else {
+                if (runLength > 0) {
+                    out.add(closeIssue(idA, idB, runStart, runLength, closest));
+                    runLength = 0;
+                }
+                if (close) {
+                    runStart = f;
+                    runLength = 1;
+                    closest = d;
+                }
+            }
+            last = f;
+        }
+        if (runLength > 0) {
+            out.add(closeIssue(idA, idB, runStart, runLength, closest));
+        }
     }
 
     private static Issue closeIssue(String a, String b, int start, int length, double closest) {

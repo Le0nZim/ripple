@@ -289,7 +289,7 @@ public final class VideoBatchPlan {
         int w = Math.max(1, width);
         int h = Math.max(1, height);
         // Only DIS stores flow downsampled; anything else is full resolution.
-        String normalized = method == null ? "" : method.toLowerCase();
+        String normalized = method == null ? "" : method.toLowerCase(java.util.Locale.ROOT);
         if ("dis".equals(normalized)) {
             int ds = Math.max(1, disDownsample);
             w = Math.max(1, w / ds);

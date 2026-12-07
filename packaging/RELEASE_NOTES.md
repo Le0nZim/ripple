@@ -15,6 +15,48 @@ System Settings › Privacy & Security (or run
 `xattr -dr com.apple.quarantine /Applications/RIPPLE.app`). On Linux:
 `sudo apt install ./RIPPLE-Linux-x64.deb`.
 
+### New in 1.4.0
+
+- **Correct the tracks of any tracker.** File › Import tracks from another tracker now reads
+  TrackMate files (`.xml`, with divisions), Cell Tracking Challenge results (`res_track.txt`
+  with its label images, as HOCT writes with `-f ctc`) and tables (`.csv`) from TrackMate,
+  trackpy, btrack, ilastik, napari and Motile Tracker. RIPPLE converts positions to pixels (it
+  asks for the pixel size of a table in micrometres), recognises frames counted from 1, and
+  warns when the tracks do not fit the open video. A click on an imported track corrects that
+  frame at once, without optical flow and without a question.
+- **Divisions for any object, also into three or more.** Divide on a track that already divides
+  adds one more daughter. A division made by clicking the daughters is one undo step. Join,
+  Swap and Divide list the nearest tracks first, with the frame each starts on and its distance.
+- **Fixed: a saved annotation file could be replaced and deleted.** Each tracking request wrote
+  its result to `<video>_annotations.json` in the video's folder, the name Save proposes, and
+  removed it afterwards. Results now go through RIPPLE's own temporary folder, which also
+  makes tracking work for videos in read-only folders.
+- **Fixed: copies installed with an installer stayed on Full-Blend.** Settings saved by 1.2.x
+  now move to RIPTIDE as the 1.3.0 notes said. This release moves saved settings once more, so
+  choose Full-Blend (legacy) again if you had picked it on purpose.
+- **Fixed in saving and importing.** A save that fails (a full disk) no longer destroys the
+  previous file, and a CSV save reports the failure. An import that cannot be read leaves your
+  tracks as they were, and Ctrl+Z undoes an import. In a video split into clips, an import no
+  longer overwrites the tracks of the other clips, and the whole-video save keeps hidden
+  frames, frame ranges, completion and time of every clip. Opening another video no longer
+  carries labels, notes and hidden frames over to its tracks.
+- **Fixed in the track tools.** Swap between tracks without frames on both sides, Join of a
+  track that divides, and Divide with a completed track no longer leave inconsistent tracks. A
+  trimmed mother or daughter can be extended again up to its division. Marking a track
+  complete is saved and can be undone. Keyboard shortcuts no longer act while a dialog or a
+  text field has the focus (Ctrl+Z while a track was computed could bring back a deleted
+  track, and Backspace in a file dialog deleted a point).
+- **Fixed in the tracking engine.** LZW- and JPEG-compressed TIFF stacks are read. Videos whose
+  names look like numbers (`007.tif`) can be corrected. Very short, wide frames no longer stop
+  the engine. Exported videos draw the tracks in their own colours (red and blue were swapped).
+  Fiji hyperstacks have one frame per plane, as RIPPLE shows them. After the engine restarts,
+  RIPPLE loads the optical flow again with your settings.
+- **Fixed elsewhere.** Check tracks for problems is fast with thousands of tracks and checks
+  the tracks as they are when you click Check again. Annotation activity shows the open video
+  only, and counts the time after selecting a track for that track. A scale with pixels that
+  are not square is not applied. Three help pages show their tables again. The website no
+  longer offers the Apple Silicon installer to Intel Macs in Safari and Firefox.
+
 ### New in 1.3.0
 
 - **RIPTIDE is the default correction style.** From each of your clicks it follows the optical

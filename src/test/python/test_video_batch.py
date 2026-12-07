@@ -72,6 +72,37 @@ class VideoBatchHelpersTest(unittest.TestCase):
                 self.assertEqual("pages", reader.mode)
                 np.testing.assert_array_equal(stack[1:4], reader.read_range(1, 3))
 
+    def test_lzw_stack_is_read_without_the_imagecodecs_package(self):
+        import tempfile
+
+        import cv2
+        import numpy as np
+
+        stack = (np.arange(4 * 12 * 16) % 251).astype(np.uint8).reshape(4, 12, 16)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "lzw.tif")
+            self.assertTrue(cv2.imwritemulti(path, list(stack)))  # OpenCV writes LZW
+            with video_batch.TiffFrameReader(path) as reader:
+                self.assertEqual((4, 12, 16), (reader.num_frames, reader.height, reader.width))
+                np.testing.assert_array_equal(stack[2], reader.read(2))
+                np.testing.assert_array_equal(stack[1:3], reader.read_range(1, 2))
+                np.testing.assert_array_equal(stack[3, 2:5, 4:9], reader.read_window(3, 2, 5, 4, 9))
+            np.testing.assert_array_equal(stack, video_batch.read_tiff_stack(path))
+
+    def test_hyperstack_has_one_frame_per_plane_and_the_image_size_of_a_plane(self):
+        import tempfile
+
+        import numpy as np
+        import tifffile
+
+        stack = np.arange(6 * 2 * 10 * 14, dtype=np.uint8).reshape(6, 2, 10, 14)  # time, channel, y, x
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "hyper.tif")
+            tifffile.imwrite(path, stack, imagej=True, metadata={"axes": "TCYX"})
+            with video_batch.TiffFrameReader(path) as reader:
+                self.assertEqual((12, 10, 14), (reader.num_frames, reader.height, reader.width))
+                np.testing.assert_array_equal(stack[2, 1], reader.read(5))
+
     def test_read_window_reads_part_of_a_frame(self):
         import tempfile
         from unittest.mock import patch

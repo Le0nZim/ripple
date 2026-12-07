@@ -42,11 +42,19 @@
     if (/Win/i.test(platform) || /Windows/i.test(ua)) {
       recommend("windows");
     } else if (/Mac/i.test(platform) || /Macintosh/i.test(ua)) {
-      recommend("mac-arm");  // most Macs sold since 2021; refined below where the browser says
+      // Safari and Firefox do not say whether a Mac has an Apple or an Intel chip, and the
+      // wrong installer does not run: offer both until the browser says which one it is.
+      var primary = document.getElementById("primary-download");
+      if (primary) {
+        primary.href = "#download";
+        primary.textContent = "Download for Mac";
+      }
       if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
         navigator.userAgentData.getHighEntropyValues(["architecture"]).then(function (v) {
           if (v.architecture === "x86") {
             recommend("mac-intel");
+          } else if (v.architecture === "arm") {
+            recommend("mac-arm");
           }
         }).catch(function () {});
       }
@@ -717,7 +725,7 @@
         }
       }
       var li = document.createElement("li");
-      li.innerHTML = '<i style="--c:' + COLORS[k] + '"></i><span>Track ' + (k + 1) + '</span><b>' +
+      li.innerHTML = '<i style="--c:' + COLORS[k] + '"></i><span>Track ' + (k + 1) + '</span> <b>' +
         (length * um).toFixed(1) + ' µm</b>';
       list.appendChild(li);
     });

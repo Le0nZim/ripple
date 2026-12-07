@@ -144,12 +144,13 @@
           <p>The 20 videos were 4 of RIPPLE's recordings (jellyfish, neurons and sperm), 12 sequences of 6 cell types
             from the <a href="https://celltrackingchallenge.net/">Cell Tracking Challenge</a> and 4 synthetic scenes
             with exact ground truth.</p>
-          <p>A track reached an accuracy of 0.90 with 12.8 corrections on average instead of 17.1, which is 25% fewer.
+          <p>A track reached an accuracy of 0.90 with 12.8 corrections on average instead of 17.1, which is 25% fewer
+            (a track that did not reach it in 30 corrections counts as 31).
             On the recordings of pinned jellyfish and of jellyfish neurons, the median track reached it with no
             correction; Full-Blend needed 21 and 4.</p>
           <p>An update took about as long as with Full-Blend: a median of 69 ms against 63 ms. RIPTIDE gave no gain on
-            points on beating sperm flagella, and on large cells that change shape it was as accurate as
-            Full-Blend.</p>
+            points on beating sperm flagella, and on large cells that change shape it was about as accurate as
+            Full-Blend (within 0.01).</p>
           <p>The <a href="https://github.com/Le0nZim/ripple#-riptide">README</a> describes how RIPTIDE works, the full
             results and the papers it builds on.</p>
         </div>
@@ -192,10 +193,10 @@
               loading="lazy" width="1320" height="243">
           </article>
           <article class="tour-step" data-panel="4">
-            <h3>Cell divisions take one step.</h3>
-            <p>Select the mother's track on the first frame with two daughter cells and press D. The mother's track
-              ends there, and you click the two daughters. These HeLa cells are the Cell Tracking Challenge's ground
-              truth, imported in its format, with each daughter marked with its mother.</p>
+            <h3>A division takes one step.</h3>
+            <p>When an object divides, select the mother's track on the first frame with two daughters and press D.
+              The mother's track ends there, and you click the two daughters. These HeLa cells are the Cell Tracking
+              Challenge's ground truth, imported in its format, with each daughter marked with its mother.</p>
             <img class="tour-inline" src="img/app-lineage.png" alt="Imported HeLa cell tracks; the track list shows which tracks divide and which come from them"
               loading="lazy" width="1360" height="820">
           </article>
@@ -299,12 +300,12 @@
     <dl class="facts">
       <div><dt>Long videos are split into clips.</dt><dd>A video too large for memory is split into clips. Tracks
             continue from clip to clip, and RIPPLE joins them when you export.</dd></div>
-          <div><dt>Cell divisions take one step.</dt><dd>Select the mother's track on the first frame with two daughter
-            cells and press <kbd>D</kbd>. Saved files, TrackMate exports and Cell Tracking Challenge exports keep the
-            lineage.</dd></div>
-          <div><dt>You can correct another tracker's tracks.</dt><dd>RIPPLE imports the Cell Tracking Challenge format
-            that HOCT and most cell trackers write, and CSV files such as TrackMate's spot table. You then fix the
-            tracks with clicks, Split, Join and Swap instead of creating them.</dd></div>
+          <div><dt>A division takes one step.</dt><dd>When a cell, a nucleus or a droplet divides, select the mother's
+            track on the first frame with two daughters and press <kbd>D</kbd>. Saved files, TrackMate exports and
+            Cell Tracking Challenge exports keep the lineage.</dd></div>
+          <div><dt>You can correct another tracker's tracks.</dt><dd>RIPPLE imports TrackMate files, Cell Tracking
+            Challenge results (as HOCT writes them) and tables from trackpy, btrack, ilastik and napari. You then fix
+            the tracks with clicks, Split, Join and Swap instead of creating them.</dd></div>
       <div><dt>Keys take you to the frames to check.</dt><dd><kbd>N</kbd> and <kbd>P</kbd> jump through gaps, hidden
             stretches and other problems, <kbd>[</kbd>&nbsp;and&nbsp;<kbd>]</kbd> step through the anchors of the
             selected track, and <kbd>G</kbd> goes to the frame RIPTIDE suggests checking.</dd></div>

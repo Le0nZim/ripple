@@ -34,8 +34,13 @@ public final class TrackingParameters {
      * user's settings were last moved to (see {@link #migrateCorrectionMethod}).
      */
     public static final String KEY_CORRECTION_METHOD_DEFAULT_OF = "correction.method.default.of";
-    /** Release that made RIPTIDE the default style. */
-    public static final String RIPTIDE_DEFAULT_RELEASE = "1.3.0";
+    /**
+     * Release whose default style (RIPTIDE) saved settings are moved to. RIPTIDE
+     * became the default in 1.3.0, but copies installed with an installer read
+     * this mark from the settings shipped with the program and kept Full-Blend,
+     * so 1.4.0 moves saved settings once more.
+     */
+    public static final String RIPTIDE_DEFAULT_RELEASE = "1.4.0";
 
     private TrackingParameters() {
     }
@@ -101,6 +106,24 @@ public final class TrackingParameters {
         }
         config.setProperty(KEY_CORRECTION_METHOD_DEFAULT_OF, RIPTIDE_DEFAULT_RELEASE);
         return true;
+    }
+
+    /**
+     * The settings of an installed copy: the user's own file over the settings
+     * shipped with the program. Whether the correction style was already moved
+     * to the current default is read from the user's file only; the shipped
+     * settings always carry the mark of their own release.
+     */
+    public static java.util.Properties overShippedSettings(java.util.Properties shipped, java.util.Properties user) {
+        java.util.Properties merged = new java.util.Properties();
+        if (shipped != null) {
+            merged.putAll(shipped);
+        }
+        if (user != null) {
+            merged.remove(KEY_CORRECTION_METHOD_DEFAULT_OF);
+            merged.putAll(user);
+        }
+        return merged;
     }
 
     private static final Pattern SUGGESTED_FRAME = Pattern.compile("\"suggested_frame\"\\s*:\\s*(\\d+)");

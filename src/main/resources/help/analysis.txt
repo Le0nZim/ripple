@@ -25,6 +25,7 @@ exports. Without it, distances are in pixels and times in frames.
 TRACK STATISTICS
 
 Tools > Track statistics (or right-click a track) measures every track:
+
 Points  frames that have a position
 Visible  frames where the object is not hidden
 First frame, Last frame  where the track starts and ends
@@ -44,6 +45,7 @@ statistics cover the whole video (all clips).
 CHECK TRACKS FOR PROBLEMS
 
 Tools > Check tracks for problems lists frames worth a second look:
+
 Jump  a step much longer than the track's usual step (by default over
   5 times its median step and at least 5 px): the track may have
   slipped to another object.

@@ -46,6 +46,11 @@ final class TableFormat {
         if (a != 0 && (a < 0.001 || a >= 1e7)) {
             return String.format(Locale.ROOT, "%.3g", v);
         }
+        if (a != 0 && a < 0.5 * Math.pow(10, -decimals)) {
+            // The column's decimals would show this value as 0: show two digits of it.
+            int digits = (int) Math.ceil(-Math.log10(a)) + 1;
+            return String.format(Locale.ROOT, "%." + Math.min(digits, 4) + "f", v);
+        }
         return String.format(Locale.ROOT, "%." + decimals + "f", v);
     }
 

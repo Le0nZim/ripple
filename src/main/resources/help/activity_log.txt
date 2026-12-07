@@ -53,11 +53,13 @@ WHERE THE FILES ARE
 
 Open log folder (in Tools > Annotation activity) opens it. One folder
 per annotator ID, and in it one folder per session:
+
 Windows  %LOCALAPPDATA%\RIPPLE\activity
 macOS  ~/Library/Application Support/RIPPLE/activity
 Linux  ~/.local/share/ripple/activity
 
 Each session folder holds:
+
 session.json  annotator ID, experience, RIPPLE version, screen size
   and settings; totals when the session ends
 events.jsonl  one action per line: seq (1, 2, 3, ...), t_ms (time

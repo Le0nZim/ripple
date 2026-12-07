@@ -188,7 +188,7 @@ public final class VideoBatchManifest {
         if (parent != null) {
             parent.mkdirs();
         }
-        Files.write(file.toPath(), toJson().toString(2).getBytes(StandardCharsets.UTF_8));
+        SafeFiles.write(file, toJson().toString(2).getBytes(StandardCharsets.UTF_8));
     }
 
     public static VideoBatchManifest load(File file) throws Exception {

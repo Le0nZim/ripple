@@ -23,14 +23,15 @@ import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
 
 /**
- * Tracks in the Cell Tracking Challenge (CTC) format, which HOCT and most cell
- * trackers write: a text file with one line per track, {@code L B E P} (label,
- * first frame, last frame, and the label of the mother or 0), next to one 16-bit
- * label image per frame in which every pixel of a cell holds its track's label.
+ * Tracks in the Cell Tracking Challenge (CTC) format, which most trackers that
+ * segment their objects can write: a text file with one line per track,
+ * {@code L B E P} (label, first frame, last frame, and the label of the parent
+ * or 0), next to one 16-bit label image per frame in which every pixel of an
+ * object holds its track's label.
  * Results use {@code res_track.txt} with {@code mask000.tif ...}; ground truth uses
  * {@code man_track.txt} with {@code man_track000.tif ...}.
  *
- * Reading gives each track the centroid of its cell on every frame. Writing gives
+ * Reading gives each track the centroid of its object on every frame. Writing gives
  * {@code man_track.txt} and one marker image per frame with a small disc at each
  * point, the format of the challenge's tracking ground truth.
  */
@@ -135,13 +136,44 @@ final class CtcFormat {
      */
     static Map<Integer, Track> read(File trackFile, BooleanSupplier cancelled,
                                     java.util.function.BiConsumer<Integer, Integer> progress) throws IOException {
-        List<Entry> entries = parseTrackFile(Files.readAllLines(trackFile.toPath(), StandardCharsets.UTF_8));
+        return readDataset(trackFile, cancelled, progress).tracks;
+    }
+
+    /** The tracks of a track file with what its label images say about the video. */
+    static final class Dataset {
+        final Map<Integer, Track> tracks = new LinkedHashMap<>();
+        /** Size of the label images in pixels. */
+        int width;
+        int height;
+        /** Frames between the first and the last track frame that have no label image. */
+        int missingFrames;
+    }
+
+    /**
+     * Reads a track file and the label images next to it.
+     *
+     * @param cancelled polled between frames; reading stops with an IOException when it returns true
+     * @param progress  told (frames read, frames in total) after each label image, or null
+     */
+    static Dataset readDataset(File trackFile, BooleanSupplier cancelled,
+                               java.util.function.BiConsumer<Integer, Integer> progress) throws IOException {
+        List<String> lines;
+        try {
+            lines = Files.readAllLines(trackFile.toPath(), StandardCharsets.UTF_8);
+        } catch (java.nio.charset.MalformedInputException e) {
+            throw new IOException(trackFile.getName() + " is not a text file.");
+        }
+        if (!lines.isEmpty() && lines.get(0).startsWith("\uFEFF")) {
+            lines.set(0, lines.get(0).substring(1));
+        }
+        List<Entry> entries = parseTrackFile(lines);
         File folder = trackFile.getAbsoluteFile().getParentFile();
         String prefix = maskPrefix(trackFile);
         int maxLabel = 0;
         int first = Integer.MAX_VALUE;
         int last = Integer.MIN_VALUE;
-        Map<Integer, Track> tracks = new LinkedHashMap<>();
+        Dataset dataset = new Dataset();
+        Map<Integer, Track> tracks = dataset.tracks;
         for (Entry e : entries) {
             maxLabel = Math.max(maxLabel, e.label);
             first = Math.min(first, e.begin);
@@ -160,15 +192,30 @@ final class CtcFormat {
             }
             File mask = maskFile(folder, prefix, frame);
             if (mask == null) {
+                dataset.missingFrames++;
                 continue;
             }
-            found++;
             ImagePlus image = IJ.openImage(mask.getAbsolutePath());
             if (image == null) {
                 throw new IOException("Could not read " + mask.getName() + ".");
             }
-            addCentroids(image.getProcessor(), frame, maxLabel, byLabel, tracks);
-            image.close();
+            try {
+                if (image.getStackSize() > 1) {
+                    throw new IOException(mask.getName() + " is a stack of " + image.getStackSize()
+                        + " images. RIPPLE reads 2D label images, one per frame.");
+                }
+                if (found == 0) {
+                    dataset.width = image.getWidth();
+                    dataset.height = image.getHeight();
+                } else if (image.getWidth() != dataset.width || image.getHeight() != dataset.height) {
+                    throw new IOException(mask.getName() + " is " + image.getWidth() + " x " + image.getHeight()
+                        + " pixels, but the label images before it are " + dataset.width + " x " + dataset.height + ".");
+                }
+                addCentroids(image.getProcessor(), frame, maxLabel, byLabel, tracks);
+            } finally {
+                image.close();
+            }
+            found++;
             if (progress != null) {
                 progress.accept(frame - first + 1, last - first + 1);
             }
@@ -177,7 +224,7 @@ final class CtcFormat {
             throw new IOException("No label images were found next to " + trackFile.getName() + ". Expected "
                 + prefix + "000.tif, " + prefix + "001.tif and so on in the same folder.");
         }
-        return tracks;
+        return dataset;
     }
 
     /** Adds the centroid of every labelled cell on one frame to its track. */
@@ -324,6 +371,9 @@ final class CtcFormat {
             for (Entry e : entries) {
                 pw.println(e.label + " " + e.begin + " " + e.end + " " + e.parent);
             }
+            if (pw.checkError()) {
+                throw new IOException("Could not write man_track.txt.");
+            }
         }
         Map<String, Output> byId = new LinkedHashMap<>();
         for (Output t : tracks) {
@@ -359,6 +409,18 @@ final class CtcFormat {
                             pixels[y * width + x] = value;
                         }
                     }
+                }
+            }
+            // Discs of close points overlap, and the later one wins. Each point keeps its
+            // centre pixel, so every label of man_track.txt is in the image.
+            for (Map.Entry<Integer, Object[]> s : segments.entrySet()) {
+                Object[] seg = s.getValue();
+                if (frame < (Integer) seg[1] || frame > (Integer) seg[2]) {
+                    continue;
+                }
+                Point p = byId.get((String) seg[0]).points.get(frame);
+                if (p != null && p.x >= 0 && p.x < width && p.y >= 0 && p.y < height) {
+                    pixels[p.y * width + p.x] = (short) (int) s.getKey();
                 }
             }
             ImageStack stack = new ImageStack(width, height);

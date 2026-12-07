@@ -5,6 +5,7 @@ INSTALLERS
 The simplest way: download the installer for your system from
 https://le0nzim.github.io/ripple/ and run it. It brings everything
 RIPPLE needs (its own Java and Python), so nothing else is installed.
+
 Windows  RIPPLE-Windows-x64.exe; installs for you only, no admin
   rights, in %LOCALAPPDATA%\Programs\RIPPLE. If Windows protected your
   PC appears, choose More info > Run anyway.

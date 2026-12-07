@@ -81,7 +81,7 @@ Frames are 0-based everywhere in the log (RIPPLE shows them 1-based).
 | `label_set`, `note_set` | `track`, `label`; `track`, `chars` | a label or note changes (note text is not logged) |
 | `undo`, `redo` | `operation` (what was undone or redone) | undo or redo |
 | `annotations_saved` | `file`, `dir_hash`, `format`, `content`, `tracks` | tracks are saved |
-| `annotations_imported` | `tracks`; for tracks from another tracker also `format` (`ctc`) and `mother_links` | tracks are imported |
+| `annotations_imported` | `tracks`; for tracks from another tracker also `format` (`trackmate`, `ctc`, `table`; `autosave` for a restored autosave) and `mother_links` | tracks are imported |
 | `exported` | `kind`, `file`, `dir_hash`, ... | TrackMate, CTC, NumPy, image, video or activity export |
 | `setting_changed` | `key`, `from`, `to` | a tracking setting changes |
 | `clip_switched` | `clip` | another clip of a split video is opened |

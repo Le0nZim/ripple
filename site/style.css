@@ -72,7 +72,10 @@ body {
 img { max-width: 100%; }
 a { color: var(--objective); text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
 a:hover { color: var(--objective-hover); }
-:focus-visible { outline: 3px solid var(--signal); outline-offset: 3px; border-radius: 4px; }
+:focus-visible { outline: 3px solid var(--objective); outline-offset: 3px; border-radius: 4px; }
+@media (prefers-color-scheme: dark) {
+  :focus-visible { outline-color: var(--signal); }
+}
 
 h1, h2, h3 { margin: 0; color: var(--ink); text-wrap: balance; }
 h1 {

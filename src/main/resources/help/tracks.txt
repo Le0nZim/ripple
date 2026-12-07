@@ -33,10 +33,11 @@ RIPTIDE  The default. From each of your clicks it follows the optical
   matches what you clicked, so the track does not drift off small or
   fast objects. It learns from your corrections how far to trust the
   flow. On tracks where the image does not help (large cells that
-  change shape), it gives the same result as Full-Blend. It has no
-  settings. After each update an amber triangle under the timeline
-  marks the frame most worth checking: press G to go there, then click
-  the object if the track is off, or move on.
+  change shape), it is about as accurate as Full-Blend (within 0.01
+  in the benchmark below). It has no settings. After each update an
+  amber triangle under the timeline marks the frame most worth
+  checking: press G to go there, then click the object if the track
+  is off, or move on.
 Full-Blend (legacy)  Follows the optical flow forward from one click
   and back from the next, and blends the two paths. It was the default
   before version 1.3. It never looks at the image, so it needs more
@@ -46,8 +47,9 @@ Blob-Assisted  Like Full-Blend, but moves each point to the nearest
 
 In RIPPLE's benchmark of 20 videos with 140 tracks, a track needed
 25% fewer corrections with RIPTIDE than with Full-Blend to reach the
-same accuracy (an average position precision of 0.90), and an update
-took about as long (a median of 69 ms against 63 ms).
+same accuracy (an average position precision of 0.90; a track that
+did not reach it in 30 corrections counts as 31), and an update took
+about as long (a median of 69 ms against 63 ms).
 
 FINISH A TRACK
 
@@ -70,24 +72,31 @@ Click the check mark on a track's card. RIPPLE asks how to finish it:
 You can also trim a track at any time: right-click its card and choose
 Trim start or end.
 
-CELL DIVISIONS
+DIVISIONS
 
-When a cell divides, go to the first frame on which the two daughter
-cells are separate, select the mother's track and press D (or
-right-click its card and choose Divide). The mother's track then ends
-on the frame before, and RIPPLE asks for the two daughters:
+When an object divides (a cell, a nucleus, an organelle, a droplet),
+go to the first frame on which the two daughters are separate, select
+the mother's track and press D (or right-click its card and choose
+Divide). The mother's track then ends on the frame before, and RIPPLE
+asks for the two daughters:
 
-- Click the daughters: click each daughter cell. RIPPLE creates a
-  track for each one, starting on the division frame.
+- Click the daughters: click each daughter. RIPPLE creates a track
+  for each one, starting on the division frame.
 - Choose existing tracks: use two tracks you already have, for example
-  tracks imported from another tracker.
+  tracks imported from another tracker. The nearest tracks are listed
+  first.
+
+For a division into three or more, choose Divide on the mother again:
+it adds one more daughter on the division frame.
 
 Each daughter's card shows "from" and the mother's name, and the
-mother's card shows "divides". Saved files keep the links (column
-parent_track_id in CSV files), the TrackMate export stores each
-division as a branch, and the CTC export writes them to man_track.txt.
-Right-click a daughter and choose Remove the link to its mother to
-undo a link. Esc stops adding daughters.
+mother's card shows "divides". A mother cannot be corrected from its
+division on, and a daughter not before it; trimming either one does
+not change that. Saved files keep the links (column parent_track_id
+in CSV files), the TrackMate export stores each division as a branch,
+and the CTC export writes them to man_track.txt. Right-click a
+daughter and choose Remove the link to its mother to undo a link. Esc
+stops adding daughters, and one Ctrl+Z takes the whole division back.
 
 FIX LINKS BETWEEN TRACKS
 
@@ -97,23 +106,53 @@ frame:
 Split  The track ends on the frame before, and a new track continues
   from this frame. Use it when a track jumped to another object.
 Join  A later track becomes the continuation of this one. RIPPLE
-  tracks the frames between the two parts.
+  tracks the frames between the two parts. A track that is joined
+  with a later one no longer divides: its daughters lose their link.
 Swap  From this frame on, this track and another one exchange their
-  positions. Use it when two tracks switched objects.
+  positions. Use it when two tracks switched objects. Both tracks
+  need frames before and after the current one.
 
-These edits work in videos that are not split into clips. Ctrl+Z
-undoes each of them.
+Join, Swap and Divide list the nearest tracks first, with the frame
+each one starts on and its distance. These edits work in videos that
+are not split into clips. Ctrl+Z undoes each of them.
 
 START FROM ANOTHER TRACKER'S TRACKS
 
-File > Import tracks from another tracker (CTC format) reads
-res_track.txt or man_track.txt together with the label images next to
-it (mask000.tif or man_track000.tif and so on). HOCT and most cell
-trackers can write this format. Each cell becomes a track through its
-centroids, and divisions become mother links. Every imported position
-is an anchor, so a click corrects only the frame you click on. Use
-Split, Join, Swap and Divide where the other tracker linked the wrong
-cells.
+File > Import tracks from another tracker reads the result of an
+automatic tracker, so that you correct tracks instead of making them.
+Open the video first, then choose one of these:
+
+TrackMate file (.xml)  The file TrackMate saves, with its spots,
+  links and divisions, or the file of its action "Export tracks to
+  XML file". Tracks that TrackMate's filters removed are left out.
+Cell Tracking Challenge result  res_track.txt or man_track.txt (or
+  the folder that holds it) with the label images next to it
+  (mask000.tif or man_track000.tif and so on). Trackers that segment
+  their objects can write it, for example HOCT with the option -f ctc.
+  Each object becomes a track through the centres of its labels.
+Table (.csv, .tsv, .txt)  One row per position, with a column for the
+  frame, for x and for y, and a column that names the track of each
+  row. A column for the track it split off from is optional. TrackMate's
+  spot table and tables from trackpy, btrack, ilastik, napari and
+  Motile Tracker are read this way.
+
+RIPPLE needs positions in pixels. A TrackMate file holds its pixel
+size; for a table in micrometres RIPPLE asks for the pixel size and
+fills in the video's scale when it has one. Files that count frames
+from 1 are recognised. RIPPLE warns before it imports tracks that do
+not fit the open video (another image size, or most positions outside
+the image).
+
+Divisions become mother links, also divisions into more than two. A
+track that the other tracker lost for some frames and found again
+stays one track. RIPPLE's tracks cannot merge: where two tracks merge
+into one, the nearer one continues and the other ends there.
+
+Every imported position is fixed: a click corrects the track on the
+frame you click, at once and without optical flow. A click on a frame
+the track does not cover extends it, and RIPPLE tracks the frames in
+between. Use Split, Join, Swap and Divide where the other tracker
+linked the wrong objects.
 
 CLIP MODE
 

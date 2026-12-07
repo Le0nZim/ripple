@@ -28,6 +28,20 @@ class SendCommandTest(unittest.TestCase):
             self.assertEqual((10, 13), (request["frame_start"], request["frame_end"]))
             self.assertNotIn("anchors_bundle", request)
 
+    def test_names_and_paths_stay_text_when_they_look_like_numbers(self):
+        argv = ["send_command.py", "optimize_track", "--tiff", "007.tif", "--video-name", "007",
+                "--output-dir", "1e5", "--frame-start", "3", "--use-blob-detection", "false"]
+        with patch.object(sys, "argv", argv):
+            request, _ = send_command.parse_args()
+        self.assertEqual("007", request["video_name"])
+        self.assertEqual("007.tif", request["video_path"])
+        self.assertEqual("1e5", request["output_path"])
+        self.assertEqual(3, request["frame_start"])
+        self.assertIs(False, request["use_blob_detection"])
+        with patch.object(sys, "argv", ["send_command.py", "optimize_track", "--video-name", "true"]):
+            request, _ = send_command.parse_args()
+        self.assertEqual("true", request["video_name"])
+
     def test_compute_flow_goes_to_dis_and_rejects_removed_methods(self):
         for flow_method, expected in ((None, "compute_dis_flow"), ("dis", "compute_dis_flow"),
                                       ("dis_fast", "compute_dis_fast_flow")):

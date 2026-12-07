@@ -240,6 +240,49 @@ def load_avi_range(video_path, frame_start=None, frame_end=None):
     return np.stack(frames, axis=0), total if total > 0 else len(frames)
 
 
+def needs_missing_codec(exc):
+    """True for tifffile's error on a compression it only reads with the imagecodecs package."""
+    return "imagecodecs" in str(exc)
+
+
+def read_tiff_with_opencv(path, start=0, count=None):
+    """Frames of a TIFF whose compression tifffile cannot decode here (LZW, JPEG).
+
+    Returns (N,H,W) or (N,H,W,3) with RGB order, like tifffile.
+    """
+    import cv2
+    import numpy as np
+
+    if count is None:
+        ok, mats = cv2.imreadmulti(str(path), flags=cv2.IMREAD_UNCHANGED)
+    else:
+        ok, mats = cv2.imreadmulti(str(path), int(start), int(count), flags=cv2.IMREAD_UNCHANGED)
+    if not ok or len(mats) == 0:
+        raise ValueError(
+            f"{os.path.basename(str(path))} uses a TIFF compression RIPPLE cannot read. "
+            "Save it without compression (in Fiji: File > Save As > Tiff) and open that file.")
+    frames = []
+    for mat in mats:
+        if mat.ndim == 3 and mat.shape[2] == 3:
+            mat = cv2.cvtColor(mat, cv2.COLOR_BGR2RGB)
+        elif mat.ndim == 3 and mat.shape[2] == 4:
+            mat = cv2.cvtColor(mat, cv2.COLOR_BGRA2RGBA)
+        frames.append(mat)
+    return np.stack(frames, axis=0)
+
+
+def read_tiff_stack(path):
+    """The whole TIFF as an array, also for LZW- and JPEG-compressed files."""
+    import tifffile
+
+    try:
+        return tifffile.imread(str(path))
+    except ValueError as exc:
+        if not needs_missing_codec(exc):
+            raise
+        return read_tiff_with_opencv(path)
+
+
 def tiff_stack_geometry(tif):
     """Return (frames, height, width, imagej_stack) for an open TiffFile.
 
@@ -250,8 +293,17 @@ def tiff_stack_geometry(tif):
     series_frames = num_pages
     height = width = None
     if tif.series:
-        shape = tif.series[0].shape
-        if len(shape) >= 3:
+        shape = tuple(int(n) for n in tif.series[0].shape)
+        axes = getattr(tif.series[0], "axes", "") or ""
+        if len(axes) == len(shape) and "Y" in axes and "X" in axes:
+            # A hyperstack (time x channels, or time x slices) has one frame per
+            # plane, as ImageJ shows it; samples (RGB) stay inside the frame.
+            height, width = shape[axes.index("Y")], shape[axes.index("X")]
+            series_frames = 1
+            for axis, n in zip(axes, shape):
+                if axis not in "YXS":
+                    series_frames *= n
+        elif len(shape) >= 3:
             series_frames = int(shape[0])
             height, width = int(shape[1]), int(shape[2])
         elif len(shape) >= 2:
@@ -338,7 +390,7 @@ class TiffFrameReader:
             return
         tif.close()
 
-        array = tifffile.imread(self.path)
+        array = read_tiff_stack(self.path)
         self._array = array[None, ...] if array.ndim == 2 else array
         self.num_frames = int(self._array.shape[0])
         self.height, self.width = int(self._array.shape[1]), int(self._array.shape[2])
@@ -352,7 +404,12 @@ class TiffFrameReader:
         if self.mode == "contiguous":
             return self.read_range(index, index)[0]
         if self.mode == "pages":
-            return self._tif.pages[index].asarray()
+            try:
+                return self._tif.pages[index].asarray()
+            except ValueError as exc:
+                if not needs_missing_codec(exc):
+                    raise
+                return read_tiff_with_opencv(self.path, index, 1)[0]
         return np.asarray(self._array[index])
 
     def read_range(self, start, end):

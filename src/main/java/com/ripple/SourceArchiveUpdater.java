@@ -117,7 +117,7 @@ final class SourceArchiveUpdater {
                     Files.readString(versionFile, StandardCharsets.UTF_8));
                 String commit = props.getProperty("commit", "").trim();
                 if (isFullSha(commit)) {
-                    return commit.toLowerCase();
+                    return commit.toLowerCase(java.util.Locale.ROOT);
                 }
             } catch (IOException ignored) {
                 // fall through to .git
@@ -135,7 +135,7 @@ final class SourceArchiveUpdater {
         try {
             String head = Files.readString(gitDir.resolve("HEAD"), StandardCharsets.UTF_8).trim();
             if (isFullSha(head)) {
-                return head.toLowerCase();
+                return head.toLowerCase(java.util.Locale.ROOT);
             }
             if (!head.startsWith("ref:")) {
                 return "";
@@ -144,14 +144,14 @@ final class SourceArchiveUpdater {
             Path refFile = gitDir.resolve(ref);
             if (Files.isRegularFile(refFile)) {
                 String sha = Files.readString(refFile, StandardCharsets.UTF_8).trim();
-                return isFullSha(sha) ? sha.toLowerCase() : "";
+                return isFullSha(sha) ? sha.toLowerCase(java.util.Locale.ROOT) : "";
             }
             Path packed = gitDir.resolve("packed-refs");
             if (Files.isRegularFile(packed)) {
                 for (String line : Files.readAllLines(packed, StandardCharsets.UTF_8)) {
                     String[] parts = line.trim().split("\\s+");
                     if (parts.length == 2 && parts[1].equals(ref) && isFullSha(parts[0])) {
-                        return parts[0].toLowerCase();
+                        return parts[0].toLowerCase(java.util.Locale.ROOT);
                     }
                 }
             }

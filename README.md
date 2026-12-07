@@ -34,17 +34,7 @@ LocoTrack predictions on the same freely-moving dataset, illustrating typical fa
 
 > The Google Drive folder also contains companion `tracks.xlsx` files with the raw matched coordinates and per-dataset `README.txt` files describing the visual encoding and frame counts.
 
-## 📥 Fast download (avoid copying local bloat)
-
-The **git repository is only ~2–3 MB**. Most slow downloads come from copying the whole working folder, which accumulates local-only data:
-
-| Path | Typical size | Needed for build? |
-|------|--------------|-------------------|
-| `.venv/` | ~460 MB | **No** — use `bash quickstart.sh` (creates conda `ripple-env`) |
-| `tools/` | ~200 MB | **No** — portable JDK/Maven downloaded by quickstart if needed |
-| `target/` | ~5 MB | **No** — rebuilt by Maven |
-
-**Recommended:**
+## 📥 Getting the source
 
 ```bash
 git clone https://github.com/Le0nZim/ripple.git
@@ -52,14 +42,7 @@ cd ripple
 bash quickstart.sh
 ```
 
-**Minimal zip (tracked source only, no venv/weights/build):**
-
-```bash
-bash scripts/make_source_archive.sh
-unzip ripple-source.zip -d ripple && cd ripple && bash quickstart.sh
-```
-
-Do **not** zip or sync the entire working tree if it contains `.venv/` — that alone adds hundreds of MB and is recreated by the installer.
+The repository is about 30 MB. To pass a copy on, send the clone or the archive that `bash scripts/make_source_archive.sh` writes (tracked files only), not your working folder: `tools/` (the JDK and Maven that quickstart downloads, about 200 MB) and `target/` are made again on the other computer.
 
 ## 🚀 Quick Start
 
@@ -112,7 +95,7 @@ That's it! The script will:
 
 ## 🔄 Updating RIPPLE
 
-Use the **Update** button (bottom-right, next to Help) to check [github.com/Le0nZim/ripple](https://github.com/Le0nZim/ripple) for a newer version. If one is available, RIPPLE installs it, closes, rebuilds, and reopens. On Windows a console window shows the rebuild; on macOS/Linux progress goes to `tools/ripple-update.log`.
+Use the **Update** button (bottom-right, next to Help) to check [github.com/Le0nZim/ripple](https://github.com/Le0nZim/ripple) for a newer version. A copy installed with an installer opens the download page. A copy set up from the source installs the new version, closes, rebuilds, and reopens. On Windows a console window shows the rebuild; on macOS/Linux progress goes to `tools/ripple-update.log`.
 
 - **`git clone` installs** update with a fast-forward. Local edits to source files cancel the update so they are not overwritten.
 - **ZIP downloads** ("Code → Download ZIP") update by downloading the newest ZIP from GitHub and copying it over the RIPPLE folder. Git is not needed.
@@ -211,7 +194,7 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
 
 ## 📖 Features
 
-- **Video Annotation**: Load and annotate TIFF video stacks
+- **Video Annotation**: Load and annotate TIFF stacks and AVI videos
 - **Optical Flow**: DIS (OpenCV) with a Downsample setting (1 = full resolution, most accurate), and the faster DIS Ultrafast preset
 - **Correction styles** (Settings › Track Refinement › Correction Style):
   - **RIPTIDE** (default): follows the optical flow from each of your clicks and, on every frame, moves the point to the spot that best matches what you clicked. It learns from your corrections how far to trust the flow, and it marks the frame most worth checking next (press **G**). It has no settings. See [RIPTIDE](#-riptide) below.
@@ -219,9 +202,9 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
   - **Blob-Assisted**: Full-Blend that moves each point to the nearest detected bright spot, for particle-like objects
 - **Trajectory Editing**: every click is an anchor that the track passes through; RIPPLE recomputes the frames between anchors
 - **Finishing a track**: the check mark on a track's card offers **Trim start or end**, **Mark occlusions** and **Mark complete**; a trim stays with the track when it is corrected later
-- **Cell divisions**: select the mother's track on the first frame with two daughter cells and press **D**; the mother ends on the frame before, and the two daughters are clicked or chosen among existing tracks. Saved files, the TrackMate export and the CTC export keep the lineage.
-- **Link editing**: right-click a track to **Split** it, **Join** it with a later track, or **Swap** it with another track from the current frame on
-- **Start from another tracker's tracks**: File › Import tracks from another tracker reads the Cell Tracking Challenge format (`res_track.txt` or `man_track.txt` with its label images) that HOCT and most cell trackers write; every imported position is an anchor, so you correct the tracks instead of creating them. CSV files from other programs (for example TrackMate's spot table) import too.
+- **Divisions**: when an object divides (a cell, a nucleus, a droplet), select the mother's track on the first frame with two daughters and press **D**; the mother ends on the frame before, and the daughters are clicked or chosen among existing tracks. Divide on the mother again adds a third daughter. Saved files, the TrackMate export and the CTC export keep the lineage.
+- **Link editing**: right-click a track to **Split** it, **Join** it with a later track, or **Swap** it with another track from the current frame on; the tracks to choose from are listed nearest first
+- **Start from another tracker's tracks**: File › Import tracks from another tracker reads a TrackMate file (`.xml`, with divisions), a Cell Tracking Challenge result (`res_track.txt` or `man_track.txt` with its label images, as HOCT writes with `-f ctc`), or a table (`.csv`) with one row per position, as TrackMate, trackpy, btrack, ilastik, napari and Motile Tracker write them. RIPPLE converts positions to pixels, recognises frames counted from 1, and warns when the tracks do not fit the video. Every imported position is fixed, so a click corrects one frame at once, without optical flow, and you correct the tracks instead of creating them.
 - **Labels and notes**: right-click a track to label it or add a note; both are saved with the tracks
 - **Measurements**: Tools › Track statistics (path length, displacement, speed, straightness, effort per track) in µm and seconds once Tools › Set scale and frame interval is set (read from ImageJ TIFFs automatically)
 - **Quality checks**: Tools › Check tracks for problems finds sudden jumps, tracks that touch (possible swaps) and tracks along the image edge
@@ -257,7 +240,7 @@ We compared the styles on 20 datasets with 140 tracks: 4 of RIPPLE's own recordi
 | Mean APP over 0 to 30 corrections | 0.748 | **0.809** |
 | Tracks at APP 0.90 with no correction | 2% | **16%** |
 | Tracks at APP 0.90 within 2 corrections | 6% | **25%** |
-| Corrections to reach APP 0.90, mean per track | 17.1 | **12.8** |
+| Corrections to reach APP 0.90, mean per track (31 for a track that never reached it) | 17.1 | **12.8** |
 | Median time of one update (all tracks of a dataset) | **63 ms** | 69 ms |
 | First click of a track, per track | **about 6 ms** | about 35 ms |
 
@@ -316,4 +299,4 @@ MIT License. See [LICENSE](https://github.com/Le0nZim/ripple/blob/main/LICENCE).
 
 - [ImageJ](https://fiji.sc/) - Image analysis platform
 - [OpenCV](https://opencv.org/) - DIS optical flow
-- [TAP-Vid](https://github.com/google-deepmind/tapnet/blob/main/tapnet/tapvid/README.md) - Track Assist
+- [TAP-Vid](https://github.com/google-deepmind/tapnet/blob/main/tapnet/tapvid/README.md) - Point-tracking benchmark

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Create a minimal source archive (~2–3 MB) containing only git-tracked files.
-# Excludes local bloat: .venv (~460MB), target/, downloaded weights, video/, etc.
+# Create a source archive (about 30 MB) containing only git-tracked files.
+# Leaves out what quickstart makes again: tools/ (the downloaded JDK and Maven) and target/.
 #
 # Usage:
 #   bash scripts/make_source_archive.sh

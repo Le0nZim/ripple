@@ -241,7 +241,7 @@ public final class VideoBatchStore {
         if (parent != null) {
             parent.mkdirs();
         }
-        Files.write(file.toPath(), root.toString(2).getBytes(StandardCharsets.UTF_8));
+        SafeFiles.write(file, root.toString(2).getBytes(StandardCharsets.UTF_8));
     }
 
     public static void syncOverlapSnapshots(ClipSnapshot source, ClipSnapshot dest, int overlapFrame) {
@@ -328,7 +328,7 @@ public final class VideoBatchStore {
             if (obj == null) {
                 continue;
             }
-            anchors.add(new Anchor(obj.getInt("frame"), obj.getInt("x"), obj.getInt("y")));
+            anchors.add(new Anchor(obj.getInt("frame"), obj.getInt("x"), obj.getInt("y"), obj.optBoolean("imported", false)));
         }
         return anchors;
     }
@@ -343,6 +343,9 @@ public final class VideoBatchStore {
             obj.put("frame", anchor.frame);
             obj.put("x", anchor.x);
             obj.put("y", anchor.y);
+            if (anchor.imported) {
+                obj.put("imported", true);
+            }
             array.put(obj);
         }
         return array;

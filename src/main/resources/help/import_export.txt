@@ -22,15 +22,17 @@ restore it.
 IMPORT
 
 Import (bottom bar, File > Import annotations, or Ctrl+I) loads a JSON
-or CSV file saved by RIPPLE. A CSV file from another program works too
-if it has a track, a frame, an x and a y column (TrackMate's spot table
-names them TRACK_ID, FRAME, POSITION_X and POSITION_Y). If you already
-have tracks, RIPPLE asks whether to keep or discard them.
+or CSV file saved by RIPPLE. If you already have tracks, RIPPLE asks
+whether to keep or discard them. Positions on frames the video does
+not have are left out, and RIPPLE says how many. Ctrl+Z undoes an
+import, and a file that cannot be read leaves your tracks as they
+were.
 
-File > Import tracks from another tracker (CTC format) reads the Cell
-Tracking Challenge format that HOCT and most cell trackers write:
-res_track.txt or man_track.txt, with one label image per frame next to
-it. See Tracks & Corrections.
+File > Import tracks from another tracker reads the result of an
+automatic tracker: a TrackMate file (.xml), a Cell Tracking Challenge
+result (res_track.txt with its label images), or a table (.csv) with
+one row per position. A CSV file that RIPPLE did not write is read the
+same way from Import annotations. See Tracks & Corrections.
 
 In a split video:
 - A whole-video JSON is divided among the clips (the shared overlap

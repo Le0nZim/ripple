@@ -25,12 +25,23 @@ public final class Calibration {
     public final String timeUnit;
 
     public Calibration(double pixelSize, String spaceUnit, double frameInterval, String timeUnit) {
-        boolean pixelOk = pixelSize > 0 && Double.isFinite(pixelSize);
-        boolean timeOk = frameInterval > 0 && Double.isFinite(frameInterval);
+        // A size "in pixels" or an interval "in frames" is no calibration: 1 px per pixel, 1 frame per frame.
+        boolean pixelOk = pixelSize > 0 && Double.isFinite(pixelSize) && !isPixelUnit(spaceUnit);
+        boolean timeOk = frameInterval > 0 && Double.isFinite(frameInterval) && !isFrameUnit(timeUnit);
         this.pixelSize = pixelOk ? pixelSize : 1.0;
         this.spaceUnit = pixelOk ? cleanUnit(spaceUnit, "px") : "px";
         this.frameInterval = timeOk ? frameInterval : 1.0;
         this.timeUnit = timeOk ? cleanUnit(timeUnit, "frame") : "frame";
+    }
+
+    private static boolean isPixelUnit(String unit) {
+        String u = unit == null ? "" : unit.trim().toLowerCase(Locale.ROOT);
+        return u.isEmpty() || u.equals("px") || u.equals("pixel") || u.equals("pixels") || u.equals("pix");
+    }
+
+    private static boolean isFrameUnit(String unit) {
+        String u = unit == null ? "" : unit.trim().toLowerCase(Locale.ROOT);
+        return u.isEmpty() || u.equals("frame") || u.equals("frames");
     }
 
     public boolean hasSpace() {
@@ -84,7 +95,10 @@ public final class Calibration {
             }
             ij.measure.Calibration cal = header.getCalibration();
             String unit = cal.getUnit();
-            boolean spatial = cal.scaled() && unit != null && !unit.isBlank()
+            // RIPPLE measures with one pixel size: a file whose pixels are not square
+            // (a resliced stack, for example) is measured in pixels instead of wrongly.
+            boolean square = Math.abs(cal.pixelWidth - cal.pixelHeight) <= 1e-3 * Math.abs(cal.pixelWidth);
+            boolean spatial = cal.scaled() && square && unit != null && !unit.isBlank()
                 && !"pixel".equalsIgnoreCase(unit) && !"pixels".equalsIgnoreCase(unit);
             double interval = cal.frameInterval;
             String timeUnit = cal.getTimeUnit();

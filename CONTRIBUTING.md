@@ -28,7 +28,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
    ```
 3. Add the upstream repository:
    ```bash
-   git remote add upstream https://github.com/ORIGINAL_OWNER/RIPPLE.git
+   git remote add upstream https://github.com/Le0nZim/ripple.git
    ```
 
 ## Development Setup
@@ -104,7 +104,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
    git push origin feature/your-feature-name
    ```
 4. **Open a Pull Request** against the `main` branch
-5. **Fill out the PR template** with:
+5. **Describe the pull request** with:
    - Description of changes
    - Related issue numbers
    - Screenshots (if UI changes)
@@ -150,7 +150,7 @@ When reporting bugs, please include:
 
 5. **Screenshots** if it's a UI issue
 
-Use the GitHub Issues template for bug reports.
+Report bugs in the repository's GitHub Issues.
 
 ## Feature Requests
 

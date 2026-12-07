@@ -108,7 +108,7 @@ public class VideoAnnotationTool {
         }
         
         // Method 3: Platform-specific commands
-        String osName = System.getProperty("os.name", "").toLowerCase();
+        String osName = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
         try {
             if (osName.contains("linux")) {
                 // Linux: read /proc/meminfo
@@ -463,6 +463,8 @@ public class VideoAnnotationTool {
     private String lastStatusMessage = "";                      // Plain text of the last setStatus call
     /** RIPTIDE's "check this frame next" hint per track (see frameSuggestion). */
     private final Map<String, FrameSuggestion> frameSuggestions = new HashMap<>();
+    private File trackScratchDir;   // see trackScratchDirectory()
+    private Map<String, String> settingsHeldForTutorial;   // the user's values of the settings the tutorial changed
 
     private static final class FrameSuggestion {
         final String videoPath;
@@ -525,6 +527,7 @@ public class VideoAnnotationTool {
     private String divisionMotherId = null;
     private int divisionFrame = -1;                 // 0-indexed first frame of the daughters
     private final List<String> divisionDaughters = new ArrayList<>();
+    private int divisionClicksLeft = 0;             // daughter clicks RIPPLE still waits for
     // Physical scale of the open video (pixel size, frame interval)
     private Calibration calibration = Calibration.NONE;
 
@@ -830,9 +833,12 @@ public class VideoAnnotationTool {
             stopDivision("Stopped adding daughters");
         }
         
-        // Exit trim mode if active (undo could change track state)
+        // Leave trim and occlusion mode: undo can change or remove the track they work on
         if (trimModeActive) {
             cancelTrimMode();
+        }
+        if (occlusionModeActive) {
+            cancelOcclusionMode();
         }
         
         // Pause any active track timer before restoring state
@@ -840,11 +846,11 @@ public class VideoAnnotationTool {
         if (selectedTrackId != null) {
             pauseTrackTimer(selectedTrackId);
         }
+        Map<String, Long> timeSpent = new HashMap<>(trackTotalTime);
         
-        // Save current state to redo stack (for redo operation)
-        redoStack.push(captureState("Redo point"));
-        
+        // The redo step carries the name of the operation it brings back
         AnnotationState state = undoStack.pop();
+        redoStack.push(captureState(state.operationDescription));
         
         // Restore data state (but NOT selection state - selection is UI navigation, not data)
         trackAnnotations.clear();
@@ -888,6 +894,7 @@ public class VideoAnnotationTool {
         trackCounter = state.trackCounter;
         colorIndex = state.colorIndex;
         correctionMode = state.correctionMode;
+        afterStateRestored(timeSpent);
         
         // Show what was undone
         setStatus("Undo: " + state.operationDescription);
@@ -906,9 +913,12 @@ public class VideoAnnotationTool {
             stopDivision("Stopped adding daughters");
         }
         
-        // Exit trim mode if active (redo could change track state)
+        // Leave trim and occlusion mode: redo can change or remove the track they work on
         if (trimModeActive) {
             cancelTrimMode();
+        }
+        if (occlusionModeActive) {
+            cancelOcclusionMode();
         }
         
         // Pause any active track timer before restoring state
@@ -916,11 +926,11 @@ public class VideoAnnotationTool {
         if (selectedTrackId != null) {
             pauseTrackTimer(selectedTrackId);
         }
+        Map<String, Long> timeSpent = new HashMap<>(trackTotalTime);
         
-        // Save current state to undo stack
-        undoStack.push(captureState("Undo point"));
-        
+        // The undo step carries the name of the operation it takes back
         AnnotationState state = redoStack.pop();
+        undoStack.push(captureState(state.operationDescription));
         
         // Restore data state (but NOT selection state - selection is UI navigation, not data)
         trackAnnotations.clear();
@@ -963,6 +973,7 @@ public class VideoAnnotationTool {
         trackCounter = state.trackCounter;
         colorIndex = state.colorIndex;
         correctionMode = state.correctionMode;
+        afterStateRestored(timeSpent);
         
         // Show what was redone
         setStatus("Redo: " + state.operationDescription);
@@ -973,6 +984,27 @@ public class VideoAnnotationTool {
         loadSliceImage();
         refreshAnnotationList();
         frameSlider.repaint(); // Update slider to show anchor points
+    }
+
+    /**
+     * After undo or redo put back a state: only the selected track's timer
+     * runs, the time spent on a track is not taken back (unless tracks were
+     * added, removed or merged, where the restored times are the right ones),
+     * and "check this frame next" hints of the replaced tracks no longer apply.
+     */
+    private void afterStateRestored(Map<String, Long> timeSpent) {
+        boolean sameTracks = timeSpent.keySet().equals(trackTotalTime.keySet());
+        for (String id : trackAnnotations.keySet()) {
+            if (sameTracks && timeSpent.getOrDefault(id, 0L) > trackTotalTime.getOrDefault(id, 0L)) {
+                trackTotalTime.put(id, timeSpent.get(id));
+            }
+            trackStartTime.put(id, 0L);
+        }
+        frameSuggestions.clear();
+        if (selectedTrackId != null && trackAnnotations.containsKey(selectedTrackId)
+                && !trackCompleted.getOrDefault(selectedTrackId, false)) {
+            startTrackTimer(selectedTrackId);
+        }
     }
 
     private void markAnnotationsDirty() {
@@ -1172,21 +1204,45 @@ public class VideoAnnotationTool {
         }
         try {
             if (batchCoordinator.isEnabled()) {
+                // Clips are saved in their own files; a second copy of one clip would
+                // only be offered for restoring later, over the whole video.
                 if (!saveWorkingClipSilent()) {
                     throw new IOException("Could not save the current clip");
                 }
+                deleteAutosaveFile();
+                java.time.LocalTime saved = java.time.LocalTime.now();
+                setStatus(String.format("Clip saved %02d:%02d", saved.getHour(), saved.getMinute()));
+                return;
             }
             exportToJson(file, ExportContent.RICH);
             java.time.LocalTime now = java.time.LocalTime.now();
             setStatus(String.format("Autosaved %02d:%02d", now.getHour(), now.getMinute()));
         } catch (Exception ex) {
             System.err.println("Autosave failed: " + ex.getMessage());
+            setStatus("Autosave failed (" + file.getParent() + " cannot be written). Save your annotations with Ctrl+S.");
         }
     }
 
     private void offerAutosaveRestore() {
         File file = autosaveFile();
         if (file == null || !file.exists() || file.length() == 0) {
+            return;
+        }
+        String content;
+        try {
+            content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            // Two videos in one folder can share the autosave's name (cells.tif and
+            // cells.avi): an autosave of another video is not offered.
+            JSONObject metadata = new JSONObject(content).optJSONObject("metadata");
+            if (metadata != null) {
+                int frames = metadata.optInt("total_frames", totalSlices);
+                String source = metadata.optString("source_filename", "");
+                if (frames != totalSlices || (!source.isEmpty() && imp != null && imp.getTitle() != null
+                        && !filenamesMatch(source, imp.getTitle()))) {
+                    return;
+                }
+            }
+        } catch (Exception unreadable) {
             return;
         }
         int choice = JOptionPane.showConfirmDialog(
@@ -1199,8 +1255,9 @@ public class VideoAnnotationTool {
             return;
         }
         try {
-            String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
             importFromJson(content, false, 0);
+            events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", trackAnnotations.size(),
+                "format", "autosave");
             ensureFirstTrackSelected();
             loadSliceImage();
             refreshAnnotationList();
@@ -1259,6 +1316,9 @@ public class VideoAnnotationTool {
         int[] range = trackTrimRange.get(trackId);
         if (range != null && (suggestion.frame < range[0] || suggestion.frame > range[1])) {
             return null;
+        }
+        if (suggestion.frame + 1 < navigationMinSlice() || suggestion.frame + 1 > navigationMaxSlice()) {
+            return null;  // in another clip of a long video
         }
         List<Anchor> anchors = trackAnchors.get(trackId);
         if (anchors != null) {
@@ -1473,29 +1533,32 @@ public class VideoAnnotationTool {
     private void loadConfigFiles() {
         File configFile = configFile();
         File bundledDefaults = new File(getApplicationDirectory(), CONFIG_FILE);
-        boolean haveDefaults = false;
+        Properties shipped = null;
         if (isInstalledApp() && bundledDefaults.isFile()) {
             try (FileInputStream fis = new FileInputStream(bundledDefaults)) {
-                config.load(fis);
-                haveDefaults = true;
+                shipped = new Properties();
+                shipped.load(fis);
             } catch (IOException e) {
+                shipped = null;
                 System.err.println("Failed to load default settings: " + e.getMessage());
             }
         }
-        if (!configFile.exists() && haveDefaults) {
-            return;
-        }
+        Properties user = null;
         if (configFile.exists()) {
             try (FileInputStream fis = new FileInputStream(configFile)) {
-                config.load(fis);
+                user = new Properties();
+                user.load(fis);
                 setStatus("Configuration loaded from " + CONFIG_FILE);
             } catch (IOException e) {
+                user = null;
                 System.err.println("Failed to load config: " + e.getMessage());
-                loadDefaultConfig();
             }
-        } else {
-            loadDefaultConfig();
         }
+        if (shipped == null && user == null) {
+            loadDefaultConfig();
+            return;
+        }
+        config.putAll(TrackingParameters.overShippedSettings(shipped, user));
     }
 
     private void loadDefaultConfig() {
@@ -1516,8 +1579,24 @@ public class VideoAnnotationTool {
         if (file.getParentFile() != null) {
             file.getParentFile().mkdirs();
         }
-        try (FileOutputStream fos = new FileOutputStream(file)) {
-            config.store(fos, "RIPPLE settings");
+        Properties toStore = config;
+        if (settingsHeldForTutorial != null) {
+            // While the tutorial runs with its own settings, the file keeps the user's:
+            // a crash or a closed terminal must not leave the tutorial's behind.
+            toStore = new Properties();
+            toStore.putAll(config);
+            for (Map.Entry<String, String> held : settingsHeldForTutorial.entrySet()) {
+                if (held.getValue() == null) {
+                    toStore.remove(held.getKey());
+                } else {
+                    toStore.setProperty(held.getKey(), held.getValue());
+                }
+            }
+        }
+        try {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            toStore.store(bytes, "RIPPLE settings");
+            SafeFiles.write(file, bytes.toByteArray());
         } catch (IOException e) {
             System.err.println("Failed to save config: " + e.getMessage());
         }
@@ -1660,6 +1739,7 @@ public class VideoAnnotationTool {
         
         Map<Integer, Point> frameMap = trackAnnotations.get(trackId);
         if (frameMap == null || frameMap.isEmpty()) {
+            saveState("Complete " + trackId);
             trackCompleted.put(trackId, true);
             refreshAnnotationList();
             imageLabel.repaint();
@@ -1672,7 +1752,7 @@ public class VideoAnnotationTool {
         String message = "<html><body style='width:400px'>" + trackId + " has positions on frames "
             + (span[0] + 1) + " to " + (span[1] + 1) + " (" + frames + " frames).<br><br>"
             + "<b>Trim start or end</b> removes frames at the start or at the end of the track, for example "
-            + "before a cell appears or after it divides.<br>"
+            + "before the object appears or after it divides.<br>"
             + "<b>Mark occlusions</b> marks frames where the object is hidden or the track is not reliable.<br>"
             + "<b>Mark complete</b> locks the track as it is.</body></html>";
         int choice = JOptionPane.showOptionDialog(frame, message, "Finish " + trackId,
@@ -1693,6 +1773,7 @@ public class VideoAnnotationTool {
 
     /** Locks a track without changing its frames or occlusions. */
     private void completeTrackAsIs(String trackId) {
+        saveState("Complete " + trackId);
         trackCompleted.put(trackId, true);
         int occluded = 0;
         for (int[] seg : trackOcclusionSegments.getOrDefault(trackId, Collections.emptyList())) {
@@ -1799,25 +1880,53 @@ public class VideoAnnotationTool {
     }
 
     /**
-     * Why a correction on this frame is not allowed (a daughter before its
-     * division, or a mother after it), or null when it is allowed.
+     * Why a correction on this frame is not allowed (a daughter on a frame its
+     * mother still covers, or a mother from its division on), or null when it
+     * is allowed. A trim alone never locks a track: a click outside the kept
+     * frames extends it.
      */
     private String rangeLockReason(String trackId, int frameIndex) {
-        int[] range = trackTrimRange.get(trackId);
-        if (range == null) {
-            return null;
-        }
         String mother = trackParents.get(trackId);
-        if (frameIndex < range[0] && mother != null) {
-            return trackId + " starts on frame " + (range[0] + 1) + ", where " + mother + " divides.\n"
-                + "Frames before that belong to " + mother + ".";
+        if (mother != null) {
+            int[] motherFrames = trackTrimRange.get(mother);
+            if (motherFrames == null) {
+                motherFrames = TrackEdits.frameSpan(trackAnnotations.get(mother));
+            }
+            if (motherFrames != null && frameIndex <= motherFrames[1]) {
+                return trackId + " splits off from " + mother + ", which covers the frames up to frame "
+                    + (motherFrames[1] + 1) + ".\nCorrect " + mother + " on those frames.";
+            }
         }
         List<String> daughters = TrackEdits.daughters(trackParents, trackId);
-        if (frameIndex > range[1] && !daughters.isEmpty()) {
-            return trackId + " divides on frame " + (range[1] + 2) + " into " + String.join(" and ", daughters) + ".\n"
-                + "Correct the daughters on frames after that.";
+        int division = divisionFrameOf(trackId);
+        if (division >= 0 && frameIndex >= division) {
+            return trackId + " divides on frame " + (division + 1) + " into " + andList(daughters) + ".\n"
+                + "Correct the daughters on the frames from there on.";
         }
         return null;
+    }
+
+    /** "Track2 and Track3", "Track2, Track3 and Track7". */
+    private static String andList(List<String> names) {
+        if (names.size() <= 2) {
+            return String.join(" and ", names);
+        }
+        return String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.get(names.size() - 1);
+    }
+
+    /** First frame (0-indexed) of the daughters of a track, or -1 when it has none. */
+    private int divisionFrameOf(String motherId) {
+        int division = -1;
+        for (String daughter : TrackEdits.daughters(trackParents, motherId)) {
+            int[] frames = trackTrimRange.get(daughter);
+            if (frames == null) {
+                frames = TrackEdits.frameSpan(trackAnnotations.get(daughter));
+            }
+            if (frames != null && (division < 0 || frames[0] < division)) {
+                division = frames[0];
+            }
+        }
+        return division;
     }
 
     /** Checks shared by Divide, Split, Join and Swap; shows why when an edit is not possible. */
@@ -1903,37 +2012,36 @@ public class VideoAnnotationTool {
     /**
      * Divide: the selected track (the mother) ends on the frame before the
      * current one, and two daughter tracks start on the current frame. The
-     * daughters are either clicked now or chosen among existing tracks.
+     * daughters are either clicked now or chosen among existing tracks. On a
+     * track that already divides, Divide adds one more daughter.
      */
     private void startDivision(String motherId) {
         if (!allowTrackEdit(motherId, "divide a track")) {
             return;
         }
-        int f = currentSlice - 1;  // first frame of the daughters
         int[] span = TrackEdits.frameSpan(trackAnnotations.get(motherId));
         if (span == null) {
             setStatus(motherId + " has no positions yet");
             return;
         }
-        if (f <= span[0] || f > span[1] + 1) {
-            JOptionPane.showMessageDialog(frame,
-                "Go to the first frame on which the two daughter cells are separate, then choose Divide.\n"
-                    + "That frame must be between frame " + (span[0] + 2) + " and frame " + (span[1] + 2) + ".",
-                "Divide " + motherId, JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
         List<String> existing = TrackEdits.daughters(trackParents, motherId);
         if (!existing.isEmpty()) {
+            addDaughter(motherId, existing);
+            return;
+        }
+        int f = currentSlice - 1;  // first frame of the daughters
+        if (f <= span[0] || f > span[1] + 1) {
             JOptionPane.showMessageDialog(frame,
-                motherId + " already divides into " + String.join(" and ", existing) + ".\n"
-                    + "Undo that division, or remove the mother link on a daughter, first.",
+                "Go to the first frame on which the two daughters are separate, then choose Divide.\n"
+                    + "That frame must be between frame " + (span[0] + 2) + " and frame "
+                    + Math.min(span[1] + 2, totalSlices) + ".",
                 "Divide " + motherId, JOptionPane.INFORMATION_MESSAGE);
             return;
         }
         selectTrack(motherId);
         String message = "<html><body style='width:420px'>" + motherId + " divides on frame " + (f + 1) + ". "
             + "Its track will end on frame " + f + ", and two daughter tracks will start on frame " + (f + 1) + ".<br><br>"
-            + "<b>Click the daughters</b>: click each daughter cell on frame " + (f + 1)
+            + "<b>Click the daughters</b>: click each daughter on frame " + (f + 1)
             + ", and RIPPLE tracks it from there.<br>"
             + "<b>Choose existing tracks</b>: use two tracks you already have, for example imported ones.</body></html>";
         Object[] options = {"Click the daughters", "Choose existing tracks...", "Cancel"};
@@ -1942,17 +2050,49 @@ public class VideoAnnotationTool {
         if (choice == 0) {
             saveState("Divide " + motherId);
             endMotherBefore(motherId, f);
-            divisionMotherId = motherId;
-            divisionFrame = f;
-            divisionDaughters.clear();
-            events.emit(AnnotationEvents.Type.TRACK_EDITED, "operation", "divide", "track", motherId, "frame", f);
-            refreshAnnotationList();
-            loadSliceImage();
-            frameSlider.repaint();
-            setStatus("Click the first daughter cell of " + motherId + " on frame " + (f + 1) + " (Esc stops)");
+            waitForDaughterClicks(motherId, f, 2);
+            setStatus("Click the first daughter of " + motherId + " on frame " + (f + 1) + " (Esc stops)");
         } else if (choice == 1) {
-            chooseExistingDaughters(motherId, f);
+            chooseExistingDaughters(motherId, f, 2);
         }
+    }
+
+    /** One more daughter for a track that already divides (a division into three or more). */
+    private void addDaughter(String motherId, List<String> existing) {
+        int f = divisionFrameOf(motherId);
+        if (f < 0) {
+            return;
+        }
+        selectTrack(motherId);
+        String message = "<html><body style='width:420px'>" + motherId + " divides on frame " + (f + 1) + " into "
+            + andList(existing) + ".<br><br>"
+            + "<b>Click another daughter</b>: click it on frame " + (f + 1) + ", and RIPPLE tracks it from there.<br>"
+            + "<b>Choose an existing track</b>: use a track you already have.<br><br>"
+            + "To take a division back, right-click a daughter and remove the link to its mother.</body></html>";
+        Object[] options = {"Click another daughter", "Choose an existing track...", "Cancel"};
+        int choice = JOptionPane.showOptionDialog(frame, message, "Divide " + motherId,
+            JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[2]);
+        if (choice == 0) {
+            saveState("Add a daughter of " + motherId);
+            waitForDaughterClicks(motherId, f, 1);
+            goToFrame(f + 1);
+            setStatus("Click the new daughter of " + motherId + " on frame " + (f + 1) + " (Esc stops)");
+        } else if (choice == 1) {
+            chooseExistingDaughters(motherId, f, 1);
+        }
+    }
+
+    /** RIPPLE takes the next clicks on the division frame as the daughters of this track. */
+    private void waitForDaughterClicks(String motherId, int divisionFrameIndex, int daughters) {
+        divisionMotherId = motherId;
+        divisionFrame = divisionFrameIndex;
+        divisionClicksLeft = daughters;
+        divisionDaughters.clear();
+        events.emit(AnnotationEvents.Type.TRACK_EDITED, "operation", "divide", "track", motherId,
+            "frame", divisionFrameIndex);
+        refreshAnnotationList();
+        loadSliceImage();
+        frameSlider.repaint();
     }
 
     /** The mother of a division keeps frames up to the one before the division. */
@@ -1969,68 +2109,160 @@ public class VideoAnnotationTool {
         storePiece(daughterId, TrackEdits.cut(daughter, divisionFrameIndex, last));
     }
 
-    private void chooseExistingDaughters(String motherId, int f) {
-        List<String> candidates = new ArrayList<>();
+    /**
+     * Tracks other than {@code trackId}, nearest first: by the distance between
+     * {@code from} and each track's position on the first of its frames at or
+     * after {@code frameIndex}. Tracks for which {@code accept} is false are
+     * left out. With many imported tracks the wanted one is then at the top.
+     */
+    private List<String> tracksNearestFirst(String trackId, Point from, int frameIndex,
+                                            java.util.function.Predicate<String> accept) {
+        List<String> ids = new ArrayList<>();
+        Map<String, Double> distance = new HashMap<>();
         for (String id : getSortedTrackIds()) {
-            int[] span = TrackEdits.frameSpan(trackAnnotations.get(id));
-            if (!id.equals(motherId) && span != null && span[1] >= f && !trackParents.containsKey(id)
-                    && !TrackEdits.wouldLoop(trackParents, id, motherId)) {
-                candidates.add(id);
+            Map<Integer, Point> points = trackAnnotations.get(id);
+            if (id.equals(trackId) || points == null || points.isEmpty() || !accept.test(id)) {
+                continue;
+            }
+            Point near = null;
+            int nearFrame = Integer.MAX_VALUE;
+            for (Map.Entry<Integer, Point> e : points.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getKey() >= frameIndex && e.getKey() < nearFrame) {
+                    nearFrame = e.getKey();
+                    near = e.getValue();
+                }
+            }
+            ids.add(id);
+            distance.put(id, near == null || from == null ? Double.MAX_VALUE : from.distance(near));
+        }
+        ids.sort((a, b) -> {
+            int byDistance = Double.compare(distance.get(a), distance.get(b));
+            return byDistance != 0 ? byDistance : TrackEdits.compareTrackIds(a, b);
+        });
+        return ids;
+    }
+
+    /** "Track7  (starts on frame 12, 4 px away)" for a list of tracks to choose from. */
+    private String describeCandidate(String id, Point from, int frameIndex) {
+        int[] span = TrackEdits.frameSpan(trackAnnotations.get(id));
+        if (span == null) {
+            return id;
+        }
+        Map<Integer, Point> points = trackAnnotations.get(id);
+        Point near = null;
+        for (int f = Math.max(frameIndex, span[0]); f <= span[1] && near == null; f++) {
+            near = points.get(f);
+        }
+        String where = span[0] >= frameIndex ? "starts on frame " + (span[0] + 1) : "frames " + (span[0] + 1) + " to " + (span[1] + 1);
+        String away = near == null || from == null ? "" : ", " + Math.round(from.distance(near) * scaleFactorX) + " px away";
+        return id + "  (" + where + away + ")";
+    }
+
+    /** A combo box of tracks to choose from, with where each one is; the track ID is read with chosenTrack. */
+    private JComboBox<String> candidateBox(List<String> ids, Point from, int frameIndex) {
+        String[] labels = new String[ids.size()];
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = describeCandidate(ids.get(i), from, frameIndex);
+        }
+        return new JComboBox<>(labels);
+    }
+
+    private static String chosenTrack(JComboBox<String> box, List<String> ids) {
+        int index = box.getSelectedIndex();
+        return index >= 0 && index < ids.size() ? ids.get(index) : null;
+    }
+
+    /** The last position of a track on or before a frame, or null. */
+    private Point lastPositionBefore(String trackId, int frameIndex) {
+        Map<Integer, Point> points = trackAnnotations.get(trackId);
+        Point last = null;
+        int lastFrame = Integer.MIN_VALUE;
+        if (points != null) {
+            for (Map.Entry<Integer, Point> e : points.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getKey() <= frameIndex && e.getKey() > lastFrame) {
+                    lastFrame = e.getKey();
+                    last = e.getValue();
+                }
             }
         }
-        if (candidates.size() < 2) {
+        return last;
+    }
+
+    private void chooseExistingDaughters(String motherId, int f, int count) {
+        Point from = lastPositionBefore(motherId, f);
+        List<String> candidates = tracksNearestFirst(motherId, from, f, id -> {
+            int[] span = TrackEdits.frameSpan(trackAnnotations.get(id));
+            return span != null && span[1] >= f && !trackParents.containsKey(id)
+                && !trackCompleted.getOrDefault(id, false) && !TrackEdits.wouldLoop(trackParents, id, motherId);
+        });
+        if (candidates.size() < count) {
             JOptionPane.showMessageDialog(frame,
-                "Two tracks without a mother that continue after frame " + f + " are needed.\n"
-                    + "Choose Click the daughters instead to create them.",
+                (count == 1 ? "An open track" : "Two open tracks") + " without a mother that "
+                    + (count == 1 ? "continues" : "continue") + " after frame " + f
+                    + (count == 1 ? " is" : " are") + " needed.\n"
+                    + "Choose to click the " + (count == 1 ? "daughter" : "daughters") + " instead.",
                 "Divide " + motherId, JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-        JComboBox<String> first = new JComboBox<>(candidates.toArray(new String[0]));
-        JComboBox<String> second = new JComboBox<>(candidates.toArray(new String[0]));
-        first.setSelectedIndex(0);
-        second.setSelectedIndex(1);
+        List<JComboBox<String>> boxes = new ArrayList<>();
         JPanel panel = new JPanel(new GridLayout(0, 1, 0, 4));
-        panel.add(new JLabel("Daughters of " + motherId + " from frame " + (f + 1) + ":"));
-        panel.add(first);
-        panel.add(second);
-        panel.add(new JLabel("Their positions before frame " + (f + 1) + " are removed."));
+        panel.add(new JLabel((count == 1 ? "Another daughter" : "Daughters") + " of " + motherId + " from frame "
+            + (f + 1) + " (nearest tracks first):"));
+        for (int i = 0; i < count; i++) {
+            JComboBox<String> box = candidateBox(candidates, from, f);
+            box.setSelectedIndex(i);
+            boxes.add(box);
+            panel.add(box);
+        }
+        panel.add(new JLabel("Positions before frame " + (f + 1) + " are removed from the chosen "
+            + (count == 1 ? "track." : "tracks.")));
         int ok = JOptionPane.showConfirmDialog(frame, panel, "Divide " + motherId,
             JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (ok != JOptionPane.OK_OPTION) {
             return;
         }
-        String d1 = (String) first.getSelectedItem();
-        String d2 = (String) second.getSelectedItem();
-        if (d1 == null || d2 == null || d1.equals(d2)) {
-            JOptionPane.showMessageDialog(frame, "Choose two different tracks.", "Divide " + motherId,
-                JOptionPane.INFORMATION_MESSAGE);
-            return;
+        List<String> chosen = new ArrayList<>();
+        for (JComboBox<String> box : boxes) {
+            String id = chosenTrack(box, candidates);
+            if (id == null || chosen.contains(id)) {
+                JOptionPane.showMessageDialog(frame, "Choose two different tracks.", "Divide " + motherId,
+                    JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            chosen.add(id);
         }
         saveState("Divide " + motherId);
         endMotherBefore(motherId, f);
-        for (String d : List.of(d1, d2)) {
+        for (String d : chosen) {
             trackParents.put(d, motherId);
             startDaughterAt(d, f);
+            frameSuggestions.remove(d);
         }
+        frameSuggestions.remove(motherId);
+        List<String> all = TrackEdits.daughters(trackParents, motherId);
         events.emit(AnnotationEvents.Type.TRACK_EDITED, "operation", "divide", "track", motherId, "frame", f,
-            "daughters", new JSONArray(List.of(d1, d2)));
+            "daughters", new JSONArray(all));
         markAnnotationsDirty();
         refreshAnnotationList();
         loadSliceImage();
         frameSlider.repaint();
-        setStatus(motherId + " divides on frame " + (f + 1) + " into " + d1 + " and " + d2);
+        setStatus(motherId + " divides on frame " + (f + 1) + " into " + andList(all));
     }
 
-    /** A click while RIPPLE waits for daughters: create the daughter track and track it from the click. */
+    /**
+     * A click while RIPPLE waits for daughters: create the daughter track and
+     * track it from the click. The whole division is one undo step (saved when
+     * Divide was chosen), so the click adds none of its own.
+     */
     private void handleDivisionClick(int imgX, int imgY) {
         String motherId = divisionMotherId;
         if (motherId == null || !trackAnnotations.containsKey(motherId)) {
-            stopDivision(null);
+            resetDivisionMode();
             return;
         }
         if (currentSlice - 1 != divisionFrame) {
             goToFrame(divisionFrame + 1);
-            setStatus("Click the daughter cells of " + motherId + " on frame " + (divisionFrame + 1) + " (Esc stops)");
+            setStatus("Click the daughters of " + motherId + " on frame " + (divisionFrame + 1) + " (Esc stops)");
             return;
         }
         if (blockIfServerBusy("Add a daughter track")) {
@@ -2044,20 +2276,22 @@ public class VideoAnnotationTool {
         trackTrimRange.put(daughter, new int[]{divisionFrame, lastFrameIndex()});
         divisionDaughters.add(daughter);
         selectTrack(daughter);
-        boolean last = divisionDaughters.size() >= 2;
-        String first = divisionDaughters.get(0);
+        divisionClicksLeft--;
+        boolean last = divisionClicksLeft <= 0;
         int f = divisionFrame;
         if (last) {
-            divisionMotherId = null;
-            divisionFrame = -1;
-            divisionDaughters.clear();
+            resetDivisionMode();
         }
         refreshAnnotationList();
-        handleTrackInitialization(imgX, imgY, currentSlice);
+        startTrackFromClick(imgX, imgY, currentSlice, false);
+        if (!trackAnnotations.containsKey(daughter)) {
+            return;  // tracking the daughter was cancelled, which took the division back
+        }
         if (last) {
-            setStatus(motherId + " divides on frame " + (f + 1) + " into " + first + " and " + daughter);
+            setStatus(motherId + " divides on frame " + (f + 1) + " into "
+                + andList(TrackEdits.daughters(trackParents, motherId)));
         } else {
-            setStatus("Now click the second daughter cell of " + motherId + " on frame " + (f + 1) + " (Esc stops)");
+            setStatus("Now click the next daughter of " + motherId + " on frame " + (f + 1) + " (Esc stops)");
         }
     }
 
@@ -2065,9 +2299,7 @@ public class VideoAnnotationTool {
     private void stopDivision(String status) {
         String motherId = divisionMotherId;
         int count = divisionDaughters.size();
-        divisionMotherId = null;
-        divisionFrame = -1;
-        divisionDaughters.clear();
+        resetDivisionMode();
         if (status != null) {
             setStatus(status);
         } else if (motherId != null) {
@@ -2075,6 +2307,14 @@ public class VideoAnnotationTool {
                 + "Ctrl+Z undoes the division.");
         }
         imageLabel.repaint();
+    }
+
+    /** Forgets that RIPPLE was waiting for daughter clicks (the tracks or the video changed). */
+    private void resetDivisionMode() {
+        divisionMotherId = null;
+        divisionFrame = -1;
+        divisionClicksLeft = 0;
+        divisionDaughters.clear();
     }
 
     /** Split: the track ends on the frame before the current one, and a new track continues from it. */
@@ -2122,38 +2362,50 @@ public class VideoAnnotationTool {
             setStatus(firstId + " has no positions yet");
             return;
         }
-        List<String> candidates = new ArrayList<>();
-        for (String id : getSortedTrackIds()) {
+        Point end = trackAnnotations.get(firstId).get(spanA[1]);
+        List<String> candidates = tracksNearestFirst(firstId, end, spanA[1] + 1, id -> {
             int[] span = TrackEdits.frameSpan(trackAnnotations.get(id));
-            if (!id.equals(firstId) && span != null && span[0] > spanA[1]
-                    && !trackCompleted.getOrDefault(id, false) && !TrackEdits.wouldLoop(trackParents, id, firstId)) {
-                candidates.add(id);
-            }
-        }
+            return span != null && span[0] > spanA[1] && !trackCompleted.getOrDefault(id, false)
+                && !TrackEdits.wouldLoop(trackParents, id, firstId);
+        });
         if (candidates.isEmpty()) {
             JOptionPane.showMessageDialog(frame,
                 "No open track starts after " + firstId + " ends (frame " + (spanA[1] + 1) + ").",
                 "Join " + firstId, JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-        JComboBox<String> choice = new JComboBox<>(candidates.toArray(new String[0]));
+        // A track that continues did not divide: joining takes its division back.
+        List<String> daughters = TrackEdits.daughters(trackParents, firstId);
+        JComboBox<String> choice = candidateBox(candidates, end, spanA[1] + 1);
         JPanel panel = new JPanel(new GridLayout(0, 1, 0, 4));
-        panel.add(new JLabel(firstId + " ends on frame " + (spanA[1] + 1) + ". Continue it with:"));
+        panel.add(new JLabel(firstId + " ends on frame " + (spanA[1] + 1) + ". Continue it with (nearest tracks first):"));
         panel.add(choice);
-        panel.add(new JLabel("The chosen track is merged into " + firstId + ", and any gap is tracked."));
+        panel.add(new JLabel("The chosen track becomes part of " + firstId + ", and any gap is tracked."));
+        if (!daughters.isEmpty()) {
+            panel.add(new JLabel(firstId + " will no longer divide into " + andList(daughters) + "."));
+        }
         int ok = JOptionPane.showConfirmDialog(frame, panel, "Join " + firstId,
             JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        String secondId = (String) choice.getSelectedItem();
+        String secondId = chosenTrack(choice, candidates);
         if (ok != JOptionPane.OK_OPTION || secondId == null) {
             return;
         }
         saveState("Join " + firstId + " and " + secondId);
         TrackEdits.Piece joined = TrackEdits.join(pieceOf(firstId), pieceOf(secondId));
         storePiece(firstId, joined);
+        trackParents.values().removeIf(firstId::equals);
         TrackEdits.moveDaughters(trackParents, secondId, firstId);
         long time = trackTotalTime.getOrDefault(firstId, 0L) + Math.max(0L, trackTotalTime.getOrDefault(secondId, 0L));
         trackTotalTime.put(firstId, time);
+        if (!trackLabels.containsKey(firstId) && trackLabels.containsKey(secondId)) {
+            trackLabels.put(firstId, trackLabels.get(secondId));
+        }
+        if (trackNotes.containsKey(secondId)) {
+            String note = trackNotes.get(secondId);
+            trackNotes.merge(firstId, note, (a, b) -> a.equals(b) ? a : a + "\n" + b);
+        }
         removeTrackData(secondId);
+        frameSuggestions.remove(firstId);
         events.emit(AnnotationEvents.Type.TRACK_EDITED, "operation", "join", "track", firstId, "joined", secondId);
         markAnnotationsDirty();
         selectTrack(firstId);
@@ -2199,25 +2451,34 @@ public class VideoAnnotationTool {
             return;
         }
         int f = currentSlice - 1;
-        List<String> candidates = new ArrayList<>();
-        for (String id : getSortedTrackIds()) {
-            int[] span = TrackEdits.frameSpan(trackAnnotations.get(id));
-            if (!id.equals(trackId) && span != null && span[1] >= f && !trackCompleted.getOrDefault(id, false)) {
-                candidates.add(id);
-            }
-        }
-        if (candidates.isEmpty()) {
-            setStatus("No other open track continues after frame " + f);
+        // Both tracks need frames before and from the current frame: otherwise
+        // there is nothing to exchange, and Join or Split is the right tool.
+        int[] own = TrackEdits.frameSpan(trackAnnotations.get(trackId));
+        if (own == null || own[0] >= f || own[1] < f) {
+            JOptionPane.showMessageDialog(frame,
+                "Go to the first frame on which " + trackId + " follows the wrong object, then choose Swap.\n"
+                    + (own == null ? "" : "That frame must be between frame " + (own[0] + 2) + " and frame "
+                        + (own[1] + 1) + "."),
+                "Swap " + trackId, JOptionPane.INFORMATION_MESSAGE);
             return;
         }
-        JComboBox<String> choice = new JComboBox<>(candidates.toArray(new String[0]));
+        Point here = trackAnnotations.get(trackId).get(f);
+        List<String> candidates = tracksNearestFirst(trackId, here, f, id -> {
+            int[] span = TrackEdits.frameSpan(trackAnnotations.get(id));
+            return span != null && span[0] < f && span[1] >= f && !trackCompleted.getOrDefault(id, false);
+        });
+        if (candidates.isEmpty()) {
+            setStatus("No other open track has frames before and after frame " + (f + 1));
+            return;
+        }
+        JComboBox<String> choice = candidateBox(candidates, here, f);
         JPanel panel = new JPanel(new GridLayout(0, 1, 0, 4));
         panel.add(new JLabel("From frame " + (f + 1) + " on, " + trackId + " and the chosen track"));
-        panel.add(new JLabel("exchange their positions. Use this when two tracks switched cells."));
+        panel.add(new JLabel("exchange their positions. Use this when two tracks switched objects."));
         panel.add(choice);
         int ok = JOptionPane.showConfirmDialog(frame, panel, "Swap " + trackId,
             JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        String otherId = (String) choice.getSelectedItem();
+        String otherId = chosenTrack(choice, candidates);
         if (ok != JOptionPane.OK_OPTION || otherId == null) {
             return;
         }
@@ -2954,7 +3215,8 @@ public class VideoAnnotationTool {
     private void toggleOcclusionSegment() {
         if (!occlusionModeActive || occlusionModeSegments == null) return;
         
-        int currentFrame = currentSlice - 1;  // Convert to 0-indexed
+        // 0-indexed, and never outside the frames the track covers
+        int currentFrame = Math.max(occlusionModeMinFrame, Math.min(occlusionModeMaxFrame, currentSlice - 1));
         
         if (occlusionModePendingStart < 0) {
             // No pending segment - start a new occlusion
@@ -3135,6 +3397,10 @@ public class VideoAnnotationTool {
      */
     private void applyOcclusionModeAndExit() {
         if (!occlusionModeActive) return;
+        if (occlusionModeTrackId == null || !trackAnnotations.containsKey(occlusionModeTrackId)) {
+            exitOcclusionMode();  // the track was removed meanwhile
+            return;
+        }
         
         // Warn if there's a pending segment
         if (occlusionModePendingStart >= 0) {
@@ -3383,7 +3649,7 @@ public class VideoAnnotationTool {
             String icon = "● ";
             Color color = ACCENT_GREEN;
             
-            String lowerMsg = message.toLowerCase();
+            String lowerMsg = message.toLowerCase(java.util.Locale.ROOT);
             if (lowerMsg.contains("error") || lowerMsg.contains("failed")) {
                 icon = "● ";
                 color = ACCENT_RED;
@@ -3882,11 +4148,12 @@ public class VideoAnnotationTool {
         JMenuItem importMenuItem = createStyledMenuItem("  Import annotations...          Ctrl+I  ");
         importMenuItem.addActionListener(e -> importAnnotations());
         fileMenu.add(importMenuItem);
-        JMenuItem importCtcMenuItem = createStyledMenuItem("  Import tracks from another tracker (CTC format)...  ");
-        importCtcMenuItem.setToolTipText("<html>res_track.txt or man_track.txt with its label images, as HOCT and other<br>"
-            + "cell trackers write them. You then correct the tracks instead of creating them.</html>");
-        importCtcMenuItem.addActionListener(e -> importCellTrackingChallenge());
-        fileMenu.add(importCtcMenuItem);
+        JMenuItem importTrackerMenuItem = createStyledMenuItem("  Import tracks from another tracker...  ");
+        importTrackerMenuItem.setToolTipText("<html>A TrackMate file, a Cell Tracking Challenge result (res_track.txt with its<br>"
+            + "label images), or a table with one row per position. You then correct the<br>"
+            + "tracks instead of making them.</html>");
+        importTrackerMenuItem.addActionListener(e -> importTracksFromTracker());
+        fileMenu.add(importTrackerMenuItem);
         JMenuItem exportVideoMenuItem = createStyledMenuItem("  Export video...  ");
         exportVideoMenuItem.addActionListener(e -> showExportVideoDialog());
         fileMenu.add(exportVideoMenuItem);
@@ -5144,7 +5411,7 @@ public class VideoAnnotationTool {
                         String action = isSelected ? "Deselect" : "Select";
                         String completedNote = trackCompleted.getOrDefault(hoveredTrackId, false) ? " (completed)" : "";
                         int selectedCount = (int) trackSelected.values().stream().filter(v -> v).count();
-                        setStatus("Click to " + action.toLowerCase() + ": " + hoveredTrackId + completedNote + " (" + selectedCount + " selected)");
+                        setStatus("Click to " + action.toLowerCase(java.util.Locale.ROOT) + ": " + hoveredTrackId + completedNote + " (" + selectedCount + " selected)");
                     } else {
                         int selectedCount = (int) trackSelected.values().stream().filter(v -> v).count();
                         setStatus("Multi-Select Mode: Ctrl+click to toggle track selection (" + selectedCount + " selected)");
@@ -5290,6 +5557,13 @@ public class VideoAnnotationTool {
             
             // Only process KEY_PRESSED for shortcuts
             if (e.getID() != KeyEvent.KEY_PRESSED) return false;
+            
+            // Shortcuts belong to the main window: not to a dialog on top of it (a file
+            // chooser, a note being typed, the wait for the tracker), and not to a text field.
+            if (KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow() != frame
+                    || isEditingTextComponent()) {
+                return false;
+            }
             
             // Handle ESC key to cancel trim mode
             if (e.getKeyCode() == KeyEvent.VK_ESCAPE && trimModeActive) {
@@ -6541,7 +6815,7 @@ public class VideoAnnotationTool {
         
         // Method/resolution info at bottom
         StringBuilder infoText = new StringBuilder();
-        infoText.append("Current method: ").append(flowMethod.toUpperCase());
+        infoText.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT));
         if (imp != null) {
             infoText.append(" | Working resolution: ").append(imp.getWidth()).append("x").append(imp.getHeight());
         }
@@ -6761,7 +7035,7 @@ public class VideoAnnotationTool {
                 // Build informative message
                 StringBuilder message = new StringBuilder();
                 message.append("Optical flow is required for tracking.\n\n");
-                message.append("Current method: ").append(flowMethod.toUpperCase());
+                message.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT));
                 if (imp != null) {
                     message.append(" | Working resolution: ").append(imp.getWidth()).append("x").append(imp.getHeight());
                 }
@@ -6832,7 +7106,7 @@ public class VideoAnnotationTool {
                 // No compatible cached files - either none exist or all are wrong resolution
                 StringBuilder message = new StringBuilder();
                 message.append("Optical flow hasn't been computed for this resolution.\n\n");
-                message.append("Current method: ").append(flowMethod.toUpperCase());
+                message.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT));
                 if (imp != null) {
                     message.append("\nWorking resolution: ").append(imp.getWidth()).append("x").append(imp.getHeight());
                 }
@@ -7058,6 +7332,15 @@ public class VideoAnnotationTool {
     }
 
     private void handleTrackInitialization(int imgX, int imgY, int frameNumber) {
+        startTrackFromClick(imgX, imgY, frameNumber, true);
+    }
+
+    /**
+     * Starts the selected track from a click.
+     *
+     * @param ownUndoStep false when the click belongs to an operation that already saved its undo step (Divide)
+     */
+    private void startTrackFromClick(int imgX, int imgY, int frameNumber, boolean ownUndoStep) {
         if (!allowBatchAnnotation("annotate")) {
             return;
         }
@@ -7071,6 +7354,12 @@ public class VideoAnnotationTool {
         }
         
         Map<Integer, Point> frameMap = trackAnnotations.get(selectedTrackId);
+        String lockReason = rangeLockReason(selectedTrackId, frameNumber - 1);
+        if (lockReason != null) {
+            JOptionPane.showMessageDialog(frame, lockReason, "Outside " + selectedTrackId,
+                JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         
         if (!frameMap.isEmpty()) {
             // Track already exists - ask if user wants to replace
@@ -7087,7 +7376,7 @@ public class VideoAnnotationTool {
             } else {
                 return;
             }
-        } else {
+        } else if (ownUndoStep) {
             saveState("Create new annotation point");
         }
         
@@ -7096,15 +7385,17 @@ public class VideoAnnotationTool {
         
         // Add first anchor at current frame (for bidirectional propagation)
         trackAnchors.get(selectedTrackId).add(new Anchor(frameIndex, imgX, imgY));
+        boolean multiSeedMode = isMultiSeedMode();
+        if (multiSeedMode) {
+            // The activity log records the track as it is after the click.
+            frameMap.put(frameIndex, new Point(imgX, imgY));
+        }
         events.emit(AnnotationEvents.Type.POINT_ADDED, "kind", "seed", "track", selectedTrackId, "frame", frameIndex,
             "x", imgX, "y", imgY, "scale_x", scaleFactorX, "scale_y", scaleFactorY, "anchors", 1,
-            "multi_seed", isMultiSeedMode(), "style", correctionMethod());
-        
-        boolean multiSeedMode = isMultiSeedMode();
+            "multi_seed", multiSeedMode, "style", correctionMethod());
         
         if (multiSeedMode) {
             // Multi-seed mode: Just add the anchor point, don't propagate automatically
-            frameMap.put(frameIndex, new Point(imgX, imgY));
             correctionMode = true;
             setStatus("Added anchor at Frame " + frameNumber + ". Add more anchors, then click 'Run Track Optimization'.");
             
@@ -7149,17 +7440,21 @@ public class VideoAnnotationTool {
                 new int[]{Math.min(range[0], frameIndex), Math.max(range[1], frameIndex)});
         }
         
-        // Check if this frame already has a correction
-        List<Anchor> anchors = trackAnchors.get(selectedTrackId);  // Should be List<Anchor>
+        // Check if this frame already has a correction. A position imported from
+        // another tracker is replaced without asking: it is not the user's own click.
+        List<Anchor> anchors = trackAnchors.get(selectedTrackId);
         boolean hasAnchor = false;
-        for (Anchor anchor : anchors) {  // Should iterate over Anchor, not Point
+        boolean ownAnchor = false;
+        for (Anchor anchor : anchors) {
             if (anchor.frame == frameIndex) {
                 hasAnchor = true;
-                break;
+                ownAnchor |= !anchor.imported;
             }
         }
         
-        if (hasAnchor) {
+        if (hasAnchor && !ownAnchor) {
+            anchors.removeIf(a -> a.frame == frameIndex);
+        } else if (hasAnchor) {
             int confirm = JOptionPane.showConfirmDialog(frame,
                 "Frame " + currentSlice + " already has a correction.\n" +
                 "Do you want to update it?",
@@ -7178,11 +7473,16 @@ public class VideoAnnotationTool {
         Map<Integer, Point> trackBefore = trackAnnotations.get(selectedTrackId);
         Point estimate = trackBefore == null ? null : trackBefore.get(frameIndex);
         anchors.add(new Anchor(frameIndex, imgX, imgY));
+        boolean multiSeedMode = isMultiSeedMode();
+        if (multiSeedMode) {
+            // No tracking follows in this mode, so the click itself is the change the log records.
+            trackAnnotations.get(selectedTrackId).put(frameIndex, new Point(imgX, imgY));
+        }
         events.emit(AnnotationEvents.Type.POINT_ADDED, "kind", "correction", "track", selectedTrackId,
             "frame", frameIndex, "x", imgX, "y", imgY, "scale_x", scaleFactorX, "scale_y", scaleFactorY,
             "estimate_x", estimate == null ? null : estimate.x, "estimate_y", estimate == null ? null : estimate.y,
             "error_px", estimate == null ? null : Math.round(estimate.distance(imgX, imgY) * 100) / 100.0,
-            "replaced", hasAnchor, "anchors", anchors.size(), "multi_seed", isMultiSeedMode(),
+            "replaced", hasAnchor, "anchors", anchors.size(), "multi_seed", multiSeedMode,
             "style", correctionMethod(),
             "local", Boolean.parseBoolean(config.getProperty("correction.local.mode", "false")));
         
@@ -7195,16 +7495,28 @@ public class VideoAnnotationTool {
         setStatus("Optimizing track with " + anchors.size() + " anchor points...");
         
         // In multi-seed mode, just add the anchor without auto-optimization
-        boolean multiSeedMode = isMultiSeedMode();
         if (multiSeedMode) {
             // Just update the display with the new anchor point
-            Map<Integer, Point> frameMap = trackAnnotations.get(selectedTrackId);
-            frameMap.put(frameIndex, new Point(imgX, imgY));
             loadSliceImage();
             refreshAnnotationList();
             imageLabel.repaint();
             frameSlider.repaint(); // Update slider to show new anchor
             setStatus("Added correction anchor. Click 'Run Track Optimization' to apply changes.");
+        } else if (everyFrameAnchored(selectedTrackId)) {
+            // Every frame of the track is a fixed position (an imported track):
+            // the click moves this frame, and there is nothing to track again.
+            Map<Integer, Point> frameMap = trackAnnotations.get(selectedTrackId);
+            Map<Integer, Point> before = TrackingParameters.deepCopyPoints(frameMap);
+            frameMap.put(frameIndex, new Point(imgX, imgY));
+            trackOptimized.put(selectedTrackId, true);
+            frameSuggestions.remove(selectedTrackId);
+            emitTrackUpdated(selectedTrackId, "correction", before, frameMap, 0, anchors.size());
+            markAnnotationsDirty();
+            loadSliceImage();
+            refreshAnnotationList();
+            imageLabel.repaint();
+            frameSlider.repaint();
+            setStatus(selectedTrackId + " corrected on frame " + currentSlice);
         } else {
             // Single-seed mode: Optimize immediately (original behavior)
             // Pass the frame index of the correction just made for local mode
@@ -7212,18 +7524,27 @@ public class VideoAnnotationTool {
         }
     }
 
+    /**
+     * True when the track has an anchor on every frame it covers (its frame
+     * range, or the whole video when it has none). The tracker then has no
+     * frame left to estimate.
+     */
+    private boolean everyFrameAnchored(String trackId) {
+        int[] range = trackTrimRange.get(trackId);
+        int first = range != null ? range[0] : 0;
+        int last = range != null ? range[1] : lastFrameIndex();
+        return TrackEdits.fullyAnchored(trackAnchors.get(trackId), first, last);
+    }
+
+    /** Number of frames a track can cover: the working clip's last frame + 1, or the video's length. */
     private int getVideoFrameCount(String trackId) {
         if (batchCoordinator.isWork() && batchCoordinator.workingRange() != null) {
             return batchCoordinator.workingRange().endFrame + 1;
         }
-        Map<Integer, Point> existingTrack = trackAnnotations.get(trackId);
-        if (existingTrack != null && !existingTrack.isEmpty()) {
-            return existingTrack.keySet().stream().max(Integer::compareTo).orElse(0) + 1;
+        if (totalSlices > 0) {
+            return totalSlices;
         }
-        if (imp != null) {
-            return imp.getNSlices();
-        }
-        return 0;
+        return imp != null ? imp.getNSlices() : 0;
     }
 
     private void optimizeTrackWithAnchors(String trackId) {
@@ -7276,7 +7597,10 @@ public class VideoAnnotationTool {
         
         // Get existing track data
         Map<Integer, Point> existingTrack = trackAnnotations.get(trackId);
-        boolean useLocalCorrection = TrackingParameters.shouldUseLocalCorrection(
+        // A click outside the frames the track has now extends it: that takes the whole track.
+        int[] existingSpan = TrackEdits.frameSpan(existingTrack);
+        boolean insideTrack = existingSpan != null && correctionFrame >= existingSpan[0] && correctionFrame <= existingSpan[1];
+        boolean useLocalCorrection = insideTrack && TrackingParameters.shouldUseLocalCorrection(
             localMode, existingTrack, correctionFrame);
         
         // Prepare anchors for optimization
@@ -7440,7 +7764,7 @@ public class VideoAnnotationTool {
         SwingWorker<Map<Integer, Point>, Void> worker = new SwingWorker<Map<Integer, Point>, Void>() {
             @Override
             protected Map<Integer, Point> doInBackground() throws Exception {
-                String outputDir = getOutputDirectory();
+                String outputDir = trackScratchDirectory();
                 
                 // Create anchors JSON file
                 File anchorsFile = new File(outputDir, "anchors_temp.json");
@@ -7869,7 +8193,7 @@ public class VideoAnnotationTool {
     
     // Helper to check if running on Windows
     private boolean isWindowsOS() {
-        return System.getProperty("os.name").toLowerCase().contains("win");
+        return System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win");
     }
     
     /**
@@ -8119,6 +8443,7 @@ public class VideoAnnotationTool {
                 throw new IOException("Could not start the tracking engine.\n" + result.tail(25));
             }
             serverAvailable = true;
+            opticalFlowComputed = false;  // the new engine has none
         }
     }
 
@@ -8319,7 +8644,7 @@ public class VideoAnnotationTool {
 
     // Helper method for remote track propagation (synchronous, for batch operations)
     private Map<Integer, Point> propagateTrackSync(String trackId, int seedX, int seedY, int seedFrame) throws Exception {
-        String outputDir = getOutputDirectory();
+        String outputDir = trackScratchDirectory();
         // Use original video name for output file naming (important for compressed videos)
         String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
         
@@ -8429,7 +8754,7 @@ public class VideoAnnotationTool {
 
     // Helper method for remote track optimization with anchors
     private Map<Integer, Point> optimizeTrackRemote(String trackId, List<Anchor> anchors) throws Exception {
-        String outputDir = getOutputDirectory();
+        String outputDir = trackScratchDirectory();
         String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
 
         // Get correction method settings
@@ -8727,7 +9052,7 @@ public class VideoAnnotationTool {
                         "\n\nPlease check:\n" +
                         "1. Bash script is accessible and executable\n" +
                         "2. Conda environment is properly configured\n" +
-                        "3. Configuration settings (Options > Edit Configuration)",
+                        "3. Configuration settings (View > Advanced Configuration)",
                         "Error",
                         JOptionPane.ERROR_MESSAGE);
                     ex.printStackTrace();
@@ -8839,7 +9164,7 @@ public class VideoAnnotationTool {
         
         // Get flow method for correct logging
         final String flowMethod = getConfiguredFlowMethod();
-        final String flowMethodUpper = flowMethod.toUpperCase();
+        final String flowMethodUpper = flowMethod.toUpperCase(java.util.Locale.ROOT);
 
         // Choose which cached flow file to load from disk.
         // IMPORTANT: this avoids recomputation and avoids expensive cache-file pattern searches.
@@ -9116,7 +9441,7 @@ public class VideoAnnotationTool {
         SwingWorker<Map<Integer, Point>, Void> worker = new SwingWorker<Map<Integer, Point>, Void>() {
             @Override
             protected Map<Integer, Point> doInBackground() throws Exception {
-                String outputDir = getOutputDirectory();
+                String outputDir = trackScratchDirectory();
                 String videoBaseName = new File(currentVideoPath).getName().replaceFirst("\\.[^.]+$", "");
 
                 // Sent straight to the tracking engine (no script or conda start per step).
@@ -9213,6 +9538,24 @@ public class VideoAnnotationTool {
         serverOperationInProgress = true;  // Mark operation as in progress
         worker.execute();
         progressDialog.setVisible(true); // Show modal dialog (blocks until worker calls dispose)
+    }
+
+    /**
+     * Folder for the files a tracking request passes through (the anchors it
+     * sends and the track it gets back). It is RIPPLE's own temporary folder,
+     * never the video's folder: there the result's name is the one Save
+     * proposes for the user's annotations, and the folder may be read-only.
+     */
+    private String trackScratchDirectory() {
+        if (trackScratchDir == null || !trackScratchDir.isDirectory()) {
+            try {
+                trackScratchDir = Files.createTempDirectory("ripple-track-").toFile();
+                trackScratchDir.deleteOnExit();
+            } catch (IOException e) {
+                return getOutputDirectory();
+            }
+        }
+        return trackScratchDir.getAbsolutePath();
     }
 
     private String getOutputDirectory() {
@@ -9336,7 +9679,7 @@ public class VideoAnnotationTool {
         contentPanel.add(titleLabel, BorderLayout.NORTH);
         
         JLabel messageLabel = new JLabel("<html><center><span style='color: #E8EAED;'>Creating colorized motion field...</span><br>" +
-            "<span style='color: #9AA0A6; font-size: 11px;'>Method: " + flowMethod.toUpperCase() + "</span></center></html>");
+            "<span style='color: #9AA0A6; font-size: 11px;'>Method: " + flowMethod.toUpperCase(java.util.Locale.ROOT) + "</span></center></html>");
         messageLabel.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         messageLabel.setForeground(TEXT_SECONDARY);
         messageLabel.setHorizontalAlignment(SwingConstants.CENTER);
@@ -9579,7 +9922,7 @@ public class VideoAnnotationTool {
             // Build informative message
             StringBuilder message = new StringBuilder();
             message.append("Optical flow files exist for this video.\n\n");
-            message.append("Current method: ").append(flowMethod.toUpperCase());
+            message.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT));
             if (imp != null) {
                 message.append(" | Working resolution: ").append(imp.getWidth()).append("x").append(imp.getHeight());
             }
@@ -9655,7 +9998,7 @@ public class VideoAnnotationTool {
             // No existing optical flow file, just compute
             int result = JOptionPane.showConfirmDialog(frame,
                 "This will compute the optical flow for this video.\n" +
-                "Current method: " + flowMethod.toUpperCase() + "\n\n" +
+                "Current method: " + flowMethod.toUpperCase(java.util.Locale.ROOT) + "\n\n" +
                 "This may take a few minutes depending on video size.\n\n" +
                 "Continue?",
                 "Compute Optical Flow",
@@ -9738,7 +10081,7 @@ public class VideoAnnotationTool {
         for (String method : availableMethods) {
             String marker = method.equals(currentMethod) ? " ← current" : "";
             java.util.List<File> files = methodFiles.get(method);
-            message.append("  • ").append(method.toUpperCase()).append(marker);
+            message.append("  • ").append(method.toUpperCase(java.util.Locale.ROOT)).append(marker);
             if (files.size() == 1) {
                 message.append(" (").append(files.get(0).getName()).append(")");
             } else {
@@ -9751,12 +10094,12 @@ public class VideoAnnotationTool {
             message.append("\nNote: ").append(totalIncompatible).append(" cached file(s) ignored (different resolution)\n");
         }
         
-        message.append("\nCurrent method: ").append(currentMethod.toUpperCase());
+        message.append("\nCurrent method: ").append(currentMethod.toUpperCase(java.util.Locale.ROOT));
         message.append("\n\nSelect a method to switch to:");
         
         String[] options = availableMethods.toArray(new String[0]);
         for (int i = 0; i < options.length; i++) {
-            options[i] = options[i].toUpperCase();
+            options[i] = options[i].toUpperCase(java.util.Locale.ROOT);
         }
         
         String selected = (String) JOptionPane.showInputDialog(
@@ -9766,17 +10109,17 @@ public class VideoAnnotationTool {
             JOptionPane.QUESTION_MESSAGE,
             null,
             options,
-            currentMethod.toUpperCase()
+            currentMethod.toUpperCase(java.util.Locale.ROOT)
         );
         
         if (selected == null) {
             return; // User cancelled
         }
         
-        String selectedMethod = selected.toLowerCase();
+        String selectedMethod = selected.toLowerCase(java.util.Locale.ROOT);
         
         if (selectedMethod.equals(currentMethod)) {
-            setStatus("Already using " + selectedMethod.toUpperCase() + " flow method");
+            setStatus("Already using " + selectedMethod.toUpperCase(java.util.Locale.ROOT) + " flow method");
             return;
         }
         
@@ -9795,7 +10138,7 @@ public class VideoAnnotationTool {
         // CRITICAL: Actually load the new flow into the server's memory cache
         // Without this, tracking would still use the old flow field
         final String finalSelectedMethod = selectedMethod;
-        setStatus("Loading " + selectedMethod.toUpperCase() + " flow into server...");
+        setStatus("Loading " + selectedMethod.toUpperCase(java.util.Locale.ROOT) + " flow into server...");
         
         SwingWorker<Boolean, Void> loadWorker = new SwingWorker<Boolean, Void>() {
             @Override
@@ -9810,7 +10153,7 @@ public class VideoAnnotationTool {
                     if (success) {
                         opticalFlowComputed = true;
                         markWorkingClipFlowComputed();
-                        setStatus("Switched to " + finalSelectedMethod.toUpperCase() + " flow method");
+                        setStatus("Switched to " + finalSelectedMethod.toUpperCase(java.util.Locale.ROOT) + " flow method");
                         
                         // IMPORTANT: Clear cached data from the previous flow field
                         // This ensures tracks created with the new flow are consistent
@@ -9819,7 +10162,7 @@ public class VideoAnnotationTool {
                         
                         // Notify user of successful switch (no auto-prompt for visualization)
                         JOptionPane.showMessageDialog(frame,
-                            "Switched to " + finalSelectedMethod.toUpperCase() + " flow method.\n\n" +
+                            "Switched to " + finalSelectedMethod.toUpperCase(java.util.Locale.ROOT) + " flow method.\n\n" +
                             "The new flow field is now active for tracking.\n" +
                             "Note: Existing tracks may not align perfectly with the new flow.\n\n" +
                             "Click 'Flow Viz' to view the motion field visualization.",
@@ -9828,10 +10171,10 @@ public class VideoAnnotationTool {
                     } else {
                         // Revert the config change on failure
                         config.setProperty("flow.method", currentMethod);
-                        setStatus("Failed to load " + finalSelectedMethod.toUpperCase() + " flow");
+                        setStatus("Failed to load " + finalSelectedMethod.toUpperCase(java.util.Locale.ROOT) + " flow");
                         JOptionPane.showMessageDialog(frame,
                             "Failed to load the selected flow into the server.\n" +
-                            "Reverting to previous flow method: " + currentMethod.toUpperCase() + "\n\n" +
+                            "Reverting to previous flow method: " + currentMethod.toUpperCase(java.util.Locale.ROOT) + "\n\n" +
                             "Try reloading the video or restarting the server.",
                             "Warning",
                             JOptionPane.WARNING_MESSAGE);
@@ -10705,7 +11048,7 @@ public class VideoAnnotationTool {
      */
     private String mapDisplayToMethod(String display) {
         if (display == null) return Constants.FLOW_METHOD_DIS;
-        String lower = display.toLowerCase().trim();
+        String lower = display.toLowerCase(java.util.Locale.ROOT).trim();
         if (lower.equals("dis_fast") || lower.startsWith("dis_fast ") || lower.startsWith("dis (ultrafast)")) {
             return "dis_fast";
         }
@@ -11256,7 +11599,8 @@ public class VideoAnnotationTool {
             // Pause timer for the track being deleted to properly accumulate time
             pauseTrackTimer(selectedTrackId);
             saveState("Delete " + selectedTrackId);
-            events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(List.of(selectedTrackId)));
+            String deletedId = selectedTrackId;
+            leaveModesOf(deletedId);
             trackAnnotations.remove(selectedTrackId);
             trackColors.remove(selectedTrackId);
             trackAnchors.remove(selectedTrackId);
@@ -11279,6 +11623,7 @@ public class VideoAnnotationTool {
                 deleteTrackFromAllClipFiles(selectedTrackId);
             }
             selectedTrackId = null;
+            events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(List.of(deletedId)));
             
             // Ensure first track is selected after deletion
             ensureFirstTrackSelected();
@@ -11341,7 +11686,7 @@ public class VideoAnnotationTool {
                 // Build informative message
                 StringBuilder message = new StringBuilder();
                 message.append("Optical flow is required for tracking.\n\n");
-                message.append("Current method: ").append(flowMethod.toUpperCase()).append("\n");
+                message.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT)).append("\n");
                 message.append("Found ").append(cachedFiles.size()).append(" cached file(s):\n\n");
                 
                 for (int i = 0; i < Math.min(cachedFiles.size(), 5); i++) {
@@ -11395,7 +11740,7 @@ public class VideoAnnotationTool {
                 int result = JOptionPane.showConfirmDialog(frame,
                     "Optical flow has not been computed yet.\n" +
                     "Would you like to compute it now?\n\n" +
-                    "Current method: " + flowMethod.toUpperCase() + "\n" +
+                    "Current method: " + flowMethod.toUpperCase(java.util.Locale.ROOT) + "\n" +
                     "This is required for automatic track propagation.",
                     "Optical Flow Required",
                     JOptionPane.YES_NO_OPTION,
@@ -11664,7 +12009,7 @@ public class VideoAnnotationTool {
             List<String> daughters = TrackEdits.daughters(trackParents, trackId);
             if (!daughters.isEmpty()) {
                 JLabel divBadge = createInfoBadge("divides", new Color(95, 75, 120));
-                divBadge.setToolTipText(trackId + " divides into " + String.join(" and ", daughters));
+                divBadge.setToolTipText(trackId + " divides into " + andList(daughters));
                 infoRow.add(divBadge);
             }
             String note = trackNotes.get(trackId);
@@ -12185,8 +12530,8 @@ public class VideoAnnotationTool {
         
         saveState("Delete " + toRemove.size() + " selected tracks");
         
-        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(toRemove));
         for (String trackId : toRemove) {
+            leaveModesOf(trackId);
             trackAnnotations.remove(trackId);
             trackColors.remove(trackId);
             trackAnchors.remove(trackId);
@@ -12208,6 +12553,7 @@ public class VideoAnnotationTool {
                 selectedTrackId = null;
             }
         }
+        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(toRemove));
         
         // Ensure first track is selected after deletion
         ensureFirstTrackSelected();
@@ -12252,8 +12598,8 @@ public class VideoAnnotationTool {
         
         saveState("Remove all tracks");
         
-        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray(trackAnnotations.keySet()),
-            "all", true);
+        JSONArray removedIds = new JSONArray(trackAnnotations.keySet());
+        leaveTrackModes();
         trackAnnotations.clear();
         trackColors.clear();
         trackAnchors.clear();
@@ -12270,8 +12616,10 @@ public class VideoAnnotationTool {
         trackOcclusionSegments.clear();
         trackLabels.clear();
         trackNotes.clear();
+        frameSuggestions.clear();
         selectedTrackId = null;
         trackCounter = 1;
+        events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", removedIds, "all", true);
         
         refreshAnnotationList();
         imageLabel.repaint();
@@ -12458,7 +12806,7 @@ public class VideoAnnotationTool {
         
         // Force auto-contrast for AVI files if the image appears to be blank
         // This handles cases where AVI files have unusual pixel value ranges
-        if (currentVideoPath != null && currentVideoPath.toLowerCase().endsWith(".avi")) {
+        if (currentVideoPath != null && currentVideoPath.toLowerCase(java.util.Locale.ROOT).endsWith(".avi")) {
             double min = ip.getMin();
             double max = ip.getMax();
             
@@ -12492,7 +12840,7 @@ public class VideoAnnotationTool {
      */
     private int[] getVideoDimensionsLightweight(String path) {
         try {
-            String lowerPath = path.toLowerCase();
+            String lowerPath = path.toLowerCase(java.util.Locale.ROOT);
             
             if (lowerPath.endsWith(".tif") || lowerPath.endsWith(".tiff")) {
                 // For TIFF files, use FileInfo which reads only metadata
@@ -12629,7 +12977,7 @@ public class VideoAnnotationTool {
         setStatus("Loading and resizing video frame-by-frame...");
         
         try {
-            String lowerPath = videoPath.toLowerCase();
+            String lowerPath = videoPath.toLowerCase(java.util.Locale.ROOT);
             
             // Get dimensions first (lightweight)
             int[] dims = getVideoDimensionsLightweight(videoPath);
@@ -13589,7 +13937,7 @@ public class VideoAnnotationTool {
             } else {
                 // No compression - load at original resolution
                 // For large files, try to use virtual stack to avoid memory issues
-                String lowerPath = path.toLowerCase();
+                String lowerPath = path.toLowerCase(java.util.Locale.ROOT);
                 long fileSize = new File(path).length();
                 long sizeThreshold = 500L * 1024 * 1024; // 500 MB threshold
                 
@@ -13692,6 +14040,15 @@ public class VideoAnnotationTool {
             trackUntrimmedAnchors.clear();
             trackTrimRange.clear();
             trackParents.clear();
+            // These belong to the previous video's tracks as well.
+            trackOcclusionSegments.clear();
+            trackLabels.clear();
+            trackNotes.clear();
+            frameSuggestions.clear();
+            if (occlusionModeActive) {
+                exitOcclusionMode();
+            }
+            resetDivisionMode();
             
             // Reset brightness/contrast settings to avoid black screen issues
             viewMin = null;
@@ -13775,7 +14132,7 @@ public class VideoAnnotationTool {
             // Build informative message
             StringBuilder message = new StringBuilder();
             message.append("Optical flow files found for this video.\n\n");
-            message.append("Current method: ").append(flowMethod.toUpperCase());
+            message.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT));
             if (imp != null) {
                 message.append(" | Working resolution: ").append(imp.getWidth()).append("x").append(imp.getHeight());
             }
@@ -13842,7 +14199,7 @@ public class VideoAnnotationTool {
             StringBuilder message = new StringBuilder();
             message.append("Would you like to compute optical flow for this video?\n");
             message.append("This is required for automatic track propagation.\n\n");
-            message.append("Current method: ").append(flowMethod.toUpperCase());
+            message.append("Current method: ").append(flowMethod.toUpperCase(java.util.Locale.ROOT));
             if (imp != null) {
                 message.append("\nWorking resolution: ").append(imp.getWidth()).append("x").append(imp.getHeight());
             }
@@ -14222,6 +14579,9 @@ public class VideoAnnotationTool {
                     if (success != null && success) {
                         serverAvailable = true;
                         serverWasRunningOnStart = true; // Mark that we started the server
+                        // A new engine has no optical flow: the next click loads or computes it
+                        // with the user's settings, instead of the engine using its own defaults.
+                        opticalFlowComputed = false;
                         setStatus("Tracking engine initialized successfully");
                     } else {
                         // False return means cancelled during execution
@@ -14755,7 +15115,7 @@ public class VideoAnnotationTool {
             lastExportVideoDirectory = outputFile.getParentFile();
             persistChooserDirectories();
         }
-        if (!outputFile.getName().toLowerCase().endsWith(".mp4")) {
+        if (!outputFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".mp4")) {
             outputFile = new File(outputFile.getAbsolutePath() + ".mp4");
         }
         
@@ -15401,7 +15761,7 @@ public class VideoAnnotationTool {
             persistChooserDirectories();
         }
         // Ensure correct extension
-        if (!outputFile.getName().toLowerCase().endsWith(extension)) {
+        if (!outputFile.getName().toLowerCase(java.util.Locale.ROOT).endsWith(extension)) {
             outputFile = new File(outputFile.getAbsolutePath() + extension);
         }
         
@@ -15988,6 +16348,16 @@ public class VideoAnnotationTool {
                     return values;
                 }
                 @Override public void applySettings(Map<String, String> values) {
+                    if (settingsHeldForTutorial == null) {
+                        // The tutorial's own settings: the file keeps the user's until they are put back.
+                        Map<String, String> held = new LinkedHashMap<>();
+                        for (String key : values.keySet()) {
+                            held.put(key, config.getProperty(key));
+                        }
+                        settingsHeldForTutorial = held;
+                    } else {
+                        settingsHeldForTutorial = null;
+                    }
                     values.forEach((key, value) -> {
                         if (value == null) {
                             config.remove(key);
@@ -16091,8 +16461,8 @@ public class VideoAnnotationTool {
         trim.addActionListener(e -> startTrim(trackId));
         menu.add(trim);
         JMenuItem divide = new JMenuItem("Divide on frame " + frameNo + "...   D");
-        divide.setToolTipText("The cell divides: this track ends on frame " + (frameNo - 1)
-            + " and two daughter tracks start on frame " + frameNo + ".");
+        divide.setToolTipText("The object divides (a cell division, for example): this track ends on frame "
+            + (frameNo - 1) + " and two daughter tracks start on frame " + frameNo + ".");
         divide.addActionListener(e -> startDivision(trackId));
         menu.add(divide);
         JMenuItem split = new JMenuItem("Split on frame " + frameNo);
@@ -16561,8 +16931,10 @@ public class VideoAnnotationTool {
             public void mouseClicked(MouseEvent e) {
                 int row = table.getSelectedRow();
                 if (e.getClickCount() == 2 && row >= 0) {
-                    String id = (String) table.getValueAt(row, 0);
-                    showTrackAt(id, (Integer) table.getValueAt(row, 5) - 1);
+                    // Read the model, not the view: the user may have moved or sorted columns.
+                    int modelRow = table.convertRowIndexToModel(row);
+                    String id = (String) table.getModel().getValueAt(modelRow, 0);
+                    showTrackAt(id, (Integer) table.getModel().getValueAt(modelRow, 5) - 1);
                 }
             }
         });
@@ -16625,7 +16997,12 @@ public class VideoAnnotationTool {
             config.setProperty("qc.jump.min.px", String.valueOf(checks.minJumpPixels));
             config.setProperty("qc.touch.px", String.valueOf(checks.closeDistancePixels));
             saveConfig();
-            List<TrackMeasurements.Issue> issues = TrackMeasurements.check(data.tracks, data.hidden,
+            // The window stays open while the user fixes tracks: check them as they are now.
+            AnalysisData current = collectAnalysisData();
+            if (current == null) {
+                current = data;
+            }
+            List<TrackMeasurements.Issue> issues = TrackMeasurements.check(current.tracks, current.hidden,
                 imp.getWidth(), imp.getHeight(), scaleFactorX, scaleFactorY, checks);
             rows.clear();
             Set<String> flagged = new HashSet<>();
@@ -16669,7 +17046,9 @@ public class VideoAnnotationTool {
             public void mouseClicked(MouseEvent e) {
                 int row = table.getSelectedRow();
                 if (e.getClickCount() == 2 && row >= 0) {
-                    showTrackAt((String) table.getValueAt(row, 0), (Integer) table.getValueAt(row, 1) - 1);
+                    int modelRow = table.convertRowIndexToModel(row);
+                    showTrackAt((String) table.getModel().getValueAt(modelRow, 0),
+                        (Integer) table.getModel().getValueAt(modelRow, 1) - 1);
                 }
             }
         });
@@ -16729,14 +17108,14 @@ public class VideoAnnotationTool {
     }
 
     /**
-     * Imports tracks in the Cell Tracking Challenge format (res_track.txt or
-     * man_track.txt with the label images next to it), as HOCT and other cell
-     * trackers write them. Each cell becomes a track through its centroids, with
-     * every position as an anchor, so a correction changes only the frame clicked;
-     * divisions become mother links. The user then corrects the tracks with
-     * clicks, Split, Join, Swap and Divide instead of creating them.
+     * Imports the result of another tracker: a TrackMate file, the Cell Tracking
+     * Challenge format, or a table with one row per position (see
+     * {@link TrackImport}). Each object becomes a track with every position as an
+     * anchor, so a correction changes only the frame clicked; divisions become
+     * parent links. The user then corrects the tracks with clicks, Split, Join,
+     * Swap and Divide instead of making them.
      */
-    private void importCellTrackingChallenge() {
+    private void importTracksFromTracker() {
         if (imp == null) {
             JOptionPane.showMessageDialog(frame, "Open the video the tracks belong to first.",
                 "Import tracks", JOptionPane.INFORMATION_MESSAGE);
@@ -16748,24 +17127,47 @@ public class VideoAnnotationTool {
                 "Import tracks", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
+        if (blockIfServerBusy("import tracks")) {
+            return;
+        }
         JFileChooser chooser = createStyledFileChooser();
         if (lastImportAnnotationsDirectory != null && lastImportAnnotationsDirectory.exists()) {
             chooser.setCurrentDirectory(lastImportAnnotationsDirectory);
         }
-        chooser.setDialogTitle("Choose res_track.txt or man_track.txt");
-        chooser.setFileFilter(new FileNameExtensionFilter("CTC track file (res_track.txt, man_track.txt)", "txt"));
+        chooser.setDialogTitle("Choose the other tracker's file or folder");
+        chooser.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
+        chooser.setFileFilter(new javax.swing.filechooser.FileFilter() {
+            @Override
+            public boolean accept(File f) {
+                String name = f.getName().toLowerCase(Locale.ROOT);
+                return f.isDirectory() || name.endsWith(".xml") || name.endsWith(".csv") || name.endsWith(".tsv")
+                    || name.endsWith(".tab") || name.endsWith(".txt");
+            }
+
+            @Override
+            public String getDescription() {
+                return "Tracks from another tracker (TrackMate .xml, CTC res_track.txt, table .csv)";
+            }
+        });
         if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) {
             return;
         }
-        File trackFile = chooser.getSelectedFile();
-        if (trackFile.getParentFile() != null) {
-            lastImportAnnotationsDirectory = trackFile.getParentFile();
+        File chosen = chooser.getSelectedFile();
+        File parent = chosen.getAbsoluteFile().getParentFile();
+        if (parent != null) {
+            lastImportAnnotationsDirectory = parent;
             persistChooserDirectories();
+        }
+        try {
+            TrackImport.detect(chosen);
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(frame, ex.getMessage(), "Import tracks", JOptionPane.INFORMATION_MESSAGE);
+            return;
         }
         boolean keepExisting = false;
         if (trackAnnotations.values().stream().anyMatch(m -> m != null && !m.isEmpty())) {
             int choice = JOptionPane.showOptionDialog(frame,
-                "You have " + trackAnnotations.size() + " track(s). What should happen to them?",
+                "You have " + plural(trackAnnotations.size(), "track") + ". What should happen to them?",
                 "Import tracks", JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE, null,
                 new String[]{"Keep them", "Replace them", "Cancel"}, "Keep them");
             if (choice != 0 && choice != 1) {
@@ -16774,15 +17176,14 @@ public class VideoAnnotationTool {
             keepExisting = choice == 0;
         }
         final boolean keep = keepExisting;
-        ProgressMonitor monitor = new ProgressMonitor(frame, "Reading " + trackFile.getName()
-            + " and its label images", "", 0, 100);
+        ProgressMonitor monitor = new ProgressMonitor(frame, "Reading " + chosen.getName(), "", 0, 100);
         monitor.setMillisToDecideToPopup(200);
         monitor.setMillisToPopup(200);
-        setStatus("Reading " + trackFile.getName() + " and its label images...");
-        SwingWorker<Map<Integer, CtcFormat.Track>, Void> reader = new SwingWorker<>() {
+        setStatus("Reading " + chosen.getName() + "...");
+        SwingWorker<TrackImport, Void> reader = new SwingWorker<>() {
             @Override
-            protected Map<Integer, CtcFormat.Track> doInBackground() throws Exception {
-                return CtcFormat.read(trackFile, monitor::isCanceled, (done, total) -> SwingUtilities.invokeLater(() -> {
+            protected TrackImport doInBackground() throws Exception {
+                return TrackImport.read(chosen, monitor::isCanceled, (done, total) -> SwingUtilities.invokeLater(() -> {
                     monitor.setProgress(Math.min(99, 100 * done / Math.max(1, total)));
                     monitor.setNote("Frame " + done + " of " + total);
                 }));
@@ -16790,16 +17191,18 @@ public class VideoAnnotationTool {
 
             @Override
             protected void done() {
+                // A closed monitor no longer says that it was cancelled.
+                boolean cancelled = monitor.isCanceled();
                 monitor.close();
+                if (cancelled) {
+                    setStatus("Import cancelled");
+                    return;
+                }
                 try {
-                    applyCtcImport(trackFile, get(), keep);
+                    applyTrackImport(chosen, get(), keep);
                 } catch (Exception ex) {
                     Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
-                    if (monitor.isCanceled()) {
-                        setStatus("Import cancelled");
-                        return;
-                    }
-                    JOptionPane.showMessageDialog(frame, "Could not import " + trackFile.getName() + ":\n"
+                    JOptionPane.showMessageDialog(frame, "Could not import " + chosen.getName() + ":\n"
                         + cause.getMessage(), "Import tracks", JOptionPane.ERROR_MESSAGE);
                     setStatus("Import failed");
                 }
@@ -16808,51 +17211,137 @@ public class VideoAnnotationTool {
         reader.execute();
     }
 
-    /** Adds tracks read from a CTC track file (see importCellTrackingChallenge). */
-    private void applyCtcImport(File trackFile, Map<Integer, CtcFormat.Track> imported, boolean keepExisting) {
+    /**
+     * Size of one pixel of this video in the unit of an imported file, asked
+     * from the user (with the video's own scale filled in when the units
+     * agree), or NaN when the user cancels.
+     */
+    private double askPixelSize(String sourceName, String unit) {
+        String preset = "";
+        if (calibration.hasSpace() && Calibration.normalizeUnit(unit).equals(calibration.spaceUnit)) {
+            preset = Calibration.trim(calibration.pixelSize);
+        }
+        while (true) {
+            Object answer = JOptionPane.showInputDialog(frame,
+                "The positions in " + sourceName + " are in " + unit + ", not in pixels.\n"
+                    + "Size of one pixel of this video in " + unit + ":",
+                "Import tracks", JOptionPane.QUESTION_MESSAGE, null, null, preset);
+            if (answer == null) {
+                return Double.NaN;
+            }
+            try {
+                double size = Double.parseDouble(answer.toString().trim().replace(',', '.'));
+                if (size > 0 && Double.isFinite(size)) {
+                    return size;
+                }
+            } catch (NumberFormatException ignored) {
+                // Ask again.
+            }
+            preset = answer.toString();
+        }
+    }
+
+    /** Adds the tracks of another tracker to the open video (see importTracksFromTracker). */
+    private void applyTrackImport(File source, TrackImport in, boolean keepExisting) {
         if (imp == null) {
             return;
         }
-        saveState("Import " + trackFile.getName());
+        TrackGraph graph = in.graph;
+        double videoWidth = imp.getWidth() * scaleFactorX;
+        double videoHeight = imp.getHeight() * scaleFactorY;
+
+        // Positions in pixels of the original video.
+        if (in.pixelWidth > 0) {
+            graph.scale(in.pixelWidth, in.pixelHeight > 0 ? in.pixelHeight : in.pixelWidth);
+        } else if (!in.positionsArePixels()) {
+            double size = askPixelSize(source.getName(), in.spaceUnit);
+            if (Double.isNaN(size)) {
+                setStatus("Import cancelled");
+                return;
+            }
+            graph.scale(size, size);
+        }
+        int offset = TrackImport.frameOffset(graph.frameSpan(), totalSlices);
+        if (offset != 0) {
+            graph = graph.shiftedFrames(offset);
+        }
+
+        // A file made on another video, or with positions in another unit, does not fit the image.
+        List<String> doubts = new ArrayList<>();
+        if (in.imageWidth > 0 && in.imageHeight > 0
+                && (Math.abs(in.imageWidth - videoWidth) > 1 || Math.abs(in.imageHeight - videoHeight) > 1)) {
+            doubts.add("The tracks were made on an image of " + in.imageWidth + " x " + in.imageHeight
+                + " pixels; this video is " + Math.round(videoWidth) + " x " + Math.round(videoHeight) + " pixels.");
+        }
+        double inside = graph.shareInside(videoWidth, videoHeight);
+        if (inside < 0.9) {
+            doubts.add("Only " + Math.round(100 * inside) + "% of the positions lie inside this video's image.");
+        }
+        int[] span = graph.frameSpan();
+        if (span != null && span[0] > lastFrameIndex()) {
+            doubts.add("The tracks start on frame " + (span[0] + 1) + "; this video has " + totalSlices + " frames.");
+        }
+        if (!doubts.isEmpty()) {
+            int go = JOptionPane.showConfirmDialog(frame,
+                source.getName() + " does not seem to belong to this video.\n\n" + String.join("\n", doubts)
+                    + "\n\nImport the tracks anyway?",
+                "Import tracks", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (go != JOptionPane.YES_OPTION) {
+                setStatus("Import cancelled");
+                return;
+            }
+        }
+
+        TrackGraph.Result result = graph.toTracks();
+        saveState("Import " + source.getName());
         if (!keepExisting) {
             clearAllTrackData();
         }
         int width = imp.getWidth();
         int height = imp.getHeight();
         int last = lastFrameIndex();
-        Map<Integer, String> idOf = new HashMap<>();
-        int used = 0;
+        long highest = 0;
         for (String id : trackAnnotations.keySet()) {
             String digits = id.replaceAll("[^0-9]", "");
             if (!digits.isEmpty() && digits.length() < 10) {
-                used = Math.max(used, Integer.parseInt(digits));
+                highest = Math.max(highest, Long.parseLong(digits));
             }
         }
-        int next = used + 1;
-        int beyond = 0;
-        for (CtcFormat.Track t : imported.values()) {
-            String id = keepExisting || trackAnnotations.containsKey("Track" + t.label) ? "Track" + (next++) : "Track" + t.label;
+        for (TrackGraph.Track t : result.tracks) {
+            if (t.label != null && t.label < Integer.MAX_VALUE / 2) {
+                highest = Math.max(highest, t.label);
+            }
+        }
+        long next = highest + 1;
+        String[] idOf = new String[result.tracks.size()];
+        int imported = 0;
+        int outsideVideo = 0;
+        for (int i = 0; i < result.tracks.size(); i++) {
+            TrackGraph.Track t = result.tracks.get(i);
             Map<Integer, Point> points = new HashMap<>();
             List<Anchor> anchors = new ArrayList<>();
-            for (Map.Entry<Integer, double[]> e : t.centroids.entrySet()) {
+            for (Map.Entry<Integer, double[]> e : t.points.entrySet()) {
                 int f = e.getKey();
-                if (f > last) {
-                    beyond++;
+                if (f < 0 || f > last) {
+                    outsideVideo++;
                     continue;
                 }
                 int x = clampCoordinate((int) Math.round(e.getValue()[0] / scaleFactorX), width);
                 int y = clampCoordinate((int) Math.round(e.getValue()[1] / scaleFactorY), height);
                 points.put(f, new Point(x, y));
-                anchors.add(new Anchor(f, x, y));
+                anchors.add(new Anchor(f, x, y, true));
             }
             if (points.isEmpty()) {
                 continue;
             }
-            idOf.put(t.label, id);
-            int[] span = TrackEdits.frameSpan(points);
+            // A track keeps the other tracker's number when that number is free.
+            String id = t.label != null && t.label > 0 && t.label < Integer.MAX_VALUE / 2 && !keepExisting
+                && !trackAnnotations.containsKey("Track" + t.label) ? "Track" + t.label : "Track" + (next++);
+            idOf[i] = id;
+            imported++;
             trackAnnotations.put(id, points);
             trackAnchors.put(id, anchors);
-            trackTrimRange.put(id, span);
+            trackTrimRange.put(id, TrackEdits.frameSpan(points));
             trackColors.put(id, generateRandomColor());
             trackOptimized.put(id, true);
             trackSelected.put(id, false);
@@ -16860,16 +17349,14 @@ public class VideoAnnotationTool {
             trackTotalTime.put(id, 0L);
             trackStartTime.put(id, 0L);
         }
-        int divisions = 0;
-        for (CtcFormat.Track t : imported.values()) {
-            String daughter = idOf.get(t.label);
-            String mother = t.parent > 0 ? idOf.get(t.parent) : null;
-            if (daughter != null && mother != null && !TrackEdits.wouldLoop(trackParents, daughter, mother)) {
-                trackParents.put(daughter, mother);
-                divisions++;
+        int links = 0;
+        for (int i = 0; i < result.tracks.size(); i++) {
+            int p = result.tracks.get(i).parent;
+            if (idOf[i] != null && p >= 0 && idOf[p] != null && !TrackEdits.wouldLoop(trackParents, idOf[i], idOf[p])) {
+                trackParents.put(idOf[i], idOf[p]);
+                links++;
             }
         }
-        trackCounter = Math.max(trackCounter, next);
         for (String id : trackAnnotations.keySet()) {
             String digits = id.replaceAll("[^0-9]", "");
             if (!digits.isEmpty() && digits.length() < 10) {
@@ -16880,15 +17367,43 @@ public class VideoAnnotationTool {
         loadSliceImage();
         refreshAnnotationList();
         markAnnotationsDirty();
-        events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", idOf.size(), "format", "ctc",
-            "mother_links", divisions);
-        String note = beyond > 0 ? "\n" + beyond + " positions after the last frame of this video were left out." : "";
-        JOptionPane.showMessageDialog(frame,
-            "Imported " + plural(idOf.size(), "track") + " with " + plural(divisions, "mother link") + " from "
-                + trackFile.getName() + "." + note + "\n\n"
-                + "Click a cell to correct its position on that frame. Right-click a track to split, join,\n"
-                + "swap or divide it where the other tracker linked the wrong cells.",
-            "Import tracks", JOptionPane.INFORMATION_MESSAGE);
+        events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", imported,
+            "format", in.format.name().toLowerCase(Locale.ROOT), "mother_links", links);
+
+        List<String> notes = new ArrayList<>(in.notes);
+        if (offset != 0) {
+            notes.add("The file counts frames from 1; its frame 1 is the first frame of the video.");
+        }
+        if (outsideVideo > 0) {
+            notes.add(plural(outsideVideo, "position") + " on frames this video does not have "
+                + (outsideVideo == 1 ? "was" : "were") + " left out.");
+        }
+        if (result.mergesCut > 0) {
+            notes.add(plural(result.mergesCut, "merge") + " of two tracks into one "
+                + (result.mergesCut == 1 ? "was" : "were") + " cut: the nearer track continues and the other ends there.");
+        }
+        if (result.linksDropped > 0) {
+            notes.add(plural(result.linksDropped, "link") + " that " + (result.linksDropped == 1 ? "does" : "do")
+                + " not join two positions on different frames " + (result.linksDropped == 1 ? "was" : "were") + " left out.");
+        }
+        if (graph.duplicateNodes() > 0) {
+            notes.add(plural(graph.duplicateNodes(), "position") + " with an ID used twice "
+                + (graph.duplicateNodes() == 1 ? "was" : "were") + " left out.");
+        }
+        StringBuilder message = new StringBuilder("<html><body style='width:440px'>Imported ")
+            .append(plural(imported, "track"));
+        if (result.divisions > 0) {
+            message.append(" with ").append(plural(result.divisions, "division"));
+        }
+        message.append(" from ").append(escapeHtml(source.getName())).append(" (").append(in.format.title).append(").");
+        for (String note : notes) {
+            message.append("<br>").append(escapeHtml(note));
+        }
+        message.append("<br><br>Every imported position is fixed: a click on the object corrects its track on that "
+            + "frame only. Right-click a track to split, join or swap it where the other tracker linked the wrong "
+            + "objects, or to add a division it missed.</body></html>");
+        JOptionPane.showMessageDialog(frame, message.toString(), "Import tracks", JOptionPane.INFORMATION_MESSAGE);
+        setStatus("Imported " + plural(imported, "track") + " from " + source.getName());
     }
 
     /** Writes the tracks as Cell Tracking Challenge tracking ground truth (man_track.txt and markers). */
@@ -17158,6 +17673,9 @@ public class VideoAnnotationTool {
                         anchorObj.put("frame", Math.max(0, anchor.frame));  // Ensure non-negative
                         anchorObj.put("x", Math.max(0, (int) Math.round(anchor.x * scaleFactorX)));
                         anchorObj.put("y", Math.max(0, (int) Math.round(anchor.y * scaleFactorY)));
+                        if (anchor.imported) {
+                            anchorObj.put("imported", true);
+                        }
                         anchorsArray.put(anchorObj);
                     }
                     if (anchorsArray.length() > 0) {
@@ -17276,9 +17794,8 @@ public class VideoAnnotationTool {
         
         exportRoot.put("tracks", tracksArray);
         
-        try (FileWriter fw = new FileWriter(outputFile, StandardCharsets.UTF_8)) {
-            fw.write(exportRoot.toString(2));
-        }
+        // The old file stays until the new one is complete.
+        SafeFiles.write(outputFile, exportRoot.toString(2).getBytes(StandardCharsets.UTF_8));
     }
     
     /**
@@ -17288,19 +17805,26 @@ public class VideoAnnotationTool {
      * This makes all export files interchangeable regardless of compression state.
      */
     private void exportToCsv(File outputFile, ExportContent content) throws Exception {
-        try (PrintWriter pw = new PrintWriter(new BufferedWriter(new FileWriter(outputFile, StandardCharsets.UTF_8)))) {
-            // Write metadata comment header (just source filename for validation)
-            writeCsvMetadataHeader(pw, content);
-            
-            // Write header and data based on content type
-            if (content == ExportContent.RICH) {
-                writeRichCsvHeader(pw);
-                writeRichCsvData(pw);
-            } else {
-                writeTrajectoriesCsvHeader(pw);
-                writeTrajectoriesCsvData(pw);
+        // The old file stays until the new one is complete.
+        SafeFiles.replace(outputFile, file -> {
+            try (PrintWriter pw = new PrintWriter(new BufferedWriter(new FileWriter(file, StandardCharsets.UTF_8)))) {
+                // Write metadata comment header (just source filename for validation)
+                writeCsvMetadataHeader(pw, content);
+                
+                // Write header and data based on content type
+                if (content == ExportContent.RICH) {
+                    writeRichCsvHeader(pw);
+                    writeRichCsvData(pw);
+                } else {
+                    writeTrajectoriesCsvHeader(pw);
+                    writeTrajectoriesCsvData(pw);
+                }
+                // A PrintWriter keeps write errors to itself (a full disk, for example).
+                if (pw.checkError()) {
+                    throw new IOException("The file could not be written completely.");
+                }
             }
-        }
+        });
     }
     
     /**
@@ -17626,7 +18150,7 @@ public class VideoAnnotationTool {
                 lastImportAnnotationsDirectory = selectedFile.getParentFile();
                 persistChooserDirectories();
             }
-            String filename = selectedFile.getName().toLowerCase();
+            String filename = selectedFile.getName().toLowerCase(Locale.ROOT);
             if (selectedFile.getName().endsWith(Constants.BATCH_MANIFEST_SUFFIX)) {
                 resumeBatchesFromManifest(selectedFile);
                 return;
@@ -17635,7 +18159,7 @@ public class VideoAnnotationTool {
             try {
                 // Read file content for format detection and filename validation
                 String content = new String(Files.readAllBytes(selectedFile.toPath()), StandardCharsets.UTF_8);
-                content = content.trim();
+                content = TrackImport.stripBom(content).trim();
                 
                 if (content.isEmpty()) {
                     JOptionPane.showMessageDialog(frame, "The file is empty.", "Import Error", JOptionPane.ERROR_MESSAGE);
@@ -17730,18 +18254,39 @@ public class VideoAnnotationTool {
                     keepExistingTracks = (choice == 0);
                 }
                 
-                // Perform the actual import (resolution validation happens inside these functions)
-                if (filename.endsWith(".csv")) {
-                    importFromCsvContent(content, keepExistingTracks, existingMaxTrackNum);
-                } else {
-                    char firstChar = content.charAt(0);
-                    if (firstChar == '{' || firstChar == '[') {
+                // A table that RIPPLE did not write (no is_anchor column) is another tracker's
+                // result: its units, frame numbering and fit to this video are checked, and
+                // its positions are kept fixed.
+                char firstChar = content.charAt(0);
+                boolean json = firstChar == '{' || firstChar == '[';
+                if (!json && !batchCoordinator.isEnabled() && !isRippleCsv(content)) {
+                    applyTrackImport(selectedFile, TrackImport.readTable(Arrays.asList(content.split("\\r?\\n")),
+                        selectedFile.getName()), keepExistingTracks);
+                    return;
+                }
+
+                // One undo step for the import; a file that cannot be read leaves the tracks as they were.
+                saveState("Import " + selectedFile.getName());
+                Set<String> idsBefore = keepExistingTracks ? new HashSet<>(trackAnnotations.keySet()) : new HashSet<>();
+                try {
+                    if (json) {
                         importFromJson(content, keepExistingTracks, existingMaxTrackNum);
                     } else {
-                        // Assume CSV
                         importFromCsvContent(content, keepExistingTracks, existingMaxTrackNum);
                     }
+                    if (trackAnnotations.keySet().equals(idsBefore) && !keepExistingTracks
+                            || keepExistingTracks && idsBefore.containsAll(trackAnnotations.keySet())) {
+                        throw new Exception("No track could be read from " + selectedFile.getName() + ".");
+                    }
+                } catch (Exception failed) {
+                    undo();
+                    redoStack.clear();
+                    updateUndoRedoMenuItems();
+                    throw failed;
                 }
+                Set<String> importedIds = new LinkedHashSet<>(trackAnnotations.keySet());
+                importedIds.removeAll(idsBefore);
+                int outside = dropFramesOutsideVideo(importedIds);
                 
                 // In multi-seed mode, mark all imported tracks as optimized
                 // (since they represent complete trajectories ready for use)
@@ -17757,11 +18302,14 @@ public class VideoAnnotationTool {
                 loadSliceImage();
                 refreshAnnotationList();
                 if (batchCoordinator.isEnabled()) {
-                    splitImportedTracksIntoClips();
+                    splitImportedTracksIntoClips(importedIds);
                 }
-                JOptionPane.showMessageDialog(frame, "Annotations imported successfully.");
+                JOptionPane.showMessageDialog(frame, "Imported " + plural(importedIds.size(), "track") + " from "
+                    + selectedFile.getName() + "."
+                    + (outside > 0 ? "\n" + plural(outside, "position") + " on frames this video does not have "
+                        + (outside == 1 ? "was" : "were") + " left out." : ""));
                 markAnnotationsDirty();
-            events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", trackAnnotations.size());
+                events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", importedIds.size());
                 return; // Success, exit the loop
                 
             } catch (Exception ex) {
@@ -17772,6 +18320,55 @@ public class VideoAnnotationTool {
         }
     }
     
+    /** True for a CSV that RIPPLE wrote with all it knows of each track (it has an is_anchor column). */
+    private static boolean isRippleCsv(String content) {
+        for (String line : content.split("\\r?\\n", 200)) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            return trimmed.toLowerCase(Locale.ROOT).contains("is_anchor");
+        }
+        return false;
+    }
+
+    /**
+     * Removes positions and anchors of these tracks on frames the open video
+     * does not have, and tracks that then have none left.
+     *
+     * @return the number of positions removed
+     */
+    private int dropFramesOutsideVideo(Set<String> trackIds) {
+        int last = lastFrameIndex();
+        int removed = 0;
+        for (String id : new ArrayList<>(trackIds)) {
+            Map<Integer, Point> points = trackAnnotations.get(id);
+            if (points == null) {
+                continue;
+            }
+            int before = points.size();
+            points.keySet().removeIf(f -> f == null || f < 0 || f > last);
+            removed += before - points.size();
+            List<Anchor> anchors = trackAnchors.get(id);
+            if (anchors != null) {
+                anchors.removeIf(a -> a.frame < 0 || a.frame > last);
+            }
+            int[] frames = trackTrimRange.get(id);
+            if (frames != null) {
+                if (frames[0] > last) {
+                    trackTrimRange.remove(id);
+                } else {
+                    trackTrimRange.put(id, new int[]{Math.max(0, frames[0]), Math.min(last, frames[1])});
+                }
+            }
+            if (points.isEmpty() && before > 0) {
+                removeTrackData(id);
+                trackIds.remove(id);
+            }
+        }
+        return removed;
+    }
+
     /**
      * Extracts the source filename from annotation file content.
      * Works for both JSON and CSV formats.
@@ -17802,13 +18399,13 @@ public class VideoAnnotationTool {
             // e.g., "video_annotations.json" -> "video"
             // This is a fallback heuristic
             String baseName = annotationFilename;
-            if (baseName.toLowerCase().endsWith(".json") || baseName.toLowerCase().endsWith(".csv")) {
+            if (baseName.toLowerCase(java.util.Locale.ROOT).endsWith(".json") || baseName.toLowerCase(java.util.Locale.ROOT).endsWith(".csv")) {
                 baseName = baseName.substring(0, baseName.lastIndexOf('.'));
             }
             // Remove common suffixes
             String[] suffixesToRemove = {"_annotations", "_rich", "_trajectories", "_compressed", "_original_res", "_dual_res"};
             for (String suffix : suffixesToRemove) {
-                if (baseName.toLowerCase().endsWith(suffix.toLowerCase())) {
+                if (baseName.toLowerCase(java.util.Locale.ROOT).endsWith(suffix.toLowerCase(java.util.Locale.ROOT))) {
                     baseName = baseName.substring(0, baseName.length() - suffix.length());
                 }
             }
@@ -17934,7 +18531,7 @@ public class VideoAnnotationTool {
         String[] header = parseCsvLine(lines[headerLine]);
         Map<String, Integer> colIndex = new HashMap<>();
         for (int i = 0; i < header.length; i++) {
-            colIndex.put(header[i].trim().toLowerCase(), i);
+            colIndex.put(header[i].trim().toLowerCase(Locale.ROOT), i);
         }
         
         // Required columns (also under the names other trackers use, such as TrackMate's spot table)
@@ -18409,8 +19006,38 @@ public class VideoAnnotationTool {
         trackParents.clear();
         trackVisibleSegments.clear();
         trackLabels.clear();
-        trackNotes.clear();  // Clear occlusion data
+        trackNotes.clear();
+        frameSuggestions.clear();
+        leaveTrackModes();
         selectedTrackId = null;
+    }
+
+    /** Leaves trim mode, occlusion mode and the wait for daughter clicks: their track is going away. */
+    private void leaveTrackModes() {
+        if (trimModeActive) {
+            cancelTrimMode();
+        }
+        if (occlusionModeActive) {
+            cancelOcclusionMode();
+        }
+        resetDivisionMode();
+    }
+
+    /** Same, when only this track is going away. */
+    private void leaveModesOf(String trackId) {
+        if (trackId == null) {
+            return;
+        }
+        if (trimModeActive && trackId.equals(trimModeTrackId)) {
+            cancelTrimMode();
+        }
+        if (occlusionModeActive && trackId.equals(occlusionModeTrackId)) {
+            cancelOcclusionMode();
+        }
+        if (trackId.equals(divisionMotherId)) {
+            resetDivisionMode();
+        }
+        frameSuggestions.remove(trackId);
     }
     
     /**
@@ -18574,7 +19201,7 @@ public class VideoAnnotationTool {
                                 // Scale from original resolution to current (divide by scale factor)
                                 int x = clampCoordinate((int) Math.round(anchorObj.optInt("x", 0) / scaleFactorX), workingWidth);
                                 int y = clampCoordinate((int) Math.round(anchorObj.optInt("y", 0) / scaleFactorY), workingHeight);
-                                anchors.add(new Anchor(frame, x, y));
+                                anchors.add(new Anchor(frame, x, y, anchorObj.optBoolean("imported", false)));
                             } catch (Exception e) {
                                 System.err.println("Warning: Skipping invalid anchor at index " + j + " in track " + trackId);
                             }
@@ -19517,7 +20144,7 @@ public class VideoAnnotationTool {
         // Icon color - light for dark theme
         g2d.setColor(TEXT_SECONDARY);
         
-        switch (iconType.toLowerCase()) {
+        switch (iconType.toLowerCase(java.util.Locale.ROOT)) {
             case "delete":
                 // Trash can icon
                 g2d.setStroke(new BasicStroke(1.5f));
@@ -20225,7 +20852,7 @@ public class VideoAnnotationTool {
         
         g2d.setColor(Color.WHITE);
         
-        switch (iconType.toLowerCase()) {
+        switch (iconType.toLowerCase(java.util.Locale.ROOT)) {
             case "play":
                 int[] xPoints = {5, 12, 5};
                 int[] yPoints = {4, 8, 12};
@@ -21204,7 +21831,7 @@ public class VideoAnnotationTool {
     }
 
     private Map<Integer, Point> runTrackSeedNow(String trackId, int seedX, int seedY, int seedFrame) throws Exception {
-        String outputDir = getOutputDirectory();
+        String outputDir = trackScratchDirectory();
         String videoBaseName = currentVideoBaseName();
         JSONObject req = new JSONObject();
         req.put("command", "propagate_track");
@@ -21227,7 +21854,7 @@ public class VideoAnnotationTool {
     }
 
     private Map<Integer, Point> runTrackAnchorsNow(String trackId, List<Anchor> anchors) throws Exception {
-        String outputDir = getOutputDirectory();
+        String outputDir = trackScratchDirectory();
         String videoBaseName = currentVideoBaseName();
         File anchorsFile = new File(outputDir, "anchors_clip_temp.json");
         JSONArray anchorsArray = new JSONArray();
@@ -21371,6 +21998,10 @@ public class VideoAnnotationTool {
         Map<String, Color> backupColors = new LinkedHashMap<>(trackColors);
         Map<String, List<Anchor>> backupAnchors = copyAnchorMap(trackAnchors);
         Map<String, Boolean> backupOptimized = new LinkedHashMap<>(trackOptimized);
+        Map<String, List<int[]>> backupOcclusions = copyOcclusionMap(trackOcclusionSegments);
+        Map<String, Boolean> backupCompleted = new LinkedHashMap<>(trackCompleted);
+        Map<String, Long> backupTime = new LinkedHashMap<>(trackTotalTime);
+        Map<String, int[]> backupRange = copyTrimRangeMap(trackTrimRange);
         try {
             refreshStitchedAnnotations();
             trackAnnotations.clear();
@@ -21378,6 +22009,7 @@ public class VideoAnnotationTool {
             trackColors.clear();
             trackColors.putAll(batchCoordinator.getStitchedColors());
             mergeAnchorsFromAllClips();
+            mergeTrackStateFromAllClips();
             if (trackAnnotations.isEmpty()) {
                 JOptionPane.showMessageDialog(frame, "No tracks to export.", "Export", JOptionPane.INFORMATION_MESSAGE);
                 return;
@@ -21407,50 +22039,156 @@ public class VideoAnnotationTool {
             trackAnchors.putAll(backupAnchors);
             trackOptimized.clear();
             trackOptimized.putAll(backupOptimized);
+            trackOcclusionSegments.clear();
+            trackOcclusionSegments.putAll(backupOcclusions);
+            trackCompleted.clear();
+            trackCompleted.putAll(backupCompleted);
+            trackTotalTime.clear();
+            trackTotalTime.putAll(backupTime);
+            trackTrimRange.clear();
+            trackTrimRange.putAll(backupRange);
         }
     }
 
-    private void splitImportedTracksIntoClips() {
+    /**
+     * For a save of the whole video: what every clip knows of each track
+     * (hidden frames, frame range, completion, time spent), put together. A
+     * track is complete when it is complete in every clip it is in.
+     */
+    private void mergeTrackStateFromAllClips() {
+        if (batchCoordinator.getManifest() == null) {
+            return;
+        }
+        Map<String, List<int[]>> hidden = new LinkedHashMap<>();
+        Map<String, Boolean> complete = new LinkedHashMap<>();
+        Map<String, Long> time = new LinkedHashMap<>();
+        Map<String, int[]> range = new LinkedHashMap<>();
+        for (VideoBatchManifest.ClipEntry entry : batchCoordinator.getManifest().batches) {
+            VideoBatchStore.ClipSnapshot snap;
+            try {
+                boolean working = batchCoordinator.isWork() && entry.index == batchCoordinator.workingClipIndex();
+                File file = batchCoordinator.annotationFile(entry.index);
+                if (!working && !file.isFile()) {
+                    continue;
+                }
+                // The working clip was saved just before, so its file is current too.
+                snap = VideoBatchStore.load(file);
+            } catch (Exception unreadable) {
+                continue;
+            }
+            for (String id : snap.tracks.keySet()) {
+                if (snap.tracks.get(id) == null || snap.tracks.get(id).isEmpty()) {
+                    continue;
+                }
+                for (int[] seg : snap.occlusions.getOrDefault(id, Collections.emptyList())) {
+                    hidden.computeIfAbsent(id, k -> new ArrayList<>()).add(seg.clone());
+                }
+                complete.merge(id, snap.completed.getOrDefault(id, false), Boolean::logicalAnd);
+                time.merge(id, Math.max(0L, snap.timeMs.getOrDefault(id, 0L)), Long::sum);
+                int[] frames = snap.trimRange.get(id);
+                if (frames != null) {
+                    range.merge(id, frames.clone(), (a, b) -> new int[]{Math.min(a[0], b[0]), Math.max(a[1], b[1])});
+                }
+            }
+        }
+        trackOcclusionSegments.clear();
+        trackOcclusionSegments.putAll(hidden);
+        trackCompleted.clear();
+        trackCompleted.putAll(complete);
+        trackTotalTime.clear();
+        trackTotalTime.putAll(time);
+        trackTrimRange.clear();
+        trackTrimRange.putAll(range);
+    }
+
+    /**
+     * After an import while the video is split into clips: writes each imported
+     * track into the clips its frames lie in. A clip without imported frames
+     * keeps its file as it is, and the other tracks of a clip stay in its file
+     * with all they have (occlusions, frame ranges, completion, time).
+     */
+    private void splitImportedTracksIntoClips(Set<String> importedIds) {
         if (!batchCoordinator.isEnabled() || batchCoordinator.getManifest() == null) {
             return;
         }
-        Map<String, Map<Integer, Point>> full = copyTrackMap(trackAnnotations);
-        Map<String, Color> colors = new LinkedHashMap<>(trackColors);
-        Map<String, List<Anchor>> anchors = copyAnchorMap(trackAnchors);
-        for (VideoBatchPlan.ClipRange range : batchCoordinator.ranges()) {
-            VideoBatchStore.ClipSnapshot snap = new VideoBatchStore.ClipSnapshot();
-            snap.tracks.putAll(VideoBatchPlan.splitTracksForClip(full, range));
-            snap.colors.putAll(colors);
-            for (Map.Entry<String, List<Anchor>> entry : anchors.entrySet()) {
-                List<Anchor> clipped = clipAnchorsToRange(entry.getValue(), range);
-                if (!clipped.isEmpty()) {
-                    snap.anchors.put(entry.getKey(), clipped);
-                }
-            }
-            try {
-                VideoBatchStore.save(
-                    batchCoordinator.annotationFile(range.index),
-                    snap,
-                    currentVideoBaseName(),
-                    range,
-                    totalSlices);
-                batchCoordinator.getManifest().markSaved(range.index, snap.hasAnnotations());
-            } catch (Exception ex) {
-                System.err.println("Failed to split imported tracks into clip " + range.index + ": " + ex.getMessage());
+        VideoBatchStore.ClipSnapshot memory = snapshotFromMemory();
+        Map<String, Map<Integer, Point>> imported = new LinkedHashMap<>();
+        for (String id : importedIds) {
+            if (memory.tracks.containsKey(id)) {
+                imported.put(id, memory.tracks.get(id));
             }
         }
-        if (batchCoordinator.getManifest() != null) {
-            batchCoordinator.getManifest().trackCounter = Math.max(
-                batchCoordinator.getManifest().trackCounter, trackCounter);
-            try {
-                batchCoordinator.saveManifest();
-            } catch (Exception ignored) {
+        int working = batchCoordinator.isWork() ? batchCoordinator.workingClipIndex() : -1;
+        for (VideoBatchPlan.ClipRange range : batchCoordinator.ranges()) {
+            Map<String, Map<Integer, Point>> here = VideoBatchPlan.splitTracksForClip(imported, range);
+            here.values().removeIf(Map::isEmpty);
+            boolean isWorking = range.index == working;
+            if (here.isEmpty() && !isWorking) {
+                continue;
             }
+            try {
+                File file = batchCoordinator.annotationFile(range.index);
+                VideoBatchStore.ClipSnapshot snap;
+                if (isWorking) {
+                    // The working clip is in memory: its own tracks are written as they are.
+                    snap = memory;
+                    for (String id : importedIds) {
+                        snap.tracks.remove(id);
+                        snap.anchors.remove(id);
+                        snap.occlusions.remove(id);
+                        snap.trimRange.remove(id);
+                    }
+                } else {
+                    snap = file.isFile() ? VideoBatchStore.load(file) : new VideoBatchStore.ClipSnapshot();
+                }
+                for (Map.Entry<String, Map<Integer, Point>> entry : here.entrySet()) {
+                    String id = entry.getKey();
+                    snap.tracks.put(id, entry.getValue());
+                    snap.anchors.put(id, clipAnchorsToRange(trackAnchors.get(id), range));
+                    if (trackColors.containsKey(id)) {
+                        snap.colors.put(id, trackColors.get(id));
+                    }
+                    snap.optimized.put(id, trackOptimized.getOrDefault(id, true));
+                    snap.completed.put(id, trackCompleted.getOrDefault(id, false));
+                    snap.timeMs.put(id, trackTotalTime.getOrDefault(id, 0L));
+                    List<int[]> hidden = TrackEdits.occlusions(trackOcclusionSegments.get(id), range.startFrame, range.endFrame);
+                    if (hidden.isEmpty()) {
+                        snap.occlusions.remove(id);
+                    } else {
+                        snap.occlusions.put(id, hidden);
+                    }
+                    int[] frames = trackTrimRange.get(id);
+                    if (frames != null && frames[0] <= range.endFrame && frames[1] >= range.startFrame) {
+                        snap.trimRange.put(id, new int[]{Math.max(frames[0], range.startFrame), Math.min(frames[1], range.endFrame)});
+                    } else {
+                        snap.trimRange.remove(id);
+                    }
+                    if (trackLabels.containsKey(id)) {
+                        snap.labels.put(id, trackLabels.get(id));
+                    }
+                    if (trackNotes.containsKey(id)) {
+                        snap.notes.put(id, trackNotes.get(id));
+                    }
+                }
+                VideoBatchStore.save(file, snap, currentVideoBaseName(), range, totalSlices);
+                batchCoordinator.getManifest().markSaved(range.index, snap.hasAnnotations());
+            } catch (Exception ex) {
+                System.err.println("Failed to add imported tracks to clip " + range.index + ": " + ex.getMessage());
+                setStatus("The imported tracks could not be written to clip " + (range.index + 1) + ": " + ex.getMessage());
+            }
+        }
+        batchCoordinator.getManifest().trackCounter = Math.max(
+            batchCoordinator.getManifest().trackCounter, trackCounter);
+        try {
+            batchCoordinator.saveManifest();
+        } catch (Exception ignored) {
+            // The manifest is written again with the next clip save.
         }
         if (batchCoordinator.isWork()) {
             try {
                 loadClipIntoMemory(batchCoordinator.workingClipIndex());
             } catch (Exception ignored) {
+                // The clip stays as it is in memory.
             }
         } else if (batchCoordinator.isPreview()) {
             refreshPreviewBoundaries();
@@ -21678,7 +22416,7 @@ public class VideoAnnotationTool {
             if (entry.getValue() != null) {
                 for (Anchor anchor : entry.getValue()) {
                     if (anchor != null) {
-                        anchors.add(new Anchor(anchor.frame, anchor.x, anchor.y));
+                        anchors.add(new Anchor(anchor));
                     }
                 }
             }
@@ -21694,7 +22432,7 @@ public class VideoAnnotationTool {
         }
         for (Anchor anchor : anchors) {
             if (anchor != null && range.contains(anchor.frame)) {
-                clipped.add(new Anchor(anchor.frame, anchor.x, anchor.y));
+                clipped.add(new Anchor(anchor));
             }
         }
         return clipped;

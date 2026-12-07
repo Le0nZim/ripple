@@ -9,7 +9,7 @@ TRY THE TUTORIAL
 
 Help > Interactive tutorial walks you through one track in a short
 recording of fluorescent neurons in a jellyfish that comes with
-RIPPLE: start a track, check it, fix it with one click, mark it
+RIPPLE: start a track, check it, correct it if it is off, mark it
 complete, and save. A yellow box and an arrow show where to click at
 each step. It takes about five minutes, and your own settings are
 restored at the end.
@@ -55,8 +55,8 @@ WHAT TO TRY NEXT
   Blob-Assisted, which snaps the track to detected bright spots.
 - Cells that divide: select the mother's track on the first frame
   with two daughters and press D (see Tracks & Corrections).
-- Tracks from another tracker, such as HOCT: File > Import tracks from
-  another tracker (CTC format), then correct them.
+- Tracks from another tracker (TrackMate, HOCT, trackpy and others):
+  File > Import tracks from another tracker, then correct them.
 - Finished a track: click the check mark on its card to trim it, mark
   occlusions or lock it.
 - Problems: see Troubleshooting.

@@ -42,7 +42,7 @@ public final class ReviewNavigator {
                     kindLabel = "seed only";
                     break;
                 default:
-                    kindLabel = kind.name().toLowerCase();
+                    kindLabel = kind.name().toLowerCase(java.util.Locale.ROOT);
             }
             return trackId + " " + kindLabel + " at frame " + (frame + 1);
         }

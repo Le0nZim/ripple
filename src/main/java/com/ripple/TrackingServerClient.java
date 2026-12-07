@@ -99,7 +99,11 @@ final class TrackingServerClient {
             while (out.hasRemaining()) {
                 channel.write(out);
             }
-            channel.shutdownOutput();
+            try {
+                channel.shutdownOutput();
+            } catch (IOException alreadyClosed) {
+                // On macOS this fails when the engine has answered and closed already; the reply is still there.
+            }
             reply = readReply(channel, readTimeoutMs);
         }
         if (reply.isBlank()) {
@@ -296,7 +300,8 @@ final class TrackingServerClient {
             }
             key = PARAM_NAMES.getOrDefault(key, key);
             if (i + 1 < args.size() && !args.get(i + 1).startsWith("--")) {
-                request.put(key, parseValue(args.get(i + 1)));
+                // A video named 007.tif or true.tif keeps its name: names and paths are text.
+                request.put(key, isText(key) ? args.get(i + 1) : parseValue(args.get(i + 1)));
                 i += 2;
             } else {
                 request.put(key, true);
@@ -325,6 +330,13 @@ final class TrackingServerClient {
             request.put("tracks", tracks);
         }
         return request;
+    }
+
+    /** Keys whose values are names or paths and are never read as numbers or booleans. */
+    static boolean isText(String key) {
+        return key.equals("video_name") || key.equals("method") || key.equals("correction_method")
+            || key.equals("anchors") || key.equals("anchors_bundle") || key.endsWith("_path")
+            || key.endsWith("_dir") || key.equals("tiff") || key.equals("input") || key.equals("output");
     }
 
     /** Same conversion as send_command.py: true/false, then int, then float, else text. */

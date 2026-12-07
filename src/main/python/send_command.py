@@ -34,13 +34,23 @@ SERVER_STOPPED_MESSAGE = (
 )
 
 
+def _is_text(key: str) -> bool:
+    """Keys whose values are names or paths and are never read as numbers or booleans."""
+    return (key in ("video_name", "method", "correction_method", "anchors", "anchors_bundle",
+                    "tiff", "input", "output")
+            or key.endswith("_path") or key.endswith("_dir"))
+
+
 def _exchange(sock, address, command: dict) -> dict:
     """Send one JSON request and read the reply."""
     sock.settimeout(CONNECT_TIMEOUT_S)
     sock.connect(address)
     # Send JSON with trailing newline (protocol delimiter)
     sock.sendall(json.dumps(command).encode('utf-8') + b"\n")
-    sock.shutdown(socket.SHUT_WR)
+    try:
+        sock.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass  # macOS: the engine has answered and closed already; the reply is still there
 
     # Optical flow for a long clip can run well past 10 minutes, so wait without a
     # limit. A server that exits closes the connection, so this cannot hang on it.
@@ -222,8 +232,10 @@ def parse_args():
             key = param_translation.get(key, key)
             if i + 1 < len(args) and not args[i + 1].startswith("--"):
                 value = args[i + 1]
-                # Try to convert to appropriate type
-                if value.lower() == "true":
+                # Names and paths are text: a video named 007.tif or true.tif keeps its name.
+                if _is_text(key):
+                    pass
+                elif value.lower() == "true":
                     value = True
                 elif value.lower() == "false":
                     value = False
