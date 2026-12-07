@@ -82,6 +82,14 @@ System Settings › Privacy & Security (or run
   not match the video's frames is refused. Compressed TIFF stacks are read frame by frame for
   RIPTIDE instead of being loaded whole. The video export no longer offers a quality setting
   that had no effect.
+- **Less memory for long videos.** The video export reads and writes one frame at a time
+  instead of loading the whole video, and an AVI is kept as it is stored when RIPTIDE reads it.
+- **Trims count for the whole video in clips.** A track trimmed (or ended) in one clip ends
+  there in the other clips, in the statistics and in every export; a point deleted on the
+  frame two clips share is deleted in both.
+- **The rich CSV keeps every anchor exactly**, and survives being saved again by a spreadsheet.
+- **Working copies left next to a video** by a RIPPLE that was killed are removed the next time
+  the video is opened, and the help says how large the activity log gets.
 
 ### New in 1.3.0
 

@@ -78,6 +78,15 @@ jobs:
           & (Join-Path $app 'app\python\python.exe') -c "import cv2, numpy, scipy, skimage; print('installed engine imports')"
           if ($LASTEXITCODE -ne 0) { throw 'the installed engine does not import' }
           "files installed: " + (Get-ChildItem -Recurse -File $app).Count
+          # Installing over a RIPPLE that is open: the installed program has to start, and
+          # Setup has to close it (a silent install answers its question with OK) and install.
+          $running = Start-Process -FilePath (Join-Path $app 'RIPPLE.exe') -PassThru
+          Start-Sleep -Seconds 25
+          if ($running.HasExited) { throw 'the installed RIPPLE did not stay open' }
+          Start-Process -FilePath dist\RIPPLE-Windows-x64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=reinstall.log' -Wait
+          if (-not $running.HasExited) { Get-Content reinstall.log -Tail 40; throw 'Setup did not close the open RIPPLE' }
+          if (-not (Test-Path (Join-Path $app 'RIPPLE.exe'))) { Get-Content reinstall.log -Tail 40; throw 'RIPPLE.exe is missing after installing over an open RIPPLE' }
+          if (Select-String -Path reinstall.log -Pattern 'RIPPLE is open' -Quiet) { 'Setup asked before closing the open RIPPLE' } else { 'Setup closed the open RIPPLE (its question is not in the log)' }
           $sw.Restart()
           Start-Process -FilePath (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
           for ($i = 0; $i -lt 60 -and (Test-Path $app); $i++) { Start-Sleep -Seconds 1 }

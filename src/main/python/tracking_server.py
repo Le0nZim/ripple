@@ -1513,6 +1513,17 @@ class TrackingServer:
             except Exception:
                 if reader is not None:
                     reader.close()
+        else:
+            # An AVI has no frame that can be read on its own without decoding the ones
+            # before it, so it is decoded once and kept as it is stored (uint8, one
+            # channel when it is grey) instead of as float32.
+            try:
+                frames = video_batch.load_avi_compact(video_path, frame_start, frame_end)
+                if frames.shape[0] == T and frames.shape[1:3] == (input_H, input_W):
+                    return riptide.Clip.from_array(frames, flows, flow_scale), video_batch._Frames(frames)
+                del frames
+            except Exception:
+                pass
         accessor = MemoryMappedVideoAccessor(video_path, input_W, input_H, frame_start, frame_end)
         try:
             frames = accessor.as_array()

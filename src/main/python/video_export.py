@@ -111,82 +111,128 @@ DEFAULT_TRACK_COLORS = [
 # VIDEO LOADING UTILITIES
 # =============================================================================
 
-def load_video_frames(video_path: str) -> Tuple[np.ndarray, Dict[str, Any]]:
-    """Load all video frames from TIFF or AVI file.
-    
+class LazyFrames:
+    """The frames of a video, read one at a time.
+
+    The export goes through the frames in order, so a long video is never held
+    in memory: a frame is read, drawn on, written and forgotten.
+    """
+
+    def __init__(self, count, read, close=None):
+        self._count = int(count)
+        self._read = read
+        self._close = close
+
+    def __len__(self):
+        return self._count
+
+    def __getitem__(self, index):
+        index = int(index)
+        if index < 0 or index >= self._count:
+            raise IndexError(index)
+        return self._read(index)
+
+    def close(self):
+        if self._close is not None:
+            self._close()
+            self._close = None
+
+
+def _lazy_avi_frames(video_path: str):
+    """Frames of an AVI through OpenCV, in order; None when OpenCV cannot say how many there are."""
+    if not HAS_CV2:
+        return None
+    capture = cv2.VideoCapture(video_path)
+    count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) if capture.isOpened() else 0
+    ok, first = capture.read() if count > 0 else (False, None)
+    if not ok:
+        capture.release()
+        return None
+    state = {"next": 1, "first": first}
+
+    def read(index):
+        if index == 0 and state["first"] is not None:
+            frame = state["first"]
+        else:
+            state["first"] = None
+            if index != state["next"]:
+                capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+            ok, frame = capture.read()
+            state["next"] = index + 1
+            if not ok:
+                raise IndexError(index)
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) if frame.ndim == 3 else frame
+
+    return LazyFrames(count, read, capture.release)
+
+
+def load_video_frames(video_path: str) -> Tuple[Any, Dict[str, Any]]:
+    """Open a TIFF or AVI video for reading frame by frame.
+
     Args:
         video_path: Path to video file (TIFF or AVI)
-        
+
     Returns:
-        Tuple of (frames array [T, H, W] or [T, H, W, C], metadata dict)
-        
+        Tuple of (frames, metadata dict). ``frames[i]`` is frame i as (H, W) or
+        (H, W, C); call ``frames.close()`` when done if it has that method.
+
     Raises:
         ValueError: If file format is not supported
         FileNotFoundError: If file doesn't exist
     """
     if not os.path.exists(video_path):
         raise FileNotFoundError(f"Video file not found: {video_path}")
-    
+
     video_path = str(video_path)
     ext = os.path.splitext(video_path)[1].lower()
-    
+
     metadata = {
         "path": video_path,
         "format": ext,
         "is_grayscale": False,
     }
-    
+
     if ext in ('.tif', '.tiff'):
         if not HAS_TIFFFILE:
             raise ImportError("tifffile is required to load TIFF files")
-        
-        print(f"  Loading TIFF: {video_path}")
-        frames = tifffile.imread(video_path)
-        
-        # Handle different TIFF formats
-        if frames.ndim == 2:
-            # Single frame - add time dimension
-            frames = frames[np.newaxis, ...]
-        elif frames.ndim == 3:
-            # Could be TxHxW (grayscale) or HxWxC (single RGB frame)
-            if frames.shape[2] in (3, 4):
-                # Single RGB/RGBA frame - add time dimension
-                frames = frames[np.newaxis, ...]
-            else:
-                # Grayscale video (T, H, W)
-                metadata["is_grayscale"] = True
-        elif frames.ndim == 4:
-            # TxHxWxC (color video)
-            pass
-        else:
-            raise ValueError(f"Unexpected TIFF shape: {frames.shape}")
-            
-    elif ext == '.avi':
-        from video_batch import read_avi
+        from video_batch import TiffFrameReader
 
-        print(f"  Loading AVI: {video_path}")
-        frames = read_avi(video_path)
-        
-        # mediapy returns (T, H, W, C) in [0, 1] range
-        if frames.dtype == np.float32 or frames.dtype == np.float64:
-            frames = (frames * 255).astype(np.uint8)
-            
+        print(f"  Opening TIFF: {video_path}")
+        # The same reader as the tracking engine: one frame per plane as RIPPLE shows
+        # them, stacks over 4 GB, and compressed pages.
+        reader = TiffFrameReader(video_path)
+        frames = LazyFrames(reader.num_frames, reader.read, reader.close)
+
+    elif ext == '.avi':
+        print(f"  Opening AVI: {video_path}")
+        frames = _lazy_avi_frames(video_path)
+        if frames is None:
+            from video_batch import read_avi
+
+            frames = read_avi(video_path)
+            # mediapy returns (T, H, W, C) in [0, 1] range
+            if frames.dtype == np.float32 or frames.dtype == np.float64:
+                frames = (frames * 255).astype(np.uint8)
+
     else:
         raise ValueError(f"Unsupported video format: {ext}")
-    
-    T = frames.shape[0]
-    H = frames.shape[1]
-    W = frames.shape[2]
-    C = frames.shape[3] if frames.ndim == 4 else 1
-    
+
+    T = len(frames)
+    if T == 0:
+        raise ValueError(f"The video has no frames: {video_path}")
+    first = np.asarray(frames[0])
+    H = first.shape[0]
+    W = first.shape[1]
+    C = first.shape[2] if first.ndim == 3 else 1
+
     metadata["total_frames"] = T
     metadata["height"] = H
     metadata["width"] = W
     metadata["channels"] = C
     metadata["is_grayscale"] = (C == 1)
-    
-    print(f"  Loaded video: {T} frames, {W}x{H}, {C} channel(s)")
-    
+
+    print(f"  Video: {T} frames, {W}x{H}, {C} channel(s)")
+
     return frames, metadata
 
 
@@ -627,8 +673,13 @@ def export_video_with_tracks(
             if frame_idx % 10 == 0:
                 check_cancelled("Video export")
             
-            # Get frame
-            frame = frames[frame_idx]
+            # Get frame (read now; the video is not held in memory)
+            try:
+                frame = np.asarray(frames[frame_idx])
+            except IndexError:
+                # Some AVI files announce more frames than they hold.
+                print(f"  The video ended at frame {frame_idx} of {T}.")
+                break
             
             # Normalize to RGB with display range (brightness/contrast)
             rgb_frame = normalize_frame_to_rgb(frame, display_min, display_max)
@@ -677,8 +728,10 @@ def export_video_with_tracks(
         raise RuntimeError(f"Video encoding failed: {e}")
     
     finally:
-        # Always release the writer
+        # Always release the writer and the video
         writer.release()
+        if hasattr(frames, "close"):
+            frames.close()
     
     # Verify output file exists and has content
     if not os.path.exists(output_path):

@@ -49,6 +49,15 @@ PRIVACY AND YOUR CHOICES
 NOTE: When someone collects these logs for research, they should tell
 annotators what is recorded and why, and ask for their agreement.
 
+HOW LARGE THE LOG GETS
+
+Every change of a track is saved with the whole track, so that each
+step can be studied on its own: about 13 bytes per frame. A 400-frame
+track takes 5 KB per correction; a 5000-frame track corrected 1000
+times takes 64 MB. Sessions are kept until you delete their folders.
+For very long videos, split the video into clips (tracks are then
+saved per clip), or turn recording off in Tools > Annotation activity.
+
 WHERE THE FILES ARE
 
 Open log folder (in Tools > Annotation activity) opens it. One folder

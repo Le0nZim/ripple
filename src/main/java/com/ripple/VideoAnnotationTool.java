@@ -10451,6 +10451,20 @@ public class VideoAnnotationTool {
         egbc.gridx = 1; egbc.weightx = 0.7;
         JTextField socketPathField = createConfigTextField(config.getProperty("local.socket.path", "/tmp/ripple-env.sock"), 25);
         JPanel socketPathPanel = createPathFieldWithBrowse(socketPathField, configDialog, true, null, "Select Socket Location");
+        if (isInstalledApp() || isWindowsOS()) {
+            bashScriptField.setEnabled(false);
+            bashScriptField.setToolTipText(isInstalledApp()
+                ? "Not used: an installed RIPPLE starts its own tracking engine."
+                : "Not used on Windows, where scripts\\run_persistent_tracking.bat starts the engine.");
+        }
+        if (isInstalledApp()) {
+            condaEnvField.setEnabled(false);
+            condaEnvField.setToolTipText("Not used: an installed RIPPLE brings its own Python.");
+        }
+        if (isWindowsOS()) {
+            socketPathField.setEnabled(false);
+            socketPathField.setToolTipText("Not used on Windows, where RIPPLE talks to its engine through a local port.");
+        }
         envContent.add(socketPathPanel, egbc);
         erow++;
         
@@ -11677,6 +11691,7 @@ public class VideoAnnotationTool {
         }
         frameSuggestions.remove(selectedTrackId);
         emitTrackUpdated(selectedTrackId, "point_deleted", beforeDelete, frameMap, 0, anchors == null ? 0 : anchors.size());
+        shareDeletionWithNeighborClip(selectedTrackId, frameIndex);
         imageLabel.repaint();
         refreshAnnotationList();
         frameSlider.repaint();
@@ -13430,6 +13445,7 @@ public class VideoAnnotationTool {
             File originalFile = new File(originalPath);
             String baseName = originalFile.getName().replaceFirst("\\.[^.]+$", "");
             String tempFileName = baseName + "_compressed_" + System.currentTimeMillis() + ".tif";
+            removeStaleWorkingCopies(originalFile, baseName);
             File folder = originalFile.getAbsoluteFile().getParentFile();
             if (folder == null || !Files.isWritable(folder.toPath())) {
                 folder = new File(trackScratchDirectory());  // a read-only video folder
@@ -13481,6 +13497,7 @@ public class VideoAnnotationTool {
             File inputFile = new File(inputPath);
             String baseName = inputFile.getName().replaceFirst("\\.[^.]+$", "");
             String tempFileName = baseName + "_compressed_" + System.currentTimeMillis() + ".tif";
+            removeStaleWorkingCopies(inputFile, baseName);
             File folder = inputFile.getAbsoluteFile().getParentFile();
             if (folder == null || !Files.isWritable(folder.toPath())) {
                 folder = new File(trackScratchDirectory());  // a read-only video folder
@@ -13528,6 +13545,27 @@ public class VideoAnnotationTool {
     /**
      * Clean up temporary compressed video file.
      */
+    /**
+     * Deletes working copies of this video that an earlier session left next to
+     * it (RIPPLE was killed, or the computer went down). They carry RIPPLE's own
+     * name pattern, and only one RIPPLE runs per user, so nothing is using them.
+     */
+    private void removeStaleWorkingCopies(File video, String baseName) {
+        File folder = video.getAbsoluteFile().getParentFile();
+        File[] siblings = folder == null ? null : folder.listFiles();
+        if (siblings == null) {
+            return;
+        }
+        String pattern = java.util.regex.Pattern.quote(baseName) + "_compressed_\\d{10,}\\.tif";
+        for (File sibling : siblings) {
+            if (sibling.isFile() && sibling.getName().matches(pattern)
+                    && !sibling.getAbsolutePath().equals(tempCompressedVideoPath)
+                    && System.currentTimeMillis() - sibling.lastModified() > 60_000L && sibling.delete()) {
+                System.out.println("Removed a working copy left by an earlier session: " + sibling.getName());
+            }
+        }
+    }
+
     private void cleanupTempVideoFile() {
         if (tempCompressedVideoPath != null) {
             try {
@@ -13973,7 +14011,7 @@ public class VideoAnnotationTool {
             
             // Remember this directory for next time (even before we confirm loading)
             File parentDir = selectedFile.getParentFile();
-            if (parentDir != null && parentDir.exists()) {
+            if (parentDir != null && parentDir.exists() && !(preselected != null && tutorialActive())) {
                 lastOpenedVideoDirectory = parentDir;
                 persistChooserDirectories();
             }
@@ -16886,6 +16924,8 @@ public class VideoAnnotationTool {
             }
         }
         AnalysisData data = new AnalysisData(VideoBatchPlan.mergeClipTracks(clips, saved), hidden);
+        cutToRanges(data.tracks, trackRangesAcrossClips(true));
+        data.tracks.values().removeIf(Map::isEmpty);
         for (String id : data.tracks.keySet()) {
             data.corrections.put(id, anchorFrames.getOrDefault(id, Collections.emptySet()).size());
             data.timeMs.put(id, time.getOrDefault(id, 0L));
@@ -18100,6 +18140,25 @@ public class VideoAnnotationTool {
             if (trackParents.containsKey(trackId)) {
                 summary.append("parent=").append(escapeCsvMetaValue(trackParents.get(trackId))).append("; ");
             }
+            // Every anchor with its own position (frame:x:y, original pixels; a fourth
+            // field "i" marks a position imported from another tracker). The is_anchor
+            // column alone cannot hold an anchor that is not at the track's position.
+            List<Anchor> summaryAnchors = trackAnchors.get(trackId);
+            if (summaryAnchors != null && !summaryAnchors.isEmpty()) {
+                StringBuilder list = new StringBuilder();
+                for (Anchor anchor : summaryAnchors) {
+                    if (list.length() > 0) {
+                        list.append('|');
+                    }
+                    list.append(Math.max(0, anchor.frame)).append(':')
+                        .append(Math.max(0, (int) Math.round(anchor.x * scaleFactorX))).append(':')
+                        .append(Math.max(0, (int) Math.round(anchor.y * scaleFactorY)));
+                    if (anchor.imported) {
+                        list.append(":i");
+                    }
+                }
+                summary.append("anchors=").append(list).append("; ");
+            }
             
             // Trim data
             int[] trimRange = trackTrimRange.get(trackId);
@@ -18692,6 +18751,12 @@ public class VideoAnnotationTool {
         };
         
         String[] lines = content.split("\\r?\\n");
+        // A spreadsheet pads RIPPLE's comment lines with empty cells when it saves the file again.
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].startsWith("#")) {
+                lines[i] = lines[i].replaceAll("[,;\\t]+$", "");
+            }
+        }
         
         // First pass: parse TRACK_SUMMARY comments for track-level data
         Map<String, Map<String, String>> trackSummaries = new HashMap<>();
@@ -19030,6 +19095,27 @@ public class VideoAnnotationTool {
      * Apply track-level data from TRACK_SUMMARY comment.
      */
     private void applyTrackSummaryData(String trackId, Map<String, String> summary) {
+        String anchorList = summary.get("anchors");
+        if (anchorList != null && !anchorList.isEmpty()) {
+            int width = imp != null ? imp.getWidth() : Integer.MAX_VALUE;
+            int height = imp != null ? imp.getHeight() : Integer.MAX_VALUE;
+            List<Anchor> exact = new ArrayList<>();
+            for (String item : anchorList.split("\\|")) {
+                String[] parts = item.trim().split(":");
+                try {
+                    exact.add(new Anchor(Integer.parseInt(parts[0]),
+                        clampCoordinate((int) Math.round(Integer.parseInt(parts[1]) / scaleFactorX), width),
+                        clampCoordinate((int) Math.round(Integer.parseInt(parts[2]) / scaleFactorY), height),
+                        parts.length > 3 && "i".equals(parts[3])));
+                } catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
+                    // An item that is not frame:x:y is left out.
+                }
+            }
+            if (!exact.isEmpty()) {
+                exact.sort((a, b) -> Integer.compare(a.frame, b.frame));
+                trackAnchors.put(trackId, exact);
+            }
+        }
         String label = summary.get("label");
         if (label != null && !label.isEmpty()) {
             trackLabels.put(trackId, java.net.URLDecoder.decode(label, StandardCharsets.UTF_8));
@@ -21791,6 +21877,88 @@ public class VideoAnnotationTool {
 
     private VideoBatchStore.ClipSnapshot pendingSwitchOriginal;
 
+    /** A point deleted on the frame two clips share is deleted in the neighbour's file too, or it would come back. */
+    private void shareDeletionWithNeighborClip(String trackId, int frameIndex) {
+        if (!batchCoordinator.isWork() || batchCoordinator.getManifest() == null) {
+            return;
+        }
+        int working = batchCoordinator.workingClipIndex();
+        for (int neighbor : batchCoordinator.neighborIndexes(working)) {
+            if (batchCoordinator.overlapFrame(working, neighbor) != frameIndex) {
+                continue;
+            }
+            try {
+                File file = batchCoordinator.annotationFile(neighbor);
+                VideoBatchStore.ClipSnapshot snap = VideoBatchStore.load(file);
+                Map<Integer, Point> points = snap.tracks.get(trackId);
+                if (points == null || points.remove(frameIndex) == null) {
+                    continue;
+                }
+                List<Anchor> theirs = snap.anchors.get(trackId);
+                if (theirs != null) {
+                    theirs.removeIf(a -> a != null && a.frame == frameIndex);
+                }
+                VideoBatchStore.save(file, snap, currentVideoBaseName(),
+                    batchCoordinator.getManifest().rangeAt(neighbor), totalSlices);
+            } catch (Exception ex) {
+                System.err.println("Could not pass the deletion on to clip " + (neighbor + 1) + ": " + ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * The frames each track keeps in the whole video, from the trims and
+     * divisions made in its clips. A track that one clip cuts short (its range
+     * starts after the clip's first frame or ends before its last) starts or
+     * ends there in every clip. Tracks that no clip cuts are not in the result.
+     *
+     * @param workingFromMemory true to take the working clip as it is in memory, false to read every clip's file
+     */
+    private Map<String, int[]> trackRangesAcrossClips(boolean workingFromMemory) {
+        Map<String, int[]> whole = new HashMap<>();
+        if (batchCoordinator.getManifest() == null) {
+            return whole;
+        }
+        for (VideoBatchManifest.ClipEntry entry : batchCoordinator.getManifest().batches) {
+            VideoBatchStore.ClipSnapshot snap;
+            try {
+                boolean working = workingFromMemory && batchCoordinator.isWork()
+                    && entry.index == batchCoordinator.workingClipIndex();
+                snap = working ? snapshotFromMemory() : VideoBatchStore.load(batchCoordinator.annotationFile(entry.index));
+            } catch (Exception unreadable) {
+                continue;
+            }
+            for (Map.Entry<String, int[]> range : snap.trimRange.entrySet()) {
+                int[] frames = range.getValue();
+                Map<Integer, Point> points = snap.tracks.get(range.getKey());
+                if (frames == null || frames.length < 2 || points == null || points.isEmpty()) {
+                    continue;
+                }
+                int[] kept = whole.computeIfAbsent(range.getKey(), k -> new int[]{Integer.MIN_VALUE, Integer.MAX_VALUE});
+                if (frames[0] > entry.startFrame) {
+                    kept[0] = Math.max(kept[0], frames[0]);
+                }
+                if (frames[1] < entry.endFrame) {
+                    kept[1] = Math.min(kept[1], frames[1]);
+                }
+            }
+        }
+        whole.values().removeIf(kept -> kept[0] == Integer.MIN_VALUE && kept[1] == Integer.MAX_VALUE);
+        return whole;
+    }
+
+    /** Removes the positions of each track outside the frames it keeps (see trackRangesAcrossClips). */
+    private static void cutToRanges(Map<String, Map<Integer, Point>> tracks, Map<String, int[]> ranges) {
+        for (Map.Entry<String, int[]> range : ranges.entrySet()) {
+            Map<Integer, Point> points = tracks.get(range.getKey());
+            if (points != null) {
+                int first = range.getValue()[0];
+                int last = range.getValue()[1];
+                points.keySet().removeIf(f -> f == null || f < first || f > last);
+            }
+        }
+    }
+
     /**
      * Two neighbouring clips share one frame. A correction on that frame in
      * the working clip is written to the neighbour's file at once, so that the
@@ -21939,6 +22107,28 @@ public class VideoAnnotationTool {
         applySnapshotToMemory(snap);
         if (batchCoordinator.getManifest() != null) {
             trackCounter = Math.max(trackCounter, batchCoordinator.getManifest().trackCounter);
+        }
+        // A track trimmed (or divided) in another clip ends there for the whole video.
+        Map<String, int[]> kept = trackRangesAcrossClips(false);
+        cutToRanges(trackAnnotations, kept);
+        for (Map.Entry<String, int[]> range : kept.entrySet()) {
+            String id = range.getKey();
+            List<Anchor> anchors = trackAnchors.get(id);
+            if (anchors != null) {
+                anchors.removeIf(a -> a.frame < range.getValue()[0] || a.frame > range.getValue()[1]);
+            }
+            Map<Integer, Point> points = trackAnnotations.get(id);
+            if (points != null && points.isEmpty() && snap.tracks.get(id) != null && !snap.tracks.get(id).isEmpty()) {
+                // Nothing of the track is left in this clip: it does not come back from a neighbour.
+                trackAnnotations.remove(id);
+                trackAnchors.remove(id);
+                trackOptimized.remove(id);
+                trackOcclusionSegments.remove(id);
+                trackTrimRange.remove(id);
+                trackCompleted.remove(id);
+                trackTotalTime.remove(id);
+                tracksDeletedInClip.add(id);
+            }
         }
     }
 
@@ -22315,6 +22505,27 @@ public class VideoAnnotationTool {
             trackColors.putAll(batchCoordinator.getStitchedColors());
             mergeAnchorsFromAllClips();
             mergeTrackStateFromAllClips();
+            // A track trimmed or divided in one clip ends there in the saved file too.
+            Map<String, int[]> keptFrames = trackRangesAcrossClips(false);
+            cutToRanges(trackAnnotations, keptFrames);
+            trackAnnotations.values().removeIf(Map::isEmpty);
+            for (Map.Entry<String, int[]> range : keptFrames.entrySet()) {
+                List<Anchor> anchors = trackAnchors.get(range.getKey());
+                if (anchors != null) {
+                    anchors.removeIf(a -> a.frame < range.getValue()[0] || a.frame > range.getValue()[1]);
+                }
+                int[] span = TrackEdits.frameSpan(trackAnnotations.get(range.getKey()));
+                if (span != null) {
+                    trackTrimRange.put(range.getKey(), span);
+                }
+                List<int[]> hidden = TrackEdits.occlusions(trackOcclusionSegments.get(range.getKey()),
+                    range.getValue()[0], range.getValue()[1]);
+                if (hidden.isEmpty()) {
+                    trackOcclusionSegments.remove(range.getKey());
+                } else {
+                    trackOcclusionSegments.put(range.getKey(), hidden);
+                }
+            }
             if (trackAnnotations.isEmpty()) {
                 JOptionPane.showMessageDialog(frame, "No tracks to export.", "Export", JOptionPane.INFORMATION_MESSAGE);
                 return;

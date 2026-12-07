@@ -211,6 +211,60 @@ def read_avi(video_path):
     return load_avi_range(video_path)[0]
 
 
+class _Frames:
+    """An array of frames with a close() that does nothing (the array is all there is)."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def close(self):
+        self.array = None
+
+
+def load_avi_compact(video_path, frame_start=None, frame_end=None):
+    """An AVI slice as uint8: (T,H,W) when every frame is grey (R = G = B), else (T,H,W,3) RGB.
+
+    Microscopy AVIs are usually grey, so this takes a quarter of the memory of
+    the same frames as float32, and nothing is rounded.
+    """
+    import cv2
+    import numpy as np
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Failed to open AVI: {video_path}")
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    start = 0 if frame_start is None else max(0, int(frame_start))
+    end = (total - 1 if total > 0 else 0) if frame_end is None else int(frame_end)
+    if total > 0:
+        end = min(end, total - 1)
+        start = min(start, end)
+    if start > 0:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+    frames = []
+    grey = True
+    for _ in range(end - start + 1):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if frame.ndim == 2:
+            frame = frame if grey else cv2.cvtColor(frame, cv2.COLOR_GRAY2RGB)
+        else:
+            if grey and np.array_equal(frame[..., 0], frame[..., 1]) and np.array_equal(frame[..., 1], frame[..., 2]):
+                frame = np.ascontiguousarray(frame[..., 0])
+            else:
+                if grey:
+                    # The first frame in colour: the frames so far become RGB too.
+                    frames = [cv2.cvtColor(f, cv2.COLOR_GRAY2RGB) for f in frames]
+                    grey = False
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        frames.append(frame)
+    cap.release()
+    if not frames:
+        raise RuntimeError(f"No AVI frames read from {video_path} [{start}, {end}]")
+    return np.stack(frames, axis=0)
+
+
 def load_avi_range(video_path, frame_start=None, frame_end=None):
     """Read an AVI slice with OpenCV. Returns (T,H,W,3) uint8 RGB and full T."""
     import cv2

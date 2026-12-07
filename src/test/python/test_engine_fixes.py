@@ -47,6 +47,47 @@ class ExportColourTest(unittest.TestCase):
         self.assertLess(green, 50)
 
 
+class ExportReadsFrameByFrameTest(unittest.TestCase):
+    def test_a_tiff_is_opened_without_loading_it(self):
+        import tifffile
+
+        stack = (np.arange(7 * 20 * 30) % 4000).astype(np.uint16).reshape(7, 20, 30)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "v.tif")
+            tifffile.imwrite(path, stack, imagej=True)
+            frames, metadata = video_export.load_video_frames(path)
+            try:
+                self.assertNotIsInstance(frames, np.ndarray)
+                self.assertEqual((7, 20, 30, 1), (metadata["total_frames"], metadata["height"],
+                                                 metadata["width"], metadata["channels"]))
+                np.testing.assert_array_equal(stack[5], np.asarray(frames[5]))
+                with self.assertRaises(IndexError):
+                    frames[7]
+            finally:
+                frames.close()
+
+    def test_an_avi_is_read_in_order(self):
+        import cv2
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "v.avi")
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 10, (48, 32))
+            if not writer.isOpened():
+                self.skipTest("this OpenCV build cannot write MJPG AVI files")
+            for value in (20, 120, 220):
+                writer.write(np.full((32, 48, 3), value, np.uint8))
+            writer.release()
+            frames, metadata = video_export.load_video_frames(path)
+            try:
+                self.assertEqual(3, metadata["total_frames"])
+                means = [float(np.asarray(frames[i]).mean()) for i in range(3)]
+                self.assertLess(means[0], means[1])
+                self.assertLess(means[1], means[2])
+            finally:
+                if hasattr(frames, "close"):
+                    frames.close()
+
+
 class CompressVideoTest(unittest.TestCase):
     def test_the_arguments_the_gui_sends_are_accepted(self):
         import tifffile

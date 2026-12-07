@@ -250,6 +250,60 @@ jobs:
             }
           }
           Write-Host "engine still running after RIPPLE was closed"; exit 1
+      - name: RIPPLE leaves another user's engine on the port alone and starts its own on the next port
+        shell: pwsh
+        run: |
+          # Something that answers like the tracking engine of another user, on the default port.
+          $py = "$env:USERPROFILE\miniconda3\envs\ripple-env\python.exe"
+          $fake = Join-Path $env:RUNNER_TEMP "other_engine.py"
+          @'
+          import json, socket
+          s = socket.socket()
+          s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+          s.bind(("127.0.0.1", 9876))
+          s.listen(8)
+          while True:
+              c, _ = s.accept()
+              try:
+                  c.settimeout(5)
+                  data = b""
+                  while b"\n" not in data:
+                      chunk = c.recv(4096)
+                      if not chunk:
+                          break
+                      data += chunk
+                  c.sendall((json.dumps({"status": "ok", "message": "pong", "user": "someone-else"}) + "\n").encode())
+              except Exception:
+                  pass
+              finally:
+                  c.close()
+          '@ | Set-Content -Path $fake -Encoding ASCII
+          $other = Start-Process -FilePath $py -ArgumentList "`"$fake`"" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          if ($other.HasExited) { Write-Host "the stand-in engine did not start"; exit 1 }
+          $log = Join-Path $env:RUNNER_TEMP "gui2.log"
+          Start-Process -FilePath cmd.exe -ArgumentList '/c', "RIPPLE.bat > `"$log`" 2>&1" -WorkingDirectory $PWD | Out-Null
+          $ok = $false
+          for ($i = 0; $i -lt 240; $i++) {
+            Start-Sleep -Seconds 1
+            $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+            if ($text -match 'Tracking engine initialized successfully') { $ok = $true; break }
+            if ($text -match 'Failed to initialize') { break }
+          }
+          if (-not $ok) { Get-Content $log -ErrorAction SilentlyContinue; Stop-Process -Id $other.Id -Force; Write-Host "RIPPLE did not start an engine of its own"; exit 1 }
+          $mine = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('tracking_server') } | Select-Object -First 1
+          if (-not $mine) { Stop-Process -Id $other.Id -Force; Write-Host "RIPPLE's engine process not found"; exit 1 }
+          Write-Host $mine.CommandLine
+          $next = $mine.CommandLine -match '--tcp-port 9877'
+          $windows = Get-Process java -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+          $windows | ForEach-Object { [void]$_.CloseMainWindow() }
+          for ($i = 0; $i -lt 30 -and (Get-Process -Id $mine.ProcessId -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+          $windows | ForEach-Object { [void]$_.WaitForExit(30000) }
+          $alive = -not $other.HasExited
+          Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
+          if (-not $next) { Write-Host "RIPPLE's engine is not on the next port"; exit 1 }
+          if (-not $alive) { Write-Host "RIPPLE stopped the other user's engine"; exit 1 }
+          Write-Host "RIPPLE used port 9877 and left the other engine running"
       - name: Desktop shortcut uses the RIPPLE icon
         shell: pwsh
         run: |
