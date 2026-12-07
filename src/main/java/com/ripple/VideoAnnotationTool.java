@@ -23394,9 +23394,11 @@ public class VideoAnnotationTool {
                             : Integer.valueOf(JOptionPane.OK_OPTION);
                     }
                     pane.setValue(answer);
-                } else if (dialog.isModal() && find(dialog.getContentPane(), JProgressBar.class) == null) {
-                    // A window of RIPPLE's own that waits for an answer. The video is opened as it is,
-                    // without making it smaller; any other window gets its default button.
+                } else if (dialog.isModal() && find(dialog.getContentPane(), JProgressBar.class) == null
+                        && find(dialog.getContentPane(), AbstractButton.class) != null) {
+                    // A window of RIPPLE's own that waits for an answer (it has buttons; a window that only
+                    // shows progress closes by itself). The video is opened as it is, without making it
+                    // smaller; any other window gets its default button.
                     long first = seen.computeIfAbsent(w, k -> System.currentTimeMillis());
                     if (System.currentTimeMillis() - first > 1000) {
                         seen.remove(w);

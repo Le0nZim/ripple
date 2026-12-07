@@ -200,9 +200,11 @@ echo [SUCCESS] Server stopped
 exit /b 0
 
 :kill_server_processes
-REM Find tracking servers by command line. wmic is no longer available on recent
-REM Windows 11 releases, so use PowerShell's CIM cmdlets instead.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('tracking_server') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+REM Ends the tracking engines of this account only: another person logged in to
+REM this computer has an engine of their own, and an administrator could end it.
+REM The engines are found by command line (wmic is no longer available on recent
+REM Windows 11 releases, so PowerShell's CIM cmdlets are used) and by their owner.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$me=[Environment]::UserName; $dom=[Environment]::UserDomainName; Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('tracking_server') } | ForEach-Object { $o=Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue; if ($o -and $o.User -ieq $me -and (-not $o.Domain -or $o.Domain -ieq $dom)) { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }" >nul 2>&1
 del "%PID_FILE%" 2>nul
 goto :eof
 

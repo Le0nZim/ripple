@@ -83,8 +83,9 @@ System Settings › Privacy & Security (or run
   and log, and a PID file left by an earlier engine is not trusted. `uninstall.sh` refuses to
   run through a link. Opening a file that cannot be read leaves the open video as it was.
 - **Also fixed.** On Windows, each person logged in to a computer gets their own tracking
-  engine instead of sharing (and stopping) one, and the installer asks before it closes a
-  RIPPLE that is still open. The Cell Tracking Challenge export runs in the background with
+  engine instead of sharing (and stopping) one: starting or closing RIPPLE no longer ends the
+  engine of another account, and an engine says whose it is even when another account's
+  program started it. The installer asks before it closes a RIPPLE that is still open. The Cell Tracking Challenge export runs in the background with
   progress and Cancel. A stored optical flow is written whole or not at all, and one that does
   not match the video's frames is refused. Compressed TIFF stacks are read frame by frame for
   RIPTIDE instead of being loaded whole. The video export no longer offers a quality setting
