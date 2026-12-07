@@ -89,9 +89,11 @@ class InteractionLogTest {
             tracks.remove("Track1");
             events.emit(AnnotationEvents.Type.TRACKS_DELETED, "tracks", new JSONArray().put("Track1"));
         });
+        long loopStart = System.nanoTime();
         for (int i = 0; i < 50; i++) {
-            log.pointer("move", 6, 12.25, 20.0);  // all within a few ms: kept as one sample
+            log.pointer("move", 6, 12.25, 20.0);  // usually within a few ms: kept as one sample
         }
+        long loopMs = (System.nanoTime() - loopStart) / 1_000_000;
         log.pointer("exit", 6, 99.0, 20.0);
         SwingUtilities.invokeAndWait(() -> events.emit(AnnotationEvents.Type.SESSION_END, "reason", "exit"));
         assertTrue(log.isClosed());
@@ -132,9 +134,14 @@ class InteractionLogTest {
 
         List<String> pointer = Files.readAllLines(new File(dir, "pointer.csv").toPath());
         assertEquals("t_ms,frame,kind,x,y", pointer.get(0));
-        assertEquals(3, pointer.size(), "rapid moves are thinned to about 30 per second: " + pointer);
+        // At most one move per 33 ms is kept, however fast the computer writes them.
+        long moves = pointer.stream().filter(line -> line.contains(",move,")).count();
+        assertTrue(moves >= 1 && moves <= 2 + loopMs / InteractionLog.POINTER_INTERVAL_MS,
+            "rapid moves are thinned to about 30 per second (" + loopMs + " ms for 50 moves): " + pointer);
+        assertEquals(moves + 2, pointer.size(), pointer.toString());
         assertTrue(pointer.get(1).endsWith(",6,move,12.3,20.0") || pointer.get(1).endsWith(",6,move,12.2,20.0"),
             pointer.get(1));
+        assertTrue(pointer.get(pointer.size() - 1).endsWith(",6,exit,99.0,20.0"), pointer.toString());
 
         JSONObject session = new JSONObject(Files.readString(new File(dir, "session.json").toPath()));
         assertEquals(InteractionLog.SCHEMA_VERSION, session.getInt("schema"));
