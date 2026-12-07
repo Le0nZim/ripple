@@ -24,6 +24,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Checks for defects found in the review of December 2026. */
 class ReviewFixesTest {
 
+    @Test
+    void rippleCsvFilesOfBothKindsAreReadByRipple() {
+        String rich = "# RIPPLE_META: format_type=rich; total_frames=3\n"
+            + "track_id,frame,x,y,is_anchor\nTrack1,0,1,2,true\n";
+        String trajectories = "\uFEFF# RIPPLE_META: format_type=trajectories; total_frames=3\n"
+            + "track_id,frame,x,y\nTrack1,0,1,2\n";
+        String other = "TRACK_ID,FRAME,POSITION_X,POSITION_Y\n1,0,1.5,2.5\n";
+        assertTrue(VideoAnnotationTool.isRippleCsv(rich));
+        assertTrue(VideoAnnotationTool.isRippleCsv(trajectories));
+        assertFalse(VideoAnnotationTool.isRippleCsv(other));
+        assertFalse(VideoAnnotationTool.isRippleCsv("# a comment\nid,t,x,y\n1,0,1,2\n"));
+    }
+
+    @Test
+    void filesOfThisUserAreRecognised(@TempDir Path dir) throws Exception {
+        File mine = Files.write(dir.resolve("cells_compressed_1700000000000.tif"), new byte[4]).toFile();
+        String owner = Files.getOwner(mine.toPath()).getName();
+        // Windows may give files of administrators to the Administrators group: then nothing is removed.
+        boolean expected = owner.substring(owner.lastIndexOf('\\') + 1).equalsIgnoreCase(System.getProperty("user.name"));
+        assertEquals(expected, VideoAnnotationTool.ownedByCurrentUser(mine));
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+            assertTrue(VideoAnnotationTool.ownedByCurrentUser(mine));
+        }
+        assertFalse(VideoAnnotationTool.ownedByCurrentUser(dir.resolve("missing.tif").toFile()));
+    }
+
+    @Test
+    void ctcExportReportsEachMarkerImage(@TempDir Path dir) throws Exception {
+        Map<Integer, java.awt.Point> points = new HashMap<>();
+        for (int f = 0; f < 6; f++) {
+            points.put(f, new java.awt.Point(10 + f, 12));
+        }
+        List<Integer> reported = new ArrayList<>();
+        CtcFormat.write(dir.toFile(), List.of(new CtcFormat.Output("Track1", points, null, null)), 32, 32, 6, 2,
+            null, reported::add);
+        assertEquals(List.of(0, 1, 2, 3, 4, 5), reported);
+    }
+
     @TempDir
     Path dir;
 

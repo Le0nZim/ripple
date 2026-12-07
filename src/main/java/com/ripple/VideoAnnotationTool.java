@@ -9717,13 +9717,40 @@ public class VideoAnnotationTool {
     private String trackScratchDirectory() {
         if (trackScratchDir == null || !trackScratchDir.isDirectory()) {
             try {
-                trackScratchDir = Files.createTempDirectory("ripple-track-").toFile();
-                trackScratchDir.deleteOnExit();
+                removeStaleScratchFolders();
+                File dir = Files.createTempDirectory("ripple-track-").toFile();
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> deleteRecursively(dir), "ripple-scratch-cleanup"));
+                trackScratchDir = dir;
             } catch (IOException e) {
                 return getOutputDirectory();
             }
         }
         return trackScratchDir.getAbsolutePath();
+    }
+
+    /**
+     * Removes the scratch folders of this user that a RIPPLE which did not close
+     * normally left behind (they can hold a working copy of a video). Only one
+     * RIPPLE runs per user and computer, so an hour-old one is not in use.
+     */
+    private static void removeStaleScratchFolders() {
+        File[] old = new File(System.getProperty("java.io.tmpdir")).listFiles(
+            f -> f.isDirectory() && f.getName().startsWith("ripple-track-"));
+        for (File dir : old == null ? new File[0] : old) {
+            if (System.currentTimeMillis() - dir.lastModified() > 3_600_000L && ownedByCurrentUser(dir)) {
+                deleteRecursively(dir);
+            }
+        }
+    }
+
+    private static void deleteRecursively(File file) {
+        File[] children = Files.isSymbolicLink(file.toPath()) ? null : file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
+            }
+        }
+        file.delete();
     }
 
     private String getOutputDirectory() {
@@ -13595,7 +13622,9 @@ public class VideoAnnotationTool {
     /**
      * Deletes working copies of this video that an earlier session left next to
      * it (RIPPLE was killed, or the computer went down). They carry RIPPLE's own
-     * name pattern, and only one RIPPLE runs per user, so nothing is using them.
+     * name pattern, and only one RIPPLE runs per user and computer, so nothing
+     * is using them. Copies of another user (the same video opened by two people
+     * in a shared folder) are left alone.
      */
     private void removeStaleWorkingCopies(File video, String baseName) {
         File folder = video.getAbsoluteFile().getParentFile();
@@ -13607,9 +13636,22 @@ public class VideoAnnotationTool {
         for (File sibling : siblings) {
             if (sibling.isFile() && sibling.getName().matches(pattern)
                     && !sibling.getAbsolutePath().equals(tempCompressedVideoPath)
-                    && System.currentTimeMillis() - sibling.lastModified() > 60_000L && sibling.delete()) {
+                    && System.currentTimeMillis() - sibling.lastModified() > 60_000L
+                    && ownedByCurrentUser(sibling) && sibling.delete()) {
                 System.out.println("Removed a working copy left by an earlier session: " + sibling.getName());
             }
+        }
+    }
+
+    /** True when the system says the file belongs to the user running RIPPLE (false when it does not say). */
+    static boolean ownedByCurrentUser(File file) {
+        try {
+            String owner = Files.getOwner(file.toPath()).getName();
+            owner = owner.substring(owner.lastIndexOf('\\') + 1);
+            String me = System.getProperty("user.name", "");
+            return !me.isEmpty() && owner.equalsIgnoreCase(me);
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            return false;
         }
     }
 
@@ -17749,7 +17791,19 @@ public class VideoAnnotationTool {
         SwingWorker<Integer, Void> writer = new SwingWorker<>() {
             @Override
             protected Integer doInBackground() throws Exception {
-                return CtcFormat.write(folder, outputs, width, height, frames, discRadius, monitor::isCanceled);
+                // The window with the progress and Cancel appears once progress is reported.
+                int[] shown = {-1};
+                return CtcFormat.write(folder, outputs, width, height, frames, discRadius, monitor::isCanceled,
+                    done -> {
+                        int percent = Math.min(99, 100 * done / Math.max(1, frames));
+                        if (percent != shown[0]) {
+                            shown[0] = percent;
+                            SwingUtilities.invokeLater(() -> {
+                                monitor.setProgress(percent);
+                                monitor.setNote("Image " + (done + 1) + " of " + frames);
+                            });
+                        }
+                    });
             }
 
             @Override
@@ -18566,7 +18620,7 @@ public class VideoAnnotationTool {
                     keepExistingTracks = (choice == 0);
                 }
                 
-                // A table that RIPPLE did not write (no is_anchor column) is another tracker's
+                // A table that RIPPLE did not write (no is_anchor column, no RIPPLE_META line) is another tracker's
                 // result: its units, frame numbering and fit to this video are checked, and
                 // its positions are kept fixed.
                 char firstChar = content.charAt(0);
@@ -18633,9 +18687,13 @@ public class VideoAnnotationTool {
     }
     
     /** True for a CSV that RIPPLE wrote with all it knows of each track (it has an is_anchor column). */
-    private static boolean isRippleCsv(String content) {
+    /** True for a CSV file RIPPLE wrote: the rich kind (is_anchor) and the trajectories kind (RIPPLE_META). */
+    static boolean isRippleCsv(String content) {
         for (String line : content.split("\\r?\\n", 200)) {
-            String trimmed = line.trim();
+            String trimmed = TrackImport.stripBom(line).trim();
+            if (trimmed.startsWith("# RIPPLE_META:")) {
+                return true;
+            }
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 continue;
             }
@@ -23098,6 +23156,8 @@ public class VideoAnnotationTool {
         private final Map<Window, Long> seen = new WeakHashMap<>();
         /** Titles of the messages RIPPLE has shown. */
         private final Set<String> titles = Collections.synchronizedSet(new HashSet<>());
+        /** The text of the messages RIPPLE has shown. */
+        private final List<String> said = Collections.synchronizedList(new ArrayList<>());
         /** Where the next Save windows are to write. */
         private final Deque<File> saveAs = new java.util.concurrent.ConcurrentLinkedDeque<>();
         /** The buttons the check presses on RIPPLE's own windows; any other window gets its default button. */
@@ -23484,6 +23544,59 @@ public class VideoAnnotationTool {
             result(exported && titles.contains("Export Complete") && movie.length() > 1000,
                 "A video with the tracks drawn on it was exported", seconds(t0) + "; " + movie.length() + " bytes");
 
+            step = "opening a trajectories file RIPPLE saved";
+            File traj = new File(folder, "self-test-trajectories.csv");
+            Map<String, Map<Integer, Point>> beforeImport = onEdt(() -> {
+                exportToCsv(traj, ExportContent.TRAJECTORIES_ONLY);
+                return positions();
+            });
+            Map<String, Map<Integer, Point>> inFile = readSaved(traj);
+            said.clear();
+            saveAs.add(traj);
+            SwingUtilities.invokeLater(() -> importAnnotations());
+            boolean reread = await(60, () -> trackAnnotations.size() == beforeImport.size() + inFile.size());
+            quiet();
+            saveAs.clear();
+            List<String> inTheFile = new ArrayList<>();
+            for (Map<Integer, Point> points : inFile.values()) {
+                inTheFile.add(points.toString());
+            }
+            List<String> readBack = new ArrayList<>();
+            for (Map.Entry<String, Map<Integer, Point>> e : onEdt(this::positions).entrySet()) {
+                if (!beforeImport.containsKey(e.getKey())) {
+                    readBack.add(e.getValue().toString());
+                }
+            }
+            Collections.sort(inTheFile);
+            Collections.sort(readBack);
+            boolean ownReader;
+            synchronized (said) {
+                ownReader = said.stream().noneMatch(m -> m.contains("(table)"));
+            }
+            onEdt(() -> {
+                undo();
+                return null;
+            });
+            boolean importUndone = onEdt(this::positions).equals(beforeImport);
+            result(reread && inTheFile.equals(readBack) && ownReader && importUndone,
+                "A trajectories file RIPPLE saved opened again as RIPPLE's own, with every position, and Undo took it "
+                    + "back", inFile.size() + " tracks");
+
+            step = "exporting the tracks in the Cell Tracking Challenge format";
+            File ctc = new File(folder, "self-test-ctc");
+            ctc.mkdirs();
+            saveAs.add(ctc);
+            SwingUtilities.invokeLater(() -> exportCellTrackingChallenge());
+            boolean ctcDone = await(300, () -> lastStatusMessage != null && lastStatusMessage.contains("CTC labels) written"));
+            quiet();
+            saveAs.clear();
+            File[] markers = ctc.listFiles((d, name) -> name.startsWith("man_track") && name.endsWith(".tif"));
+            File list = new File(ctc, "man_track.txt");
+            long labels = list.isFile() ? Files.readAllLines(list.toPath()).stream().filter(l -> !l.isBlank()).count() : 0;
+            result(ctcDone && markers != null && markers.length == frames && labels > 0,
+                "The tracks were exported in the Cell Tracking Challenge format", labels + " labels, "
+                    + (markers == null ? 0 : markers.length) + " marker images");
+
             step = "splitting the video into clips";
             Map<String, Map<Integer, Point>> whole = onEdt(this::positions);
             onEdt(() -> {
@@ -23652,8 +23765,17 @@ public class VideoAnnotationTool {
                     }
                     continue;
                 }
+                if (pane != null && find(pane, JProgressBar.class) != null) {
+                    continue;  // a progress window: its only button is Cancel
+                }
                 if (pane != null) {
                     titles.add(String.valueOf(dialog.getTitle()));
+                    said.add(textOf(pane.getMessage()));
+                    if (pane.getWantsInput()) {
+                        // A question with a text field: its proposed value, as if OK were pressed.
+                        Object proposed = pane.getInitialSelectionValue();
+                        pane.setInputValue(proposed == null ? "" : String.valueOf(proposed));
+                    }
                     boolean error = pane.getMessageType() == JOptionPane.ERROR_MESSAGE;
                     lines.add((error ? "FAIL  RIPPLE reported an error (" : "note  RIPPLE said (") + dialog.getTitle()
                         + "): " + textOf(pane.getMessage()));

@@ -365,6 +365,12 @@ final class CtcFormat {
      */
     static int write(File folder, List<Output> tracks, int width, int height, int frames, int radius,
                      BooleanSupplier cancelled) throws IOException {
+        return write(folder, tracks, width, height, frames, radius, cancelled, null);
+    }
+
+    /** @param progress told the number of marker images written so far, or null */
+    static int write(File folder, List<Output> tracks, int width, int height, int frames, int radius,
+                     BooleanSupplier cancelled, java.util.function.IntConsumer progress) throws IOException {
         if (!folder.isDirectory() && !folder.mkdirs()) {
             throw new IOException("Could not create " + folder + ".");
         }
@@ -388,6 +394,9 @@ final class CtcFormat {
         for (int frame = 0; frame < frames; frame++) {
             if (cancelled != null && cancelled.getAsBoolean()) {
                 throw new IOException("Export cancelled.");
+            }
+            if (progress != null) {
+                progress.accept(frame);
             }
             short[] pixels = new short[width * height];
             for (Map.Entry<Integer, Object[]> s : segments.entrySet()) {

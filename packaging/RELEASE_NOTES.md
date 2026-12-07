@@ -15,6 +15,21 @@ System Settings › Privacy & Security (or run
 `xattr -dr com.apple.quarantine /Applications/RIPPLE.app`). On Linux:
 `sudo apt install ./RIPPLE-Linux-x64.deb`.
 
+### New in 1.4.1
+
+- **Fixed: a trajectories file saved by RIPPLE opened as another tracker's tracks.** A CSV file
+  exported with Trajectories only opens again as RIPPLE's own, with its tracks and divisions,
+  as before 1.4.0.
+- **Fixed: the Cell Tracking Challenge export showed no progress and could not be cancelled.**
+  Its progress window with Cancel now appears for exports that take longer than a moment.
+- **Working copies in shared folders are left to their owner.** When RIPPLE removes working
+  copies that an earlier session left next to a video, it now removes only your own, so two
+  people who open the same video in a shared folder no longer remove each other's copy. The
+  temporary folder of a RIPPLE that did not close normally is removed the next time RIPPLE
+  tracks.
+- **The self-check also opens a trajectories file and exports in the Cell Tracking Challenge
+  format** (22 steps).
+
 ### New in 1.4.0
 
 - **Correct the tracks of any tracker.** File › Import tracks from another tracker now reads
