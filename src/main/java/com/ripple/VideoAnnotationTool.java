@@ -683,7 +683,8 @@ public class VideoAnnotationTool {
         File selfTest = null;
         for (int i = 0; i < args.length; i++) {
             if ("--self-test".equals(args[i])) {
-                selfTest = new File(i + 1 < args.length ? args[i + 1] : "ripple-self-test").getAbsoluteFile();
+                selfTest = new File(i + 1 < args.length && !args[i + 1].startsWith("--") ? args[i + 1]
+                    : "ripple-self-test").getAbsoluteFile();
             } else if ("--import".equals(args[i]) && i + 1 < args.length) {
                 selfTestImport = new File(args[i + 1]).getAbsoluteFile();
             }
@@ -23075,7 +23076,9 @@ public class VideoAnnotationTool {
      * this computer. It opens the sample video, waits for the tracking engine,
      * computes optical flow, tracks a neuron from one click, corrects it,
      * undoes and redoes the correction, imports tracks of another tracker and
-     * corrects one, saves the tracks and opens them again, and closes. It
+     * corrects one, splits, joins, swaps and divides tracks, saves the tracks
+     * and opens them again, exports a video, splits the video into clips, works
+     * in each clip and saves the whole video, and closes. It
      * presses the New Track button and clicks the video as a person does, and
      * answers RIPPLE's questions with their default. What worked is written to
      * self-test-report.txt in the folder. RIPPLE exits with 0 when every step
@@ -23093,6 +23096,12 @@ public class VideoAnnotationTool {
         private final java.util.concurrent.atomic.AtomicInteger failed = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger passed = new java.util.concurrent.atomic.AtomicInteger();
         private final Map<Window, Long> seen = new WeakHashMap<>();
+        /** Titles of the messages RIPPLE has shown. */
+        private final Set<String> titles = Collections.synchronizedSet(new HashSet<>());
+        /** Where the next Save windows are to write. */
+        private final Deque<File> saveAs = new java.util.concurrent.ConcurrentLinkedDeque<>();
+        /** The buttons the check presses on RIPPLE's own windows; any other window gets its default button. */
+        private final List<String> answers = List.of("Keep Original", "Export Video", "Export");
         private volatile String step = "starting";
 
         /** A step the later steps need did not work. */
@@ -23303,7 +23312,18 @@ public class VideoAnnotationTool {
                 }
                 return null;
             });
-            require(imported && other != null, "Tracks from another tracker's table were imported",
+            double[] firstOfSecond = reference.get(reference.size() - 1)[0];
+            String second = onEdt(() -> {
+                for (Map.Entry<String, Map<Integer, Point>> e : trackAnnotations.entrySet()) {
+                    Point p = e.getValue().get(0);
+                    if (!e.getKey().equals(id) && !e.getKey().equals(other) && p != null
+                            && p.x == Math.round(firstOfSecond[0]) && p.y == Math.round(firstOfSecond[1])) {
+                        return e.getKey();
+                    }
+                }
+                return null;
+            });
+            require(imported && other != null && second != null, "Tracks from another tracker's table were imported",
                 others + " tracks beside the one made here");
 
             step = "correcting an imported track";
@@ -23324,6 +23344,103 @@ public class VideoAnnotationTool {
                 "A click corrected one frame of an imported track and left the next frame alone",
                 "frame " + (g + 1) + ": " + show(was) + " to " + show(point(other, g)));
 
+            step = "splitting and joining a track";
+            Map<String, Map<Integer, Point>> start = onEdt(this::positions);
+            int half = frames / 2;
+            onEdt(() -> {
+                selectTrack(other);
+                goToFrame(half + 1);
+                splitTrack(other);
+                return null;
+            });
+            Map<String, Map<Integer, Point>> cut = onEdt(this::positions);
+            String tail = null;
+            for (String k : cut.keySet()) {
+                if (!start.containsKey(k)) {
+                    tail = k;
+                }
+            }
+            boolean split = tail != null && cut.size() == start.size() + 1
+                && cut.get(other).equals(before(start.get(other), half))
+                && cut.get(tail).equals(from(start.get(other), half));
+            onEdt(() -> {
+                joinTrack(other);
+                return null;
+            });
+            await(60, () -> !serverOperationInProgress);
+            quiet();
+            boolean joined = onEdt(this::positions).equals(start);
+            result(split && joined, "Split cut a track in two on frame " + (half + 1) + " and Join made it one again",
+                other + (tail == null ? "" : " and " + tail));
+
+            step = "swapping two tracks";
+            onEdt(() -> {
+                selectTrack(other);
+                goToFrame(half + 1);
+                swapTracks(other);
+                return null;
+            });
+            quiet();
+            Map<String, Map<Integer, Point>> swapped = onEdt(this::positions);
+            String partner = null;
+            for (String k : start.keySet()) {
+                if (!k.equals(other) && !start.get(k).equals(swapped.get(k))) {
+                    partner = k;
+                }
+            }
+            boolean exchanged = partner != null
+                && before(swapped.get(other), half).equals(before(start.get(other), half))
+                && before(swapped.get(partner), half).equals(before(start.get(partner), half))
+                && from(swapped.get(other), half).equals(from(start.get(partner), half))
+                && from(swapped.get(partner), half).equals(from(start.get(other), half));
+            onEdt(() -> {
+                undo();
+                return null;
+            });
+            boolean back = onEdt(this::positions).equals(start);
+            result(exchanged && back, "Swap exchanged two tracks from frame " + (half + 1)
+                + " on, and Undo put them back", other + " and " + partner);
+
+            step = "dividing a track";
+            t0 = System.currentTimeMillis();
+            int division = frames * 3 / 4;
+            Point mother = start.get(other).get(division);
+            onEdt(() -> {
+                selectTrack(other);
+                goToFrame(division + 1);
+                startDivision(other);
+                return null;
+            });
+            // The question was answered with its default, Click the daughters: two clicks, each tracked from there.
+            click(new double[]{mother.x, mother.y});
+            Thread.sleep(500);
+            await(600, () -> TrackEdits.daughters(trackParents, other).size() == 1 && !serverOperationInProgress);
+            quiet();
+            onEdt(() -> {
+                goToFrame(division + 1);
+                return null;
+            });
+            click(new double[]{mother.x + 7, mother.y + 5});
+            Thread.sleep(500);
+            boolean divided = await(600, () -> {
+                List<String> daughters = TrackEdits.daughters(trackParents, other);
+                int[] span = TrackEdits.frameSpan(trackAnnotations.get(other));
+                if (daughters.size() != 2 || serverOperationInProgress || span == null || span[1] != division - 1) {
+                    return false;
+                }
+                for (String d : daughters) {
+                    Map<Integer, Point> points = trackAnnotations.get(d);
+                    if (points == null || !points.containsKey(division) || !points.containsKey(totalSlices - 1)) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+            quiet();
+            List<String> daughters = onEdt(() -> TrackEdits.daughters(trackParents, other));
+            result(divided, "Divide ended a track on frame " + division + ", and two clicks made its daughters, "
+                + "tracked to the last frame", seconds(t0) + "; " + other + " divides into " + daughters);
+
             if (selfTestImport != null) {
                 step = "importing " + selfTestImport.getName();
                 int tracksNow = onEdt(() -> trackAnnotations.size());
@@ -23342,17 +23459,153 @@ public class VideoAnnotationTool {
                 exportToJson(all, ExportContent.RICH);
                 return positions();
             });
+            Map<String, String> mothers = onEdt(() -> new TreeMap<>(trackParents));
             String content = new String(Files.readAllBytes(all.toPath()), StandardCharsets.UTF_8);
             Map<String, Map<Integer, Point>> reopened = onEdt(() -> {
                 importFromJson(content, false, 0);
                 return positions();
             });
+            Map<String, String> mothersReopened = onEdt(() -> new TreeMap<>(trackParents));
             int count = 0;
             for (Map<Integer, Point> points : saved.values()) {
                 count += points.size();
             }
-            result(saved.equals(reopened), "The saved tracks opened again with every position unchanged",
-                saved.size() + " tracks, " + count + " positions");
+            result(saved.equals(reopened) && mothers.equals(mothersReopened) && mothers.size() >= 2,
+                "The saved tracks opened again with every position and every division unchanged",
+                saved.size() + " tracks, " + count + " positions, " + mothers.size() + " daughters");
+
+            step = "exporting a video with the tracks";
+            t0 = System.currentTimeMillis();
+            File movie = new File(folder, "self-test-video.mp4");
+            saveAs.add(movie);
+            SwingUtilities.invokeLater(() -> showExportVideoDialog());
+            boolean exported = await(600, () -> titles.contains("Export Complete") || titles.contains("Export Error"));
+            quiet();
+            result(exported && titles.contains("Export Complete") && movie.length() > 1000,
+                "A video with the tracks drawn on it was exported", seconds(t0) + "; " + movie.length() + " bytes");
+
+            step = "splitting the video into clips";
+            Map<String, Map<Integer, Point>> whole = onEdt(this::positions);
+            onEdt(() -> {
+                activateBatches(2, false);
+                return null;
+            });
+            require(await(60, () -> batchCoordinator.isEnabled()), "The video was split into 2 clips", null);
+            String ranges = "";
+            boolean clips = true;
+            int corrected2 = -1;
+            Point target2 = null;
+            for (int c = 0; c < 2 && clips; c++) {
+                int which = c;
+                step = "working in clip " + (c + 1);
+                SwingUtilities.invokeLater(() -> switchToClip(which));
+                clips = await(900, () -> batchCoordinator.isWork() && batchCoordinator.workingClipIndex() == which
+                    && opticalFlowComputed && !batchSwitchInProgress && !serverOperationInProgress);
+                quiet();
+                if (!clips) {
+                    break;
+                }
+                VideoBatchPlan.ClipRange range = onEdt(() -> batchCoordinator.workingRange());
+                ranges += (c == 0 ? "" : " and ") + "frames " + (range.startFrame + 1) + " to " + (range.endFrame + 1);
+                // In a clip every track has its positions of the clip's frames; the imported track is exact.
+                Map<String, Map<Integer, Point>> here = onEdt(this::positions);
+                for (Map.Entry<String, Map<Integer, Point>> e : whole.entrySet()) {
+                    Map<Integer, Point> expected = from(before(e.getValue(), range.endFrame + 1), range.startFrame);
+                    Map<Integer, Point> got = here.getOrDefault(e.getKey(), new TreeMap<>());
+                    if (!expected.keySet().equals(got.keySet()) || e.getKey().equals(second) && !expected.equals(got)) {
+                        lines.add("note  In clip " + (c + 1) + " " + e.getKey() + " has frames " + got.keySet()
+                            + ", expected " + expected.keySet());
+                        clips = false;
+                    }
+                }
+                if (c == 1 && clips) {
+                    // A correction in the second clip, with the optical flow of that clip.
+                    int fc = Math.min(range.startFrame + 6, range.endFrame);
+                    Point at = here.get(id).get(fc);
+                    Point to = new Point(at.x - 4, at.y - 3);
+                    onEdt(() -> {
+                        selectTrack(id);
+                        goToFrame(fc + 1);
+                        return null;
+                    });
+                    click(new double[]{to.x, to.y});
+                    Thread.sleep(500);
+                    clips = await(600, () -> !serverOperationInProgress && to.equals(trackAnnotations.get(id).get(fc)));
+                    quiet();
+                    corrected2 = fc;
+                    target2 = to;
+                }
+            }
+            if (clips) {
+                step = "saving the whole video from the clips";
+                saveAs.add(new File(folder, "self-test-whole-video"));
+                saveAs.add(new File(folder, "self-test-whole-video-2"));
+                onEdt(() -> {
+                    exportMergedBatchAnnotations();
+                    return null;
+                });
+                quiet();
+                saveAs.clear();
+                Map<String, Map<Integer, Point>> file = null;
+                File[] written = folder.listFiles((d, name) -> name.startsWith("self-test-whole-video"));
+                for (File f2 : written == null ? new File[0] : written) {
+                    if (file == null) {
+                        file = readSaved(f2);
+                    }
+                }
+                clips = file != null && file.keySet().equals(whole.keySet());
+                for (Map.Entry<String, Map<Integer, Point>> e : whole.entrySet()) {
+                    Map<Integer, Point> got = file == null ? null : file.get(e.getKey());
+                    if (got == null || !got.keySet().equals(e.getValue().keySet())
+                            || e.getKey().equals(second) && !got.equals(e.getValue())
+                            || e.getKey().equals(id) && !target2.equals(got.get(corrected2))) {
+                        lines.add("note  The whole-video file differs for " + e.getKey() + ".");
+                        clips = false;
+                    }
+                }
+            }
+            result(clips, "Each clip opened with the tracks of its frames, a correction was made in clip 2, and the "
+                + "whole-video file holds every track with that correction", ranges);
+        }
+
+        /** The positions on the frames before a frame, and from a frame on. */
+        private Map<Integer, Point> before(Map<Integer, Point> points, int frame0) {
+            return new TreeMap<>(new TreeMap<>(points).headMap(frame0));
+        }
+
+        private Map<Integer, Point> from(Map<Integer, Point> points, int frame0) {
+            return new TreeMap<>(new TreeMap<>(points).tailMap(frame0));
+        }
+
+        /** The positions in a file RIPPLE saved (JSON or CSV), by track and 0-indexed frame. */
+        private Map<String, Map<Integer, Point>> readSaved(File file) throws IOException {
+            String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            Map<String, Map<Integer, Point>> out = new TreeMap<>();
+            if (text.trim().startsWith("{")) {
+                JSONArray tracks = new JSONObject(text).getJSONArray("tracks");
+                for (int i = 0; i < tracks.length(); i++) {
+                    JSONObject track = tracks.getJSONObject(i);
+                    Map<Integer, Point> points = new TreeMap<>();
+                    JSONArray annotations = track.getJSONArray("annotations");
+                    for (int k = 0; k < annotations.length(); k++) {
+                        JSONObject a = annotations.getJSONObject(k);
+                        points.put(a.getInt("frame"), new Point((int) Math.round(a.getDouble("x")),
+                            (int) Math.round(a.getDouble("y"))));
+                    }
+                    out.put(track.getString("track_id"), points);
+                }
+            } else {
+                for (String line : text.split("\\R")) {
+                    String[] cells = line.split(",");
+                    if (line.startsWith("#") || cells.length < 4 || cells[0].equals("track_id")) {
+                        continue;
+                    }
+                    out.computeIfAbsent(cells[0], k -> new TreeMap<>()).put(Integer.parseInt(cells[1].trim()),
+                        new Point((int) Math.round(Double.parseDouble(cells[2])),
+                            (int) Math.round(Double.parseDouble(cells[3]))));
+                }
+            }
+            return out;
         }
 
         // ---------------- acting as the user ----------------
@@ -23380,7 +23633,27 @@ public class VideoAnnotationTool {
                 }
                 JDialog dialog = (JDialog) w;
                 JOptionPane pane = find(dialog.getContentPane(), JOptionPane.class);
+                JFileChooser chooser = find(dialog.getContentPane(), JFileChooser.class);
+                if (chooser != null) {
+                    // A Save window: the file the step named, as if typed in.
+                    long first = seen.computeIfAbsent(w, k -> System.currentTimeMillis());
+                    if (System.currentTimeMillis() - first > 600) {
+                        seen.remove(w);
+                        File file = saveAs.poll();
+                        if (file != null) {
+                            lines.add("note  RIPPLE asked where to save (" + dialog.getTitle() + "). Answer: "
+                                + file.getName() + ".");
+                            chooser.setSelectedFile(file);
+                            chooser.approveSelection();
+                        } else {
+                            lines.add("note  RIPPLE asked for a file (" + dialog.getTitle() + "). Answer: Cancel.");
+                            chooser.cancelSelection();
+                        }
+                    }
+                    continue;
+                }
                 if (pane != null) {
+                    titles.add(String.valueOf(dialog.getTitle()));
                     boolean error = pane.getMessageType() == JOptionPane.ERROR_MESSAGE;
                     lines.add((error ? "FAIL  RIPPLE reported an error (" : "note  RIPPLE said (") + dialog.getTitle()
                         + "): " + textOf(pane.getMessage()));
@@ -23402,7 +23675,12 @@ public class VideoAnnotationTool {
                     long first = seen.computeIfAbsent(w, k -> System.currentTimeMillis());
                     if (System.currentTimeMillis() - first > 1000) {
                         seen.remove(w);
-                        AbstractButton button = buttonNamed(dialog.getContentPane(), "Keep Original");
+                        AbstractButton button = null;
+                        for (String answer : answers) {
+                            if (button == null) {
+                                button = buttonNamed(dialog.getContentPane(), answer);
+                            }
+                        }
                         if (button == null) {
                             button = dialog.getRootPane().getDefaultButton();
                         }
@@ -23411,7 +23689,9 @@ public class VideoAnnotationTool {
                             + (text.length() > 160 ? text.substring(0, 160) + "..." : text)
                             + (button != null ? " Answer: " + button.getText() + "." : " The window was closed."));
                         if (button != null) {
-                            button.doClick();
+                            // Pressed after this method returns: what the button starts may open the next
+                            // window and wait in it, and this timer has to go on answering.
+                            SwingUtilities.invokeLater(button::doClick);
                         } else {
                             dialog.dispose();
                         }

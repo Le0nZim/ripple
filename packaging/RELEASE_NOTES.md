@@ -27,8 +27,9 @@ System Settings › Privacy & Security (or run
   frame at once, without optical flow and without a question.
 - **RIPPLE can check itself.** `RIPPLE --self-test FOLDER` runs a short session without you:
   it opens the sample video, starts the tracking engine, computes optical flow, tracks a neuron
-  from one click, corrects it, imports tracks of another tracker, saves the tracks and opens
-  them again. It writes each step with PASS or FAIL to `self-test-report.txt` in the folder and
+  from one click, corrects it, imports tracks of another tracker, splits, joins, swaps and
+  divides tracks, saves the tracks and opens them again, exports a video and works in a video
+  split into clips. It writes each step with PASS or FAIL to `self-test-report.txt` in the folder and
   changes none of your settings. Help › Troubleshooting has the command for each system. Every
   installer is now tested this way on its own system before it is published.
 - **Divisions for any object, also into three or more.** Divide on a track that already divides

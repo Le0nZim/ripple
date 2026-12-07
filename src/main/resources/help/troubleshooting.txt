@@ -44,9 +44,11 @@ CHECK THAT RIPPLE WORKS ON THIS COMPUTER
 
 RIPPLE can run a short session by itself: it opens the sample video,
 starts the tracking engine, computes optical flow, tracks a neuron
-from one click, corrects it, imports tracks of another tracker, saves
-the tracks and opens them again. It takes about a minute and changes
-none of your settings or files. Close RIPPLE, then run in a terminal:
+from one click, corrects it, imports tracks of another tracker,
+splits, joins, swaps and divides tracks, saves the tracks and opens
+them again, exports a video, and splits the video into clips. It
+takes about a minute and changes none of your settings or files.
+Close RIPPLE, then run in a terminal:
 
 Windows  "%LOCALAPPDATA%\Programs\RIPPLE\RIPPLE.exe" --self-test
   "%USERPROFILE%\ripple-check"

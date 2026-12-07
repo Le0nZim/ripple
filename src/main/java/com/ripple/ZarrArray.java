@@ -155,6 +155,8 @@ final class ZarrArray {
             }
         } catch (JSONException | ArithmeticException | IndexOutOfBoundsException | NegativeArraySizeException e) {
             throw new IOException("The array " + folder.getName() + " is described in a way RIPPLE cannot read.");
+        } catch (OutOfMemoryError e) {
+            throw new IOException("The array " + folder.getName() + " is too large for the memory RIPPLE has.");
         }
         throw new IOException(folder.getName() + " is not a Zarr array.");
     }

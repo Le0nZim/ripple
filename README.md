@@ -287,6 +287,10 @@ quickstart.bat --check
 
 RIPPLE is still running, perhaps behind other windows or still closing. Switch to it, or wait a few seconds after closing it and open it again.
 
+### Check that RIPPLE works on your computer
+
+Close RIPPLE and run it with `--self-test` and a folder for the report, for example `./RIPPLE.sh --self-test ~/ripple-check` (on Windows `RIPPLE.bat --self-test "%USERPROFILE%\ripple-check"`; the commands for an installed copy are in Help › Troubleshooting). RIPPLE then runs a session by itself: it opens the sample video, starts the tracking engine, tracks and corrects a neuron, imports tracks, splits, joins, swaps and divides tracks, exports a video, splits the video into clips and saves everything. It writes each step with PASS or FAIL to `self-test-report.txt` in that folder and changes none of your settings. Add `--import` and a file or folder of another tracker to check that RIPPLE reads it.
+
 ### More detail in the console
 
 Start RIPPLE with `RIPPLE_DEBUG=1` set to print extra diagnostics in the terminal.

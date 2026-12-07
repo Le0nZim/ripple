@@ -149,8 +149,12 @@ class GeffFormatTest {
         assertEquals(geff, GeffFormat.find(new File(new File(geff, "nodes"), "props")));
         File old = dir.resolve("reference_v2.geff").toFile();
         assertEquals(old, GeffFormat.find(new File(old, ".zattrs")));
-        // A folder that holds GEFFs: the first one by name.
+        // A folder that holds GEFFs: the first one by name, and the user is told there are more.
         assertEquals(old, GeffFormat.find(dir.toFile()));
+        TrackImport first = TrackImport.read(dir.toFile(), () -> false, null);
+        assertTrue(String.join(" ", first.notes).contains("GEFF folders; RIPPLE read reference_v2.geff"),
+            first.notes.toString());
+        assertTrue(TrackImport.read(old, () -> false, null).notes.isEmpty());
         assertEquals(TrackImport.Format.GEFF, TrackImport.detect(new File(geff, "zarr.json")));
 
         Path empty = Files.createDirectory(scratch.resolve("no_tracks_here"));

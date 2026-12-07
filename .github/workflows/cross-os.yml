@@ -308,20 +308,22 @@ jobs:
           function Other-Engines {
             Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -and $_.CommandLine.Contains('--tcp-port 9876') }
           }
-          # A second account on this computer, allowed to read the engine's Python and RIPPLE's files.
+          # A second account on this computer: a standard user, allowed to read the engine's Python and
+          # RIPPLE's files. Its engine is started with this account's environment, as a program that
+          # starts something for another account does.
           $name = "ripple-other"
           $chars = (48..57) + (65..90) + (97..122)
           $pw = "Rp!" + (-join ($chars | Get-Random -Count 24 | ForEach-Object { [char]$_ })) + "9z"
           net user $name $pw /add /y | Out-Null
           if ($LASTEXITCODE -ne 0) { Write-Host "the second account could not be created"; exit 1 }
-          net localgroup Administrators $name /add | Out-Null
+          $kind = "a standard user"
           icacls $env:USERPROFILE /grant "${name}:(RX)" | Out-Null
           icacls "$env:USERPROFILE\miniconda3" /grant "${name}:(OI)(CI)RX" /C /Q | Out-Null
           icacls "$PWD" /grant "${name}:(OI)(CI)RX" /C /Q | Out-Null
           $logDir = "C:\ripple-other"
           New-Item -ItemType Directory -Force $logDir | Out-Null
           icacls $logDir /grant "${name}:(OI)(CI)M" | Out-Null
-          $run = "/c set `"PATH=$envDir;$envDir\Library\mingw-w64\bin;$envDir\Library\usr\bin;$envDir\Library\bin;$envDir\Scripts;%PATH%`" && `"$envDir\python.exe`" `"$script`" --tcp-host 127.0.0.1 --tcp-port 9876 > `"$logDir\engine.log`" 2>&1"
+          $run = "/c set `"TEMP=$logDir`" && set `"TMP=$logDir`" && set `"PATH=$envDir;$envDir\Library\mingw-w64\bin;$envDir\Library\usr\bin;$envDir\Library\bin;$envDir\Scripts;%PATH%`" && `"$envDir\python.exe`" `"$script`" --tcp-host 127.0.0.1 --tcp-port 9876 > `"$logDir\engine.log`" 2>&1"
           $cred = New-Object System.Management.Automation.PSCredential($name, (ConvertTo-SecureString $pw -AsPlainText -Force))
           $how = "Start-Process with the account's name and password"
           $reply = $null
@@ -335,6 +337,9 @@ jobs:
             Get-Content "$logDir\engine.log" -ErrorAction SilentlyContinue | Select-Object -Last 20
             Other-Engines | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             $how = "a scheduled task of the account"
+            # A scheduled task with a password needs the right to log on as a batch job, which administrators have.
+            $kind = "an administrator"
+            net localgroup Administrators $name /add | Out-Null
             $action = New-ScheduledTaskAction -Execute cmd.exe -Argument $run
             Register-ScheduledTask -TaskName ripple-other-engine -Action $action -User $name -Password $pw -Force | Out-Null
             Start-ScheduledTask -TaskName ripple-other-engine
@@ -352,7 +357,7 @@ jobs:
           }
           $proc = Other-Engines | Select-Object -First 1
           $owner = if ($proc) { (Invoke-CimMethod -InputObject $proc -MethodName GetOwner).User } else { "" }
-          Write-Host "An engine answers on port 9876 as user '$($reply.user)'; its process $($proc.ProcessId) belongs to '$owner' (started with $how)."
+          Write-Host "An engine answers on port 9876 as user '$($reply.user)'; its process $($proc.ProcessId) belongs to '$owner', $kind (started with $how)."
           if ($reply.user -ne $name -or $owner -ne $name) { Remove-Other; Write-Host "the engine on 9876 does not belong to the second account"; exit 1 }
 
           # RIPPLE of the runner's own account: the whole self-check, while the other engine is running.
@@ -367,7 +372,7 @@ jobs:
           if ($code -ne 0) { Write-Host "RIPPLE's self-check failed beside the other account's engine (exit code $code)"; exit 1 }
           if (-not ($report -match 'it answers on port 9877')) { Write-Host "RIPPLE's engine was not on the next port"; exit 1 }
           if (-not $after -or $after.user -ne $name -or -not $still -or $still.ProcessId -ne $proc.ProcessId) { Write-Host "RIPPLE stopped or replaced the other account's engine"; exit 1 }
-          Write-Host "RIPPLE worked on port 9877 while the engine of $name kept answering on port 9876"
+          Write-Host "RIPPLE worked on port 9877 while the engine of $name ($kind) kept answering on port 9876"
       - name: Desktop shortcut uses the RIPPLE icon
         shell: pwsh
         run: |

@@ -315,6 +315,15 @@ final class GeffFormat {
         if (!TrackImport.isPixelUnit(x.unit)) {
             result.spaceUnit = x.unit;
         }
+        // The user chose a folder that holds several GEFFs (a Zarr store with one per position or run).
+        File parent = root.getAbsoluteFile().getParentFile();
+        File[] together = parent == null ? null : parent.listFiles(f -> f.isDirectory() && isGeff(f));
+        if (together != null && together.length > 1 && chosen.isDirectory()
+                && root.getAbsoluteFile().toPath().startsWith(chosen.getAbsoluteFile().toPath())
+                && !root.getAbsoluteFile().equals(chosen.getAbsoluteFile())) {
+            result.notes.add(chosen.getName() + " holds " + together.length + " GEFF folders; RIPPLE read "
+                + root.getName() + ". To read another one, choose its folder.");
+        }
         if (!frames) {
             result.notes.add(!FRAME_UNITS.contains(timeUnit)
                 ? "The times in the file are in " + time.unit.trim() + "s, not in frames; RIPPLE took the smallest "
