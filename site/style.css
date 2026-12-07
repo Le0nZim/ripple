@@ -324,10 +324,12 @@ section { padding: clamp(64px, 9vw, 128px) 0; }
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--panel); border: 1px solid var(--rule); border-radius: 22px; overflow: hidden;
 }
-/* Each card spans four rows of the grid, so titles, buttons and details line up across the cards. */
+/* Each card spans four rows of the grid, so titles, buttons and details line up across the cards. The card's
+   one column cannot grow past the card; otherwise a long command widens it and the text runs into the next card. */
 .card {
   position: relative; padding: 30px 26px 26px; border-left: 1px solid var(--rule);
-  display: grid; grid-row: span 4; grid-template-rows: subgrid; row-gap: 12px; align-content: start;
+  display: grid; grid-row: span 4; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr);
+  row-gap: 12px; align-content: start;
 }
 .card:first-child { border-left: 0; }
 .card h3 { font-size: 19px; }
@@ -342,7 +344,11 @@ section { padding: clamp(64px, 9vw, 128px) 0; }
 details { font-size: 15px; color: var(--slate); }
 summary { cursor: pointer; color: var(--ink); font-weight: 600; }
 details p { margin: 10px 0 0; }
-details pre { margin-top: 10px; font-size: 13px; }
+/* A command wraps inside its box, so all of it shows even in a narrow card, and its later lines are indented. */
+details pre { margin-top: 10px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+details pre code { display: block; padding-left: 2ch; text-indent: -2ch; }
+/* A file name moves to the next line whole instead of breaking at one of its hyphens. */
+details pre .whole { display: inline-block; max-width: 100%; text-indent: 0; }
 .download-notes { margin-top: 28px; max-width: 52em; font-size: 15px; color: var(--slate); }
 
 /* What else RIPPLE does --------------------------------------------------------------------------- */
@@ -365,11 +371,16 @@ footer .brand { font-size: 16px; }
 
 /* Narrow screens --------------------------------------------------------------------------------- */
 
-@media (max-width: 960px) {
-  .bench-grid { grid-template-columns: minmax(0, 1fr); }
+/* Side by side, the four download cards need about 1,120 px to show each install command without breaking
+   a path; on narrower screens they take two rows. */
+@media (max-width: 1120px) {
   .downloads { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card:nth-child(3) { border-left: 0; }
   .card:nth-child(n + 3) { border-top: 1px solid var(--rule); }
+}
+
+@media (max-width: 960px) {
+  .bench-grid { grid-template-columns: minmax(0, 1fr); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .inside-grid { grid-template-columns: minmax(0, 1fr); }
   .window-wrap { display: none; }
