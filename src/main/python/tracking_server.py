@@ -17,6 +17,7 @@ import json
 import sys
 import socket
 import os
+import shutil
 import signal
 import time
 import gc
@@ -242,6 +243,50 @@ def _part_path(path):
     pattern stored flows are found by, so a half-written file is never loaded.
     """
     return path[:-4] + ".part.npz" if path.endswith(".npz") else path + ".part.npz"
+
+
+# Free space that storing a flow must leave on its drive. The annotations are saved
+# on the same drive (next to the video), and a full system drive stops the desktop.
+FLOW_STORE_RESERVE_BYTES = 1 << 30
+
+
+def store_flow(path, flows, **fields):
+    """Write optical flow to ``path`` (.npz); None when stored, else why it was not.
+
+    A stored flow only saves computing it again, so storing it never fails the
+    computation: a flow that would leave its drive almost full is not written,
+    and a write that fails (a full drive, an input/output error, a drive that is
+    read-only) removes its partial file and returns the reason.
+    """
+    needed = int(getattr(flows, "nbytes", 0)) + (1 << 20)
+    try:
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(path))).free
+    except OSError:
+        free = None
+    if free is not None and free - needed < FLOW_STORE_RESERVE_BYTES:
+        return (f"the drive has {free / 1024 ** 3:.1f} GB free, and the flow needs "
+                f"{needed / 1024 ** 3:.1f} GB plus {FLOW_STORE_RESERVE_BYTES / 1024 ** 3:.0f} GB "
+                "that RIPPLE keeps free for the annotations")
+    part = _part_path(path)
+    try:
+        np.savez(part, flows=flows, **fields)
+        os.replace(part, path)
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        return video_batch.explain_os_error(exc, path) or f"{type(exc).__name__}: {exc}"
+    return None
+
+
+def _flow_not_stored_warning(reason):
+    reason = reason.rstrip()
+    return (f"The optical flow was computed but not stored next to the video: {reason}"
+            f"{'' if reason.endswith('.') else '.'} RIPPLE computes the flow again the next time it is needed.")
 
 
 _DIS_MIN_SIDE = 32
@@ -1943,6 +1988,7 @@ class TrackingServer:
     
     def _handle_client(self, conn):
         """Handle a client connection."""
+        command = None
         try:
             # Receive request (format: JSON with newline delimiter)
             chunks = []
@@ -2087,6 +2133,12 @@ class TrackingServer:
                     "to make more, shorter clips (or raise Downsample in Advanced Settings), "
                     "then try again.")
 
+            # A file that could not be read or written (a drive that disconnected or
+            # is full) is explained, with what to do, instead of "[Errno 5] ...".
+            explained = video_batch.explain_os_error(e)
+            if explained:
+                error_msg = explained
+
             # Include a trimmed traceback for debugging. This is safe for local IPC
             # and dramatically reduces time-to-fix when Java surfaces only exit code 1.
             try:
@@ -2095,7 +2147,11 @@ class TrackingServer:
                 tb = _traceback.format_exc()
                 tb_trimmed = tb[-4000:] if tb and len(tb) > 4000 else tb
             except Exception:
-                tb_trimmed = None
+                tb = tb_trimmed = None
+            # The log keeps where the request failed (RIPPLE shows only the message).
+            print(f"ERROR in request {command!r}: {error_type}: {raw_msg}", file=sys.stderr)
+            if tb:
+                print(tb.rstrip(), file=sys.stderr, flush=True)
 
             error_response = {
                 "status": "error",
@@ -2718,7 +2774,20 @@ class TrackingServer:
         }
         self._remember_flow(video_path, self.flow_cache[cache_key], request=request)
         
-        # Save to disk if requested and save_to_disk is enabled
+        response = {
+            "status": "ok",
+            "message": "DIS optical flow computed",
+            "shape": list(flows_np.shape),
+            "flow_resolution": f"{flow_W}x{flow_H}",
+            "input_resolution": f"{W}x{H}",
+            "method": "dis",
+            "downsample_factor": DS,
+            "memory_gb": f"{flows_np.nbytes / 1e9:.2f}",
+            "elapsed_time": f"{elapsed:.2f}s",
+        }
+
+        # Store on disk if requested. The flow is in memory now, so a store that
+        # fails (a full or failing drive) is reported but does not fail the request.
         if output_path and save_to_disk:
             actual_output_path = self._build_flow_filename(
                 output_path, 'dis',
@@ -2730,9 +2799,9 @@ class TrackingServer:
             )
             # Get raw array for saving (handles MemoryEfficientFlowArray)
             flows_to_save = flows_np.get_raw() if hasattr(flows_np, 'get_raw') else flows_np
-            np.savez(
-                _part_path(actual_output_path),
-                flows=flows_to_save,
+            not_stored = store_flow(
+                actual_output_path,
+                flows_to_save,
                 original_shape=metadata['original_shape'],
                 resized_shape=metadata['resized_shape'],
                 flow_shape=metadata['flow_shape'],
@@ -2741,20 +2810,13 @@ class TrackingServer:
                 downsample_factor=DS,
                 flow_to_input_scale=DS,
             )
-            os.replace(_part_path(actual_output_path), actual_output_path)
-            print(f"✓ DIS flow saved to {actual_output_path}")
-        
-        return {
-            "status": "ok",
-            "message": "DIS optical flow computed",
-            "shape": list(flows_np.shape),
-            "flow_resolution": f"{flow_W}x{flow_H}",
-            "input_resolution": f"{W}x{H}",
-            "method": "dis",
-            "downsample_factor": DS,
-            "memory_gb": f"{flows_np.nbytes / 1e9:.2f}",
-            "elapsed_time": f"{elapsed:.2f}s",
-        }
+            if not_stored is None:
+                print(f"✓ DIS flow saved to {actual_output_path}")
+            else:
+                response["warning"] = _flow_not_stored_warning(not_stored)
+                print(f"⚠ {response['warning']}", file=sys.stderr)
+
+        return response
     
     def _compute_dis_fast_flow(self, request):
         """Compute optical flow using OpenCV DIS with ULTRAFAST preset at full resolution.
@@ -2928,29 +2990,7 @@ class TrackingServer:
         }
         self._remember_flow(video_path, self.flow_cache[cache_key], request=request)
         
-        if output_path and save_to_disk:
-            actual_output_path = self._build_flow_filename(
-                output_path, 'dis_fast',
-                resized_shape=resized_shape,
-                original_shape=orig_shape,
-                frame_start=frame_start,
-                frame_end=frame_end,
-            )
-            flows_to_save = flows_np.get_raw() if hasattr(flows_np, 'get_raw') else flows_np
-            np.savez(
-                _part_path(actual_output_path),
-                flows=flows_to_save,
-                original_shape=metadata['original_shape'],
-                resized_shape=metadata['resized_shape'],
-                flow_shape=metadata['flow_shape'],
-                is_avi=is_avi,
-                method='dis_fast',
-                flow_to_input_scale=1,
-            )
-            os.replace(_part_path(actual_output_path), actual_output_path)
-            print(f"✓ DIS Ultrafast flow saved to {actual_output_path}")
-        
-        return {
+        response = {
             "status": "ok",
             "message": "DIS Ultrafast optical flow computed",
             "shape": list(flows_np.shape),
@@ -2960,6 +3000,34 @@ class TrackingServer:
             "memory_gb": f"{flows_np.nbytes / 1e9:.2f}",
             "elapsed_time": f"{elapsed:.2f}s",
         }
+
+        # As for DIS: a store that fails is reported, and the flow in memory is used.
+        if output_path and save_to_disk:
+            actual_output_path = self._build_flow_filename(
+                output_path, 'dis_fast',
+                resized_shape=resized_shape,
+                original_shape=orig_shape,
+                frame_start=frame_start,
+                frame_end=frame_end,
+            )
+            flows_to_save = flows_np.get_raw() if hasattr(flows_np, 'get_raw') else flows_np
+            not_stored = store_flow(
+                actual_output_path,
+                flows_to_save,
+                original_shape=metadata['original_shape'],
+                resized_shape=metadata['resized_shape'],
+                flow_shape=metadata['flow_shape'],
+                is_avi=is_avi,
+                method='dis_fast',
+                flow_to_input_scale=1,
+            )
+            if not_stored is None:
+                print(f"✓ DIS Ultrafast flow saved to {actual_output_path}")
+            else:
+                response["warning"] = _flow_not_stored_warning(not_stored)
+                print(f"⚠ {response['warning']}", file=sys.stderr)
+
+        return response
     
     def _propagate_with_flows(self, flows, seed_x, seed_y, seed_frame=0, flow_scale=1, input_dims=None):
         """Propagate track bidirectionally from seed point at seed_frame.
@@ -4068,9 +4136,12 @@ class TrackingServer:
             }
             
         except Exception as e:
+            import traceback
+
+            traceback.print_exc()
             return {
                 "status": "error",
-                "message": f"Failed to load flow file: {e}"
+                "message": video_batch.explain_os_error(e, flow_path) or f"Failed to load flow file: {e}"
             }
     
     def _visualize_flow(self, request):
@@ -4179,6 +4250,11 @@ class TrackingServer:
 # =============================================================================
 
 def main():
+    # A crash (a memory-mapped video on a drive that fails ends the process with
+    # SIGBUS) leaves where it happened in the log instead of nothing.
+    import faulthandler
+    faulthandler.enable()
+
     parser = argparse.ArgumentParser(description="RIPPLE tracking engine")
     parser.add_argument(
         "--socket",

@@ -1276,11 +1276,41 @@ public class VideoAnnotationTool {
                 return;
             }
             exportToJson(file, ExportContent.RICH);
+            saveFailureShown = false;
             java.time.LocalTime now = java.time.LocalTime.now();
             setStatus(String.format("Autosaved %02d:%02d", now.getHour(), now.getMinute()));
         } catch (Exception ex) {
-            System.err.println("Autosave failed: " + ex.getMessage());
-            setStatus("Autosave failed (" + file.getParent() + " cannot be written). Save your annotations with Ctrl+S.");
+            Throwable cause = lastClipSaveError != null && batchCoordinator.isEnabled() ? lastClipSaveError : ex;
+            File place = batchCoordinator.isEnabled() && batchCoordinator.workingRange() != null
+                ? batchCoordinator.annotationFile(batchCoordinator.workingClipIndex()) : file;
+            reportSaveFailure(batchCoordinator.isEnabled() ? "Saving the clip" : "Autosave", cause, place);
+        }
+    }
+
+    /** True once the first of a run of failed saves was shown in a dialog; a save that works resets it. */
+    private volatile boolean saveFailureShown;
+
+    /**
+     * Tells the user that annotations could not be saved, and why: the first time
+     * in a dialog (a drive that disconnected fails every save after it), then in
+     * the status bar until a save works again.
+     */
+    private void reportSaveFailure(String what, Throwable error, File file) {
+        String why = IoErrors.describe(error, file);
+        System.err.println(what + " failed: " + error);
+        setStatus(what + " failed: " + why);
+        if (saveFailureShown) {
+            return;
+        }
+        saveFailureShown = true;
+        Runnable show = () -> JOptionPane.showMessageDialog(frame,
+            wrappedHtml(what + " failed. " + why + "\n\nYour annotations are still open in RIPPLE. "
+                + "Save them on another drive (File > Save annotations, Ctrl+S) so that they are not lost."),
+            "Annotations not saved", JOptionPane.WARNING_MESSAGE);
+        if (SwingUtilities.isEventDispatchThread()) {
+            show.run();
+        } else {
+            SwingUtilities.invokeLater(show);
         }
     }
 
@@ -8570,6 +8600,11 @@ public class VideoAnnotationTool {
             startServerBlocking();
             reply = trackingClient().send(outgoing, readTimeoutMs);
         }
+        if (reply != null && "error".equals(reply.optString("status")) && !reply.optString("traceback").isBlank()) {
+            // Where the engine failed, for a report: the window shows only the message.
+            System.err.println("[Engine] " + request.optString("command") + " failed: " + reply.optString("message"));
+            System.err.println(reply.optString("traceback").stripTrailing());
+        }
         return useWslBackend() ? (JSONObject) fromWslPaths(reply) : reply;
     }
 
@@ -9029,9 +9064,20 @@ public class VideoAnnotationTool {
             }
             System.out.println("[Flow] " + response.optString("message", "Optical flow ready")
                 + " " + response.optJSONArray("shape"));
-            
+            // The flow is ready, but storing it next to the video failed (a full or failing drive).
+            flowNotStoredWarning = response.optString("warning", "").isBlank() ? null : response.getString("warning");
+            if (flowNotStoredWarning != null) {
+                System.err.println("[Flow] " + flowNotStoredWarning);
+                setStatus(flowNotStoredWarning);
+            }
+
             return true;
     }
+
+    /** Why the last optical flow computed was not stored on disk, or null when it was. */
+    private volatile String flowNotStoredWarning;
+    /** True once a clip switch has shown that its flow was not stored (once a session). */
+    private boolean flowNotStoredShown;
 
     private void computeOpticalFlowRemote() {
         computeOpticalFlowRemote(false);
@@ -9194,13 +9240,23 @@ public class VideoAnnotationTool {
                             }
                         }
                         
-                        if (!tutorialActive()) JOptionPane.showMessageDialog(frame,
-                            "Optical flow computed successfully!\n" +
-                            "The flow has been cached for reuse.\n" +
-                            "You can now create tracks by clicking on any frame.\n\n" +
-                            "Click 'Flow Viz' to view the motion field visualization.",
-                            "Success",
-                            JOptionPane.INFORMATION_MESSAGE);
+                        if (tutorialActive()) {
+                            // no dialog during the tutorial
+                        } else if (flowNotStoredWarning != null) {
+                            JOptionPane.showMessageDialog(frame,
+                                wrappedHtml("Optical flow computed. You can now create tracks by clicking on any frame.\n\n"
+                                    + flowNotStoredWarning),
+                                "Optical flow not stored",
+                                JOptionPane.WARNING_MESSAGE);
+                        } else {
+                            JOptionPane.showMessageDialog(frame,
+                                "Optical flow computed successfully!\n" +
+                                "The flow has been cached for reuse.\n" +
+                                "You can now create tracks by clicking on any frame.\n\n" +
+                                "Click 'Flow Viz' to view the motion field visualization.",
+                                "Success",
+                                JOptionPane.INFORMATION_MESSAGE);
+                        }
                     }
                 } catch (Exception ex) {
                     if (cancelled.get() || isCancelled()) {
@@ -16729,6 +16785,11 @@ public class VideoAnnotationTool {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
 
+    /** Plain text, line breaks kept, wrapped to a dialog's width (long messages and paths). */
+    static String wrappedHtml(String text) {
+        return "<html><body style='width:440px'>" + escapeHtml(text == null ? "" : text).replace("\n", "<br>");
+    }
+
     /** A stable colour per label, so the same label looks the same in every video. */
     private static Color labelColor(String label) {
         float hue = (label.toLowerCase(Locale.ROOT).hashCode() & 0xffff) / 65536f;
@@ -18671,13 +18732,19 @@ public class VideoAnnotationTool {
                 
                 loadSliceImage();
                 refreshAnnotationList();
-                if (batchCoordinator.isEnabled()) {
-                    splitImportedTracksIntoClips(importedIds);
-                }
-                JOptionPane.showMessageDialog(frame, "Imported " + plural(importedIds.size(), "track") + " from "
+                String notSaved = batchCoordinator.isEnabled() ? splitImportedTracksIntoClips(importedIds) : null;
+                String imported = "Imported " + plural(importedIds.size(), "track") + " from "
                     + selectedFile.getName() + "."
                     + (outside > 0 ? "\n" + plural(outside, "position") + " on frames this video does not have "
-                        + (outside == 1 ? "was" : "were") + " left out." : ""));
+                        + (outside == 1 ? "was" : "were") + " left out." : "");
+                if (notSaved == null) {
+                    JOptionPane.showMessageDialog(frame, imported);
+                } else {
+                    // The tracks are open, but the clip files did not take them (a failing or full drive).
+                    JOptionPane.showMessageDialog(frame, wrappedHtml(imported + "\n\n" + notSaved
+                            + "\n\nImport the file again once the drive works."),
+                        "Imported tracks not saved", JOptionPane.WARNING_MESSAGE);
+                }
                 markAnnotationsDirty();
                 events.emit(AnnotationEvents.Type.ANNOTATIONS_IMPORTED, "tracks", importedIds.size());
                 return; // Success, exit the loop
@@ -21955,8 +22022,12 @@ public class VideoAnnotationTool {
     private boolean prepareSwitchToClip(int clipIndex) {
         if (batchCoordinator.workingRange() != null) {
             if (!saveWorkingClipSilent()) {
+                File working = batchCoordinator.annotationFile(batchCoordinator.workingClipIndex());
+                String why = lastClipSaveError == null ? "" : "\n\n" + IoErrors.describe(lastClipSaveError, working);
                 JOptionPane.showMessageDialog(frame,
-                    "Could not save the current clip before switching.",
+                    wrappedHtml("Could not save the current clip before switching." + why
+                        + "\n\nYour annotations are still open in RIPPLE. Save them on another drive "
+                        + "(File > Save annotations, Ctrl+S) so that they are not lost."),
                     "Switch failed",
                     JOptionPane.ERROR_MESSAGE);
                 return false;
@@ -21971,7 +22042,8 @@ public class VideoAnnotationTool {
         } catch (Exception ex) {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(frame,
-                "Failed to load clip annotations:\n" + ex.getMessage(),
+                wrappedHtml("Failed to load clip annotations:\n"
+                    + IoErrors.describe(ex, batchCoordinator.annotationFile(clipIndex))),
                 "Switch failed",
                 JOptionPane.ERROR_MESSAGE);
             return false;
@@ -22125,6 +22197,7 @@ public class VideoAnnotationTool {
             @Override
             protected Boolean doInBackground() throws Exception {
                 batchFillCancelled.set(false);  // an earlier, cancelled "Fill remaining clips" is over
+                flowNotStoredWarning = null;
                 clearMemoryBeforeSwitch();
                 publish("Loading optical flow for clip " + (clipIndex + 1) + "...");
                 ensureWorkingClipFlowLoaded();
@@ -22153,17 +22226,31 @@ public class VideoAnnotationTool {
                             entered.retrack.clear();  // done by propagateOnSwitch
                         }
                         markWorkingClipFlowComputed();
-                        saveWorkingClipSilent();
+                        if (!saveWorkingClipSilent()) {
+                            reportSaveFailure("Saving clip " + (clipIndex + 1), lastClipSaveError,
+                                batchCoordinator.annotationFile(clipIndex));
+                        }
                         undoStack.clear();
                         redoStack.clear();
                         updateUndoRedoMenuItems();
-                        setStatus("Working on clip " + (clipIndex + 1));
+                        setStatus("Working on clip " + (clipIndex + 1)
+                            + (flowNotStoredWarning != null ? ". " + flowNotStoredWarning : ""));
+                        if (flowNotStoredWarning != null && !flowNotStoredShown && !tutorialActive()) {
+                            // Once a session: switching back to a clip computes its flow again.
+                            flowNotStoredShown = true;
+                            JOptionPane.showMessageDialog(frame, wrappedHtml(flowNotStoredWarning),
+                                "Optical flow not stored", JOptionPane.WARNING_MESSAGE);
+                        }
                     }
                 } catch (Exception ex) {
                     opticalFlowComputed = false;
-                    setStatus("Switch failed: " + ex.getMessage());
+                    // get() wraps the failure; its own message is the one to show.
+                    Throwable cause = ex instanceof java.util.concurrent.ExecutionException && ex.getCause() != null
+                        ? ex.getCause() : ex;
+                    String why = IoErrors.describe(cause, batchCoordinator.annotationFile(clipIndex));
+                    setStatus("Switch failed: " + why);
                     JOptionPane.showMessageDialog(frame,
-                        "Failed to switch clips:\n" + ex.getMessage(),
+                        wrappedHtml("Failed to switch to clip " + (clipIndex + 1) + ":\n\n" + why),
                         "Switch failed",
                         JOptionPane.ERROR_MESSAGE);
                 } finally {
@@ -22206,13 +22293,19 @@ public class VideoAnnotationTool {
             }
             batchCoordinator.saveWorkingSnapshot(snap, currentVideoBaseName(), totalSlices);
             annotationsDirty = false;
+            lastClipSaveError = null;
+            saveFailureShown = false;
             updateWindowTitle();
             return true;
         } catch (Exception ex) {
+            lastClipSaveError = ex;
             System.err.println("Failed to save working clip: " + ex.getMessage());
             return false;
         }
     }
+
+    /** Why the last save of the working clip failed, or null when it worked. */
+    private volatile Exception lastClipSaveError;
 
     private void loadClipIntoMemory(int clipIndex) throws Exception {
         VideoBatchStore.ClipSnapshot snap = VideoBatchStore.load(batchCoordinator.annotationFile(clipIndex));
@@ -22734,11 +22827,15 @@ public class VideoAnnotationTool {
      * track into the clips its frames lie in. A clip without imported frames
      * keeps its file as it is, and the other tracks of a clip stay in its file
      * with all they have (occlusions, frame ranges, completion, time).
+     *
+     * @return why the tracks could not be written to some clip, or null when all were
      */
-    private void splitImportedTracksIntoClips(Set<String> importedIds) {
+    private String splitImportedTracksIntoClips(Set<String> importedIds) {
         if (!batchCoordinator.isEnabled() || batchCoordinator.getManifest() == null) {
-            return;
+            return null;
         }
+        List<Integer> notWritten = new ArrayList<>();
+        String firstFailure = null;
         VideoBatchStore.ClipSnapshot memory = snapshotFromMemory();
         Map<String, Map<Integer, Point>> imported = new LinkedHashMap<>();
         for (String id : importedIds) {
@@ -22816,8 +22913,13 @@ public class VideoAnnotationTool {
                 VideoBatchStore.save(file, snap, currentVideoBaseName(), range, totalSlices);
                 batchCoordinator.getManifest().markSaved(range.index, snap.hasAnnotations());
             } catch (Exception ex) {
-                System.err.println("Failed to add imported tracks to clip " + range.index + ": " + ex.getMessage());
-                setStatus("The imported tracks could not be written to clip " + (range.index + 1) + ": " + ex.getMessage());
+                String why = IoErrors.describe(ex, batchCoordinator.annotationFile(range.index));
+                System.err.println("Failed to add imported tracks to clip " + (range.index + 1) + ": " + ex);
+                setStatus("The imported tracks could not be written to clip " + (range.index + 1) + ": " + why);
+                notWritten.add(range.index + 1);
+                if (firstFailure == null) {
+                    firstFailure = why;
+                }
             }
         }
         batchCoordinator.getManifest().trackCounter = Math.max(
@@ -22838,6 +22940,22 @@ public class VideoAnnotationTool {
         } else if (batchCoordinator.isEntireVideo()) {
             refreshStitchedAnnotations();
         }
+        if (notWritten.isEmpty()) {
+            return null;
+        }
+        return (notWritten.size() == 1 ? "Clip " + notWritten.get(0) + " was" : "Clips " + joinClipNumbers(notWritten) + " were")
+            + " not saved with the imported tracks. " + firstFailure;
+    }
+
+    private static String joinClipNumbers(List<Integer> numbers) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < numbers.size(); i++) {
+            if (i > 0) {
+                text.append(i == numbers.size() - 1 ? " and " : ", ");
+            }
+            text.append(numbers.get(i));
+        }
+        return text.toString();
     }
 
     private void refreshStitchedAnnotations() {

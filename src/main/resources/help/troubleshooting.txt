@@ -34,6 +34,29 @@ OUT OF MEMORY OR VERY SLOW OPTICAL FLOW
 - "The tracking engine stopped before it finished" almost always means
   the computer ran out of memory. Split into more clips and try again.
 
+INPUT/OUTPUT ERROR, OR THE VIDEO'S FOLDER CANNOT BE READ OR SAVED
+
+RIPPLE reads the video, and saves the tracks, the clips and the optical
+flow, in the video's folder. When the drive that holds that folder
+disconnects or fails (an external USB drive, a network share, a failing
+disk), every read and write there fails, and the computer calls it an
+"input/output error". RIPPLE tries a failed read again a few times,
+then says which file it could not read.
+
+- Check that the drive is connected: unplug it and plug it in again,
+  or restart the computer, then open the video again. Tracks saved
+  before the error are kept.
+- If RIPPLE says it could not save your tracks, save them on another
+  drive (File > Save annotations, Ctrl+S) before you close RIPPLE.
+- If it happens again, copy the video to the computer's own disk and
+  open that copy. Disks (Linux), Disk Utility (macOS) or chkdsk
+  (Windows) check a drive for errors.
+- The optical flow of each clip is stored next to the video, in files
+  that end in _optical_flow.npz and take several GB for long videos.
+  You can delete them to free space; RIPPLE computes them again. RIPPLE
+  does not store a flow that would leave less than 1 GB free on the
+  drive.
+
 THE TRACK JUMPS TO A NEIGHBORING OBJECT
 
 - Click the correct position on the frame where it jumps.

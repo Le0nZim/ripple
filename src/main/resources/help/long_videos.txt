@@ -41,6 +41,12 @@ Clip files sit next to the video:
   {video}_ripple_batches.json        the clip plan
   {video}_batch01_annotations.json   tracks of clip 1
   {video}_batch02_annotations.json   tracks of clip 2
+  {video}_dis_..._optical_flow.npz   optical flow of a clip
+
+The optical flow files take several GB for long videos. You can delete
+them to free space; RIPPLE computes the flow again when you switch to
+the clip. RIPPLE does not store a flow that would leave less than 1 GB
+free on the drive.
 
 Opening a video that already has a clip plan offers Resume, Re-split,
 or Ignore. Re-splitting maps existing points into the new clips; you

@@ -15,6 +15,23 @@ System Settings › Privacy & Security (or run
 `xattr -dr com.apple.quarantine /Applications/RIPPLE.app`). On Linux:
 `sudo apt install ./RIPPLE-Linux-x64.deb`.
 
+### New in 1.4.2
+
+- **Fixed: a clip switch failed with only "[Errno 5] Input/output error".** That error comes from
+  the drive that holds the video (an external or network drive that disconnected, or a failing
+  disk). RIPPLE now reads a frame the drive failed again, with the file opened anew, before it
+  gives up, and then says which file it could not read and what to do.
+- **Storing the optical flow can no longer fail a clip switch.** The flow of a clip is stored next
+  to the video and takes several GB for long videos. When the drive is full or fails, RIPPLE keeps
+  the flow in memory, says why it was not stored and removes the half-written file. It does not
+  store a flow that would leave less than 1 GB free on the drive, so the tracks can still be saved.
+- **RIPPLE says when your tracks could not be saved.** A failed autosave, a clip that could not be
+  saved and an import whose clips could not be written now explain why in a window, instead of a
+  line in the status bar after an "Imported" message, and tell you to save the tracks on another
+  drive.
+- **The engine's log and RIPPLE's console show where a request failed** (the Python traceback), so
+  a report of a problem says which file and which step failed.
+
 ### New in 1.4.1
 
 - **Fixed: a trajectories file saved by RIPPLE opened as another tracker's tracks.** A CSV file

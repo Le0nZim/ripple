@@ -6,8 +6,123 @@ Frame indices are 0-based and inclusive. A clip [start, end] has
 
 from __future__ import annotations
 
+import errno
 import os
 import math
+import sys
+import time
+
+
+# A drive that stops answering (a USB drive that disconnects or resets, a network
+# share that drops, a failing disk) fails reads and writes with one of these.
+_DRIVE_ERRNOS = frozenset(
+    code for code in (getattr(errno, name, None) for name in (
+        "EIO", "ETIMEDOUT", "ESTALE", "ENOTCONN", "EHOSTDOWN", "ENXIO", "ENODEV"))
+    if code is not None)
+# Windows names the same failures with its own codes: the device is not ready, a
+# data error (CRC), the network device or name is gone, an unexpected network
+# error, a semaphore timeout, a device hardware error, an I/O device error and a
+# device that is not connected.
+_DRIVE_WINERRORS = frozenset({21, 23, 55, 59, 64, 121, 483, 1117, 1167})
+_FULL_ERRNOS = frozenset(
+    code for code in (getattr(errno, name, None) for name in ("ENOSPC", "EDQUOT"))
+    if code is not None)
+_FULL_WINERRORS = frozenset({39, 112})  # the disk is full
+
+# A read that the drive fails is tried this many times in all, the file opened
+# again before each new try, waiting READ_RETRY_DELAY seconds and then twice as
+# long each time: a drive that resets or a share that reconnects is back by then.
+READ_ATTEMPTS = 4
+READ_RETRY_DELAY = 1.0
+
+
+def is_drive_error(exc):
+    """True when ``exc`` says that the drive itself failed, not the file or the program."""
+    if not isinstance(exc, OSError):
+        return False
+    return exc.errno in _DRIVE_ERRNOS or getattr(exc, "winerror", None) in _DRIVE_WINERRORS
+
+
+def is_full_error(exc):
+    """True when ``exc`` says that the drive (or the user's quota on it) is full."""
+    if not isinstance(exc, OSError):
+        return False
+    return exc.errno in _FULL_ERRNOS or getattr(exc, "winerror", None) in _FULL_WINERRORS
+
+
+def explain_os_error(exc, path=None):
+    """What to tell the person using RIPPLE when a file cannot be read or written, or None.
+
+    ``path`` names the file when the error does not, as for a failed read of a
+    file that is already open. Errors without a file (a closed socket) get None.
+    """
+    if not isinstance(exc, OSError):
+        return None
+    path = path or exc.filename
+    if not path:
+        return None
+    path = os.fsdecode(path)
+    name = os.path.basename(path) or path
+    folder = os.path.dirname(os.path.abspath(path))
+    reason = exc.strerror or str(exc)
+    if is_drive_error(exc):
+        return (f"The computer could not read or write {name} in {folder}: the drive reported "
+                f"\"{reason}\". An external or network drive may have disconnected, or the disk "
+                "may be failing. RIPPLE cannot repair the drive. Check that it is connected "
+                "(unplug it and plug it in again, or restart the computer), then open the video "
+                "again. If this happens again, copy the video to the computer's own disk and open "
+                "that copy. Annotations that RIPPLE saved before the error are kept.")
+    if is_full_error(exc):
+        return (f"The drive that holds {folder} is full (\"{reason}\"). Free some space on it, for "
+                "example by deleting the *_optical_flow.npz files that RIPPLE stores next to the "
+                "video (it computes them again when they are needed), then try again.")
+    if exc.errno == errno.EROFS:
+        return (f"{folder} is on a drive that can only be read (\"{reason}\"). Copy the video to "
+                "a drive you can write to and open that copy.")
+    if exc.errno in (errno.EACCES, errno.EPERM):
+        return f"RIPPLE is not allowed to use {path} (\"{reason}\"). Check the permissions of {folder}."
+    return None
+
+
+def _with_path(exc, path):
+    """``exc`` as an OSError that names ``path``, so that the message says which file failed."""
+    if getattr(exc, "filename", None):
+        return exc
+    winerror = getattr(exc, "winerror", None)
+    return OSError(exc.errno, exc.strerror or str(exc), path, winerror)
+
+
+def retry_drive_errors(what, path, action, reopen=None):
+    """Run ``action()``; when the drive fails it, call ``reopen()`` and run it again.
+
+    Errors that do not come from the drive are raised at once. When every try
+    fails, the first drive error is raised, naming ``path``.
+    """
+    first = None
+    delay = READ_RETRY_DELAY
+    for attempt in range(1, READ_ATTEMPTS + 1):
+        try:
+            if first is not None and reopen is not None:
+                reopen()
+            return action()
+        except OSError as exc:
+            if first is None:
+                if not is_drive_error(exc):
+                    raise
+                first = exc
+            # After the first failure the file may be gone for a moment (a drive
+            # being mounted again), so any error of a later try is tried again too.
+            if attempt == READ_ATTEMPTS:
+                break
+            print(f"  Reading {what} of {path} failed ({exc}); trying again in {delay:g} s",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+            delay *= 2
+    print(f"  Reading {what} of {path} failed {READ_ATTEMPTS} times: {first}", file=sys.stderr, flush=True)
+    named = _with_path(first, path)
+    if named is first:
+        raise first
+    raise named from first
 
 
 def resolve_frame_range(request, total_frames=None):
@@ -408,11 +523,13 @@ class TiffFrameReader:
     reads, and a full read as the last resort. Direct reads use plain
     seek/read, so they also work where memory mapping does not (network and
     WSL /mnt drives).
+
+    A read that the drive fails (a USB drive that resets, a network share that
+    drops) is tried again with the file opened anew (retry_drive_errors); an
+    error that remains names the file.
     """
 
     def __init__(self, video_path):
-        import tifffile
-
         self.path = str(video_path)
         self.mode = None
         self._tif = None
@@ -421,13 +538,7 @@ class TiffFrameReader:
         self._map = None          # memory map for read_window (made on first use)
         self._map_state = None    # None: not tried; False: unavailable; else the array view
 
-        tif = tifffile.TiffFile(self.path)
-        try:
-            self.num_frames, self.height, self.width, imagej_stack = tiff_stack_geometry(tif)
-            layout = contiguous_tiff_layout(tif, self.num_frames, self.height, self.width)
-        except Exception:
-            tif.close()
-            raise
+        tif, layout, imagej_stack = retry_drive_errors("the file's header", self.path, self._open_tiff)
 
         if layout is not None:
             tif.close()
@@ -435,7 +546,7 @@ class TiffFrameReader:
             self._frame_values = 1
             for n in self._frame_shape:
                 self._frame_values *= n
-            self._fh = open(self.path, "rb")
+            self._fh = retry_drive_errors("the file", self.path, lambda: open(self.path, "rb"))
             self.mode = "contiguous"
             return
 
@@ -447,11 +558,63 @@ class TiffFrameReader:
             return
         tif.close()
 
-        array = read_tiff_stack(self.path)
+        array = retry_drive_errors("the whole stack", self.path, lambda: read_tiff_stack(self.path))
         self._array = array[None, ...] if array.ndim == 2 else array
         self.num_frames = int(self._array.shape[0])
         self.height, self.width = int(self._array.shape[1]), int(self._array.shape[2])
         self.mode = "memory"
+
+    def _open_tiff(self):
+        """Open the file with tifffile and read its layout: (TiffFile, layout or None, imagej_stack)."""
+        import tifffile
+
+        tif = tifffile.TiffFile(self.path)
+        try:
+            self.num_frames, self.height, self.width, imagej_stack = tiff_stack_geometry(tif)
+            layout = contiguous_tiff_layout(tif, self.num_frames, self.height, self.width)
+        except Exception:
+            tif.close()
+            raise
+        return tif, layout, imagej_stack
+
+    def _reopen(self):
+        """Open the file again after the drive failed a read (the old handle may be dead)."""
+        if self.mode == "contiguous":
+            old, self._fh = self._fh, None
+            if old is not None:
+                try:
+                    old.close()
+                except OSError:
+                    pass
+            self._fh = open(self.path, "rb")
+        elif self.mode == "pages":
+            import tifffile
+
+            old, self._tif = self._tif, None
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            self._tif = tifffile.TiffFile(self.path)
+
+    def _read_bytes(self, offset, size, what):
+        """``size`` bytes of the file from ``offset``, tried again when the drive fails."""
+        import numpy as np
+
+        def read():
+            raw = np.empty(size, dtype=np.uint8)
+            view = memoryview(raw)
+            self._fh.seek(offset)
+            pos, chunk = 0, 64 << 20
+            while pos < size:
+                got = self._fh.readinto(view[pos:pos + chunk])
+                if not got:
+                    raise IOError(f"{self.path}: file ends before the end of {what}")
+                pos += got
+            return raw
+
+        return retry_drive_errors(what, self.path, read, self._reopen)
 
     def read(self, index):
         """Frame ``index`` as stored: (H,W) or (H,W,C)."""
@@ -462,7 +625,8 @@ class TiffFrameReader:
             return self.read_range(index, index)[0]
         if self.mode == "pages":
             try:
-                return self._tif.pages[index].asarray()
+                return retry_drive_errors(f"frame {index + 1}", self.path,
+                                          lambda: self._tif.pages[index].asarray(), self._reopen)
             except ValueError as exc:
                 if not needs_missing_codec(exc):
                     raise
@@ -480,15 +644,9 @@ class TiffFrameReader:
             return np.stack([self.read(i) for i in range(start, end + 1)], axis=0)
         count = end - start + 1
         itemsize = self._file_dtype.itemsize
-        raw = np.empty(count * self._frame_values * itemsize, dtype=np.uint8)
-        self._fh.seek(self._offset + start * self._frame_values * itemsize)
-        view = memoryview(raw)
-        pos, chunk = 0, 64 << 20
-        while pos < raw.size:
-            got = self._fh.readinto(view[pos:pos + chunk])
-            if not got:
-                raise IOError(f"{self.path}: file ends before frame {end + 1}")
-            pos += got
+        what = f"frame {start + 1}" if count == 1 else f"frames {start + 1}-{end + 1}"
+        raw = self._read_bytes(self._offset + start * self._frame_values * itemsize,
+                               count * self._frame_values * itemsize, what)
         out = raw.view(self._file_dtype).reshape((count,) + self._frame_shape)
         if not out.dtype.isnative:
             out = out.astype(out.dtype.newbyteorder("="))
@@ -521,10 +679,8 @@ class TiffFrameReader:
         itemsize = self._file_dtype.itemsize
         if y1 <= y0 or x1 <= x0:
             return np.empty((max(0, y1 - y0), max(0, x1 - x0)) + row_shape[1:], self._file_dtype.newbyteorder("="))
-        raw = np.empty((y1 - y0) * row_values * itemsize, dtype=np.uint8)
-        self._fh.seek(self._offset + (index * self._frame_values + y0 * row_values) * itemsize)
-        if self._fh.readinto(memoryview(raw)) != raw.size:
-            raise IOError(f"{self.path}: file ends inside frame {index + 1}")
+        raw = self._read_bytes(self._offset + (index * self._frame_values + y0 * row_values) * itemsize,
+                               (y1 - y0) * row_values * itemsize, f"frame {index + 1}")
         out = raw.view(self._file_dtype).reshape((y1 - y0,) + row_shape)[:, x0:x1]
         if not out.dtype.isnative:
             out = out.astype(out.dtype.newbyteorder("="))
