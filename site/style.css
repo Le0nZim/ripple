@@ -23,8 +23,6 @@
   --objective: #2457D6;
   --objective-hover: #1B47BA;
   --on-objective: #FFFFFF;
-  --series-1: #2457D6;   /* RIPTIDE in the benchmark chart */
-  --series-2: #E0642C;   /* Full-Blend in the benchmark chart */
   --code: #E3EAF2;
   --shadow-deep: 0 40px 90px -40px rgba(12, 23, 48, 0.55);
   --wrap: 1180px;
@@ -44,8 +42,6 @@
     --objective: #6F9BFF;
     --objective-hover: #8DB0FF;
     --on-objective: #061022;
-    --series-1: #5B8CFF;
-    --series-2: #D95926;
     --code: #15203A;
     --shadow-deep: 0 40px 90px -40px rgba(0, 0, 0, 0.9);
     color-scheme: dark;
@@ -275,49 +271,6 @@ section { padding: clamp(64px, 9vw, 128px) 0; }
   .window .panel { transition: opacity 0.6s ease, transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1), filter 0.6s ease; }
 }
 
-/* Benchmark ------------------------------------------------------------------------------------ */
-
-.bench-grid {
-  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.65fr);
-  gap: clamp(32px, 4vw, 64px); align-items: start;
-}
-.chart {
-  margin: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: 18px;
-  padding: clamp(18px, 2.4vw, 30px);
-}
-.legend { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 15px; color: var(--ink); margin-bottom: 10px; }
-.legend span { display: inline-flex; align-items: center; gap: 8px; }
-.legend i, .tip i { display: inline-block; width: 18px; height: 3px; border-radius: 2px; }
-.s1 { --c: var(--series-1); }
-.s2 { --c: var(--series-2); }
-.legend i, .tip i { background: var(--c); }
-.plot-box { position: relative; }
-.plot { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
-.plot .grid { stroke: var(--rule); stroke-width: 1; }
-.plot .axis { stroke: var(--slate); stroke-width: 1; opacity: 0.6; }
-.plot .tick { fill: var(--slate); font-size: 13px; font-variant-numeric: tabular-nums; }
-.plot .axis-title { fill: var(--slate); font-size: 13px; }
-.plot .series { fill: none; stroke: var(--c); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
-.plot .label { fill: var(--ink); font-size: 14px; font-weight: 600; }
-.plot .note-line { stroke: var(--slate); stroke-width: 1.5; stroke-dasharray: 2 4; stroke-linecap: round; }
-.plot .note { fill: var(--slate); font-size: 13px; }
-.plot .cross { stroke: var(--slate); stroke-width: 1; opacity: 0.5; }
-.plot .dot { fill: var(--c); stroke: var(--panel); stroke-width: 2; }
-.tip {
-  position: absolute; min-width: 160px; padding: 8px 12px; border-radius: 10px; pointer-events: none;
-  background: var(--panel); border: 1px solid var(--rule); box-shadow: 0 12px 30px -12px rgba(12, 23, 48, 0.35);
-  font-size: 14px; line-height: 1.5; font-variant-numeric: tabular-nums;
-}
-.tip b { display: block; font-weight: 640; }
-.tip span { display: flex; align-items: center; gap: 8px; color: var(--ink); }
-.chart figcaption { margin-top: 14px; font-size: 15px; color: var(--slate); }
-.table-view { margin-top: 12px; }
-.table-view table { margin-top: 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 15px; }
-.table-view th, .table-view td { padding: 4px 18px 4px 0; text-align: right; border-bottom: 1px solid var(--rule); }
-.table-view th:first-child, .table-view td:first-child { text-align: left; }
-.table-view th { color: var(--ink); font-weight: 600; }
-.bench-notes p { color: var(--slate); font-size: 17px; }
-
 /* Download -------------------------------------------------------------------------------------- */
 
 .downloads {
@@ -380,7 +333,6 @@ footer .brand { font-size: 16px; }
 }
 
 @media (max-width: 960px) {
-  .bench-grid { grid-template-columns: minmax(0, 1fr); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .inside-grid { grid-template-columns: minmax(0, 1fr); }
   .window-wrap { display: none; }

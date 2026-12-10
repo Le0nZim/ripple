@@ -29,7 +29,6 @@
     <a class="brand" href="#top"><img src="img/ripple.svg" alt="" width="30" height="30"><span>RIPPLE</span></a>
     <nav aria-label="Sections">
       <a href="#how">How it works</a>
-      <a href="#benchmark">Benchmark</a>
       <a href="#inside">Inside the app</a>
       <a href="#download">Download</a>
       <a href="https://github.com/Le0nZim/ripple">GitHub</a>
@@ -114,50 +113,6 @@
     </ol>
   </div>
 </section>
-
-<section class="bench" id="benchmark">
-      <div class="wrap section-head">
-        <h2>RIPTIDE needs fewer corrections than the older Full-Blend style.</h2>
-        <p>We tested both styles on 20 videos with 140 tracks. A simulated annotator clicked each track once and
-          then corrected it 30 times, each time on the frame where the track was furthest from the truth.</p>
-      </div>
-      <div class="wrap bench-grid">
-        <figure class="chart">
-          <div class="legend">
-            <span><i class="s1"></i>RIPTIDE, the default</span>
-            <span><i class="s2"></i>Full-Blend, the legacy style</span>
-          </div>
-          <div class="plot-box">
-            <svg class="plot" role="img" aria-label="Accuracy against the number of corrections per track. RIPTIDE starts at 0.49 and reaches 0.81 after 10 corrections and 0.92 after 30. Full-Blend starts at 0.35 and reaches 0.73 after 10 corrections and 0.89 after 30."></svg>
-            <div class="tip" hidden></div>
-          </div>
-          <figcaption>Accuracy is the share of frames on which a track is within 1, 2, 4, 8 and 16 pixels of the
-            truth, averaged over the five distances (the APP of point-tracking benchmarks). Each line is the mean
-            over the 20 videos. With 10 corrections, RIPTIDE reached the accuracy that Full-Blend reached with 16.</figcaption>
-          <details class="table-view">
-            <summary>Show the numbers as a table.</summary>
-            <table>
-              <thead><tr><th scope="col">Corrections</th><th scope="col">RIPTIDE</th><th scope="col">Full-Blend</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </details>
-        </figure>
-        <div class="bench-notes">
-          <p>The 20 videos were 4 of RIPPLE's recordings (jellyfish, neurons and sperm), 12 sequences of 6 cell types
-            from the <a href="https://celltrackingchallenge.net/">Cell Tracking Challenge</a> and 4 synthetic scenes
-            with exact ground truth.</p>
-          <p>A track reached an accuracy of 0.90 with 12.8 corrections on average instead of 17.1, which is 25% fewer
-            (a track that did not reach it in 30 corrections counts as 31).
-            On the recordings of pinned jellyfish and of jellyfish neurons, the median track reached it with no
-            correction; Full-Blend needed 21 and 4.</p>
-          <p>An update took about as long as with Full-Blend: a median of 69 ms against 63 ms. RIPTIDE gave no gain on
-            points on beating sperm flagella, and on large cells that change shape it was about as accurate as
-            Full-Blend (within 0.01).</p>
-          <p>The <a href="https://github.com/Le0nZim/ripple#-riptide">README</a> describes how RIPTIDE works, the full
-            results and the papers it builds on.</p>
-        </div>
-      </div>
-    </section>
 
     <section class="inside" id="inside">
   <div class="wrap section-head">

@@ -6,7 +6,6 @@
 //    pixels) with the tracks RIPPLE made on it (img/demo-tracks.json): a loop in the hero, and a story in
 //    "How it works" that scrolling plays like RIPPLE's frame slider.
 // 3. Changes the app window in "Inside the app" as its text scrolls past.
-// 4. Draws the benchmark chart: accuracy against the number of corrections, RIPTIDE and Full-Blend.
 (function () {
   "use strict";
 
@@ -146,126 +145,6 @@
       });
     }, {rootMargin: "-48% 0px -48% 0px"});
     tourSteps.forEach(function (el) { observer.observe(el); });
-  }
-
-  /* ---------------------------------------------------------------- benchmark chart */
-
-  // Mean APP over 20 datasets (140 tracks) after 0 to 30 corrections, from RIPPLE's benchmark of 2026-12-06.
-  var CURVES = {
-    riptide: [0.491, 0.56, 0.578, 0.647, 0.686, 0.711, 0.737, 0.752, 0.778, 0.792, 0.806, 0.816, 0.825, 0.832,
-      0.842, 0.852, 0.859, 0.864, 0.87, 0.872, 0.88, 0.886, 0.89, 0.894, 0.898, 0.902, 0.906, 0.909, 0.913, 0.917, 0.92],
-    legacy: [0.352, 0.448, 0.513, 0.56, 0.594, 0.623, 0.651, 0.673, 0.695, 0.712, 0.726, 0.743, 0.758, 0.771,
-      0.783, 0.794, 0.804, 0.814, 0.824, 0.831, 0.838, 0.845, 0.851, 0.857, 0.863, 0.868, 0.873, 0.878, 0.882, 0.887, 0.891]
-  };
-
-  function drawChart(fig) {
-    var svgNS = "http://www.w3.org/2000/svg";
-    var svg = fig.querySelector("svg.plot");
-    var box0 = fig.querySelector(".plot-box");
-    var tip = fig.querySelector(".tip");
-    // Drawn at the size it is shown, so its text stays at its CSS size on phones too.
-    var W = Math.round(clamp(box0.clientWidth || 640, 300, 720));
-    var narrow = W < 520;
-    var H = Math.round(clamp(W * 0.56, 230, 380));
-    var L = narrow ? 60 : 56, R = narrow ? 10 : 132, T = narrow ? 26 : 18, B = 50;
-    var x = function (k) { return L + k / 30 * (W - L - R); };
-    var y = function (v) { return T + (1 - v) * (H - T - B); };
-    while (svg.firstChild) {
-      svg.removeChild(svg.firstChild);
-    }
-    function el(name, attrs, text) {
-      var e = document.createElementNS(svgNS, name);
-      Object.keys(attrs).forEach(function (a) { e.setAttribute(a, attrs[a]); });
-      if (text != null) { e.textContent = text; }
-      svg.appendChild(e);
-      return e;
-    }
-    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
-    svg.setAttribute("width", W);
-    svg.setAttribute("height", H);
-    [0, 0.25, 0.5, 0.75, 1].forEach(function (v) {
-      el("line", {x1: L, x2: W - R, y1: y(v), y2: y(v), "class": v === 0 ? "axis" : "grid"});
-      el("text", {x: L - 10, y: y(v) + 4, "class": "tick", "text-anchor": "end"}, v.toFixed(2));
-    });
-    (narrow ? [0, 10, 20, 30] : [0, 5, 10, 15, 20, 25, 30]).forEach(function (k) {
-      el("text", {x: x(k), y: H - B + 20, "class": "tick", "text-anchor": "middle"}, String(k));
-    });
-    el("text", {x: L + (W - L - R) / 2, y: H - 8, "class": "axis-title", "text-anchor": "middle"},
-      "Corrections per track");
-    el("text", {x: 14, y: T + (H - T - B) / 2, "class": "axis-title", "text-anchor": "middle",
-      transform: "rotate(-90 14 " + (T + (H - T - B) / 2) + ")"}, "Accuracy (APP)");
-    // RIPTIDE after 10 corrections is about as accurate as Full-Blend after 16: a dotted connector
-    // between the two curves, explained in the empty area below them (and in the caption).
-    if (!narrow) {
-      el("line", {x1: x(10), x2: x(16), y1: y(0.805), y2: y(0.805), "class": "note-line"});
-      el("line", {x1: x(13), x2: x(16.6), y1: y(0.805) + 4, y2: y(0.6) - 13, "class": "note-line"});
-      el("text", {x: x(16.8), y: y(0.6) - 4, "class": "note"}, "10 corrections with RIPTIDE give the");
-      el("text", {x: x(16.8), y: y(0.6) + 13, "class": "note"}, "accuracy of 16 with Full-Blend.");
-    }
-    [["legacy", "s2", "Full-Blend (legacy)"], ["riptide", "s1", "RIPTIDE"]].forEach(function (s) {
-      var pts = CURVES[s[0]].map(function (v, k) { return x(k).toFixed(1) + "," + y(v).toFixed(1); });
-      el("polyline", {points: pts.join(" "), "class": "series " + s[1]});
-      var end = y(CURVES[s[0]][30]);
-      if (narrow) {
-        el("text", {x: x(30), y: s[0] === "riptide" ? end - 10 : end + 30, "class": "label", "text-anchor": "end"}, s[2]);
-      } else {
-        el("text", {x: W - R + 8, y: end + (s[0] === "riptide" ? -4 : 12), "class": "label"}, s[2]);
-      }
-    });
-    var cross = el("line", {y1: T, y2: H - B, "class": "cross", visibility: "hidden"});
-    var dots = ["s1", "s2"].map(function (c) { return el("circle", {r: 4.5, "class": "dot " + c, visibility: "hidden"}); });
-    function show(evt) {
-      var box = svg.getBoundingClientRect();
-      var px = (evt.clientX - box.left) / box.width * W;
-      var k = clamp(Math.round((px - L) / (W - L - R) * 30), 0, 30);
-      cross.setAttribute("x1", x(k));
-      cross.setAttribute("x2", x(k));
-      cross.setAttribute("visibility", "visible");
-      [CURVES.riptide[k], CURVES.legacy[k]].forEach(function (v, i) {
-        dots[i].setAttribute("cx", x(k));
-        dots[i].setAttribute("cy", y(v));
-        dots[i].setAttribute("visibility", "visible");
-      });
-      if (tip) {
-        tip.innerHTML = "<b>After " + k + (k === 1 ? " correction" : " corrections") + "</b>" +
-          "<span><i class=\"s1\"></i>RIPTIDE " + CURVES.riptide[k].toFixed(3) + "</span>" +
-          "<span><i class=\"s2\"></i>Full-Blend " + CURVES.legacy[k].toFixed(3) + "</span>";
-        tip.hidden = false;
-        var left = x(k) / W * box.width;
-        tip.style.left = Math.min(box.width - 170, Math.max(0, left + 12)) + "px";
-        tip.style.top = (y(CURVES.legacy[k]) / H * box.height + 10) + "px";
-      }
-    }
-    function hide() {
-      cross.setAttribute("visibility", "hidden");
-      dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); });
-      if (tip) { tip.hidden = true; }
-    }
-    svg.onpointermove = show;
-    svg.onpointerleave = hide;
-    var body = fig.querySelector("table tbody");
-    if (body && !body.children.length) {
-      [0, 1, 2, 3, 5, 10, 15, 20, 25, 30].forEach(function (k) {
-        var row = document.createElement("tr");
-        row.innerHTML = "<td>" + k + "</td><td>" + CURVES.riptide[k].toFixed(3) + "</td><td>" + CURVES.legacy[k].toFixed(3) + "</td>";
-        body.appendChild(row);
-      });
-    }
-  }
-
-  var chartFigure = document.querySelector(".chart");
-  if (chartFigure) {
-    drawChart(chartFigure);
-    var chartWidth = chartFigure.clientWidth, chartTimer = 0;
-    window.addEventListener("resize", function () {
-      clearTimeout(chartTimer);
-      chartTimer = setTimeout(function () {
-        if (chartFigure.clientWidth !== chartWidth) {
-          chartWidth = chartFigure.clientWidth;
-          drawChart(chartFigure);
-        }
-      }, 150);
-    });
   }
 
   /* ---------------------------------------------------------------- demo */
