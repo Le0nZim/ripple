@@ -17,6 +17,11 @@ System Settings › Privacy & Security (or run
 
 ### New in 1.4.2
 
+- **The tutorial takes about a minute and shows what one correction does.** It now follows a dim
+  neuron: you make it easier to see with Brightness, start its track and watch the track slip off
+  the neuron in the middle of the clip. One click on the last frame puts the whole track back on
+  the neuron. The arrow that marks where to click stays inside the view when the target is near
+  an edge.
 - **Fixed: a clip switch failed with only "[Errno 5] Input/output error".** That error comes from
   the drive that holds the video (an external or network drive that disconnected, or a failing
   disk). RIPPLE now reads a frame the drive failed again, with the file opened anew, before it
