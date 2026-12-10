@@ -4433,7 +4433,7 @@ public class VideoAnnotationTool {
 
         JMenu helpMenu = createStyledMenu("  Help  ");
         JMenuItem tutorialItem = createStyledMenuItem("  Interactive tutorial...  ");
-        tutorialItem.setToolTipText("Track a neuron in a short jellyfish recording, step by step (about 5 minutes)");
+        tutorialItem.setToolTipText("Track a neuron in a short jellyfish recording, step by step (about a minute)");
         tutorialItem.addActionListener(e -> startTutorial());
         helpMenu.add(tutorialItem);
         JMenuItem helpTopicsItem = createStyledMenuItem("  Help topics...  ");
@@ -5825,6 +5825,7 @@ public class VideoAnnotationTool {
         openButton = createToolbarButton("Open", "open", "Open video file (Ctrl+O)");
         exportVideoButton = createToolbarButton("Export", "export", "Export video with track overlays");
         JButton adjustButton = createToolbarButton("Brightness", "brightness", "Adjust brightness & contrast");
+        adjustButton.setName("brightness");  // the tutorial points at it
         importButton = createToolbarButton("Import", "import", "Import annotations (JSON or CSV)");
         exportButton = createToolbarButton("Save", "export", "Save annotations (JSON or CSV)");
         exportButton.setName("save");  // the tutorial points at it

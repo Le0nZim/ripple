@@ -424,6 +424,33 @@ class RiptideServerTest(unittest.TestCase):
         return float(np.mean([app(gt, np.array([[p["x"], p["y"]] for p in track["frames"]], float))
                               for gt, track in zip(video.tracks, result["tracks"])]))
 
+    def test_tutorial_clip_one_correction_on_the_last_frame_fixes_the_dim_neuron(self):
+        """The tutorial's story, on the clip that ships with RIPPLE and with its settings (DIS at full resolution,
+        RIPTIDE): one click on the dim neuron at (98, 33) slips off it in the middle of the clip, and one correction
+        at (118, 6) on the last frame puts the whole track back. On-target means within 3 px of the reference
+        positions in jellyfish_neurons_truth.json, as Tutorial.accuracy counts it."""
+        resources = Path(__file__).resolve().parents[2] / "main" / "resources" / "tutorial"
+        clip = str(resources / "jellyfish_neurons.tif")
+        target = json.loads((resources / "jellyfish_neurons_truth.json").read_text(encoding="utf-8"))["objects"][0]
+        self.assertIn("tutorial target", target["name"])
+        truth = np.array(target["positions"], float)
+        self.compute_flow(clip, downsample=1)
+
+        def on_target(anchors):
+            result = self.exchange({"command": "optimize_tracks", "video_path": clip, "correction_method": "riptide",
+                                    "tracks": [{"track_id": "tutorial", "anchors": [
+                                        {"frame": f, "x": x, "y": y} for f, x, y in anchors]}]})
+            self.assertEqual("ok", result["status"], result)
+            track = np.full_like(truth, np.nan)
+            for p in result["tracks"][0]["frames"]:
+                track[p["frame"]] = (p["x"], p["y"])
+            return float(np.mean(np.hypot(*(track - truth).T) <= 3.0))
+
+        one_click = on_target([(0, 98.0, 33.0)])
+        corrected = on_target([(0, 98.0, 33.0), (len(truth) - 1, 118.0, 6.0)])
+        self.assertLess(one_click, 0.6, f"one click stays on the dim neuron on {one_click:.0%} of frames")
+        self.assertGreaterEqual(corrected, 0.95, f"after the correction: {corrected:.0%} of frames")
+
     def test_beats_full_blend_with_few_clicks_on_downsampled_flow(self):
         for regime, floor in (("pinned", 0.95), ("neural", 0.70)):
             path, video = self.videos[regime]

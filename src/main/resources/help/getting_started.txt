@@ -9,9 +9,10 @@ TRY THE TUTORIAL
 
 Help > Interactive tutorial walks you through one track in a short
 recording of fluorescent neurons in a jellyfish that comes with
-RIPPLE: start a track, check it, correct it if it is off, mark it
+RIPPLE: make a dim neuron easier to see with Brightness, start a
+track, check it, correct it with one click on the last frame, mark it
 complete, and save. A yellow box and an arrow show where to click at
-each step. It takes about five minutes, and your own settings are
+each step. It takes about a minute, and your own settings are
 restored at the end.
 
 YOUR FIRST TRACK IN FIVE STEPS

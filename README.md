@@ -4,7 +4,7 @@ A hybrid Java/Python application for video annotation and particle tracking in b
 
 ## ⬇️ Download
 
-**Installers for Windows, macOS and Linux: [le0nzim.github.io/ripple](https://le0nzim.github.io/ripple/)**. They include everything RIPPLE needs (their own Java and Python), so nothing else has to be installed. On the first start RIPPLE offers a five-minute interactive tutorial (also under **Help › Interactive tutorial**).
+**Installers for Windows, macOS and Linux: [le0nzim.github.io/ripple](https://le0nzim.github.io/ripple/)**. They include everything RIPPLE needs (their own Java and Python), so nothing else has to be installed. On the first start RIPPLE offers a one-minute interactive tutorial (also under **Help › Interactive tutorial**).
 
 To install from source instead (any system, and for development), see [Quick Start](#-quick-start) below.
 

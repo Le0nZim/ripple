@@ -20,8 +20,9 @@ import java.util.List;
 
 /**
  * Interactive first-run tutorial. It opens a short recording of jellyfish neurons that ships with
- * RIPPLE, then walks the user through creating, checking, correcting, completing
- * and saving one track. Steps advance on what the user actually does (the
+ * RIPPLE, then walks the user through making a dim neuron easier to see and creating, checking,
+ * correcting (one click on the last frame), completing and saving its track. Steps advance on what
+ * the user actually does (the
  * {@link AnnotationEvents}), and the reference positions that ship with the clip
  * mark where to click, check the clicks and pick the frame worth correcting.
  */
@@ -72,15 +73,20 @@ public final class Tutorial implements AnnotationEvents.Listener {
     static final String VIDEO_RESOURCE = "tutorial/jellyfish_neurons.tif";
     static final String TRUTH_RESOURCE = "tutorial/jellyfish_neurons_truth.json";
     static final String SAMPLE_NAME = "jellyfish_neurons.tif";
+    /**
+     * The brightness step advances once the display's white level is at or below this. The target neuron peaks
+     * at about 32 of 255 (16 to 44), the brightest neurons at about 150; the step suggests a white level of 90.
+     */
+    static final double WHITE_GOAL = 110;
 
-    private enum Step { WELCOME, OPEN, NEW_TRACK, SEED, WATCH, CORRECT, COMPLETE, SAVE, DONE }
+    private enum Step { WELCOME, OPEN, BRIGHTNESS, NEW_TRACK, SEED, WATCH, CORRECT, COMPLETE, SAVE, DONE }
 
-    private static final int TOTAL_STEPS = 7;  // OPEN .. SAVE as numbered for the user
+    private static final int TOTAL_STEPS = 8;  // OPEN .. SAVE as numbered for the user
 
     private final Host host;
     private final AnnotationEvents events;
     private final List<Point2D[]> truth = new ArrayList<>();
-    private final int target = 0;  // the neuron at the left edge of the manubrium
+    private final int target = 0;  // the dim neuron in the upper right
     private File sample;
     private Map<String, String> savedSettings;
     private Step step = Step.WELCOME;
@@ -237,8 +243,8 @@ public final class Tutorial implements AnnotationEvents.Listener {
             case WELCOME:
                 show(0, "Welcome to RIPPLE",
                     "Track one neuron in a short recording of fluorescent neurons in a jellyfish (80 frames), "
-                        + "in about five minutes: start a track, check it, correct it where needed, and save it. "
-                        + "A yellow box and an arrow show where to click.<br><br>"
+                        + "in about a minute: make a dim neuron easier to see, start a track, check it, correct it "
+                        + "with one click, and save it. A yellow box and an arrow show where to click.<br><br>"
                         + "Your own settings are restored at the end. You can leave the tutorial at any time."
                         + (welcomeNote.isEmpty() ? "" : "<br><br>" + welcomeNote),
                     "Start", this::begin, "Not now", () -> close(false));
@@ -250,30 +256,39 @@ public final class Tutorial implements AnnotationEvents.Listener {
                         + "on long videos it is the slow step.", "Open again", () -> host.openVideo(sample),
                     "Exit tutorial", () -> close(false));
                 break;
+            case BRIGHTNESS:
+                host.showFrame(0);
+                show(2, "Make the neuron easier to see",
+                    "The neuron you will track is <b>dim</b> (inside the yellow box). Click <b>Brightness</b> "
+                        + "(marked by the arrow) and drag the <b>White (max)</b> slider a little to the left, until "
+                        + "the neuron is easy to see; a white level of about 90 works. Then close that window. "
+                        + "This changes only the display, not the data.",
+                    null, null, "Exit tutorial", () -> close(false));
+                break;
             case NEW_TRACK:
-                show(2, "Start a track",
+                show(3, "Start a track",
                     "Click <b>+ New Track</b> (marked by the arrow), at the top of the <b>Tracks</b> list. Each "
                         + "track follows one object.", null, null, "Exit tutorial", () -> close(false));
                 break;
             case SEED:
                 host.showFrame(0);
-                show(3, "Click the neuron",
-                    "On frame 1, click the <b>bright neuron inside the yellow box</b>. RIPPLE then follows it "
+                show(4, "Click the neuron",
+                    "On frame 1, click the <b>dim neuron inside the yellow box</b>. RIPPLE then follows it "
                         + "through every frame.<br><br>Tip: Ctrl + mouse wheel zooms.",
                     null, null, "Exit tutorial", () -> close(false));
                 break;
             case WATCH:
-                show(4, "Check the track",
+                show(5, "Check the track",
                     "RIPPLE followed the neuron through all frames. Drag the <b>frame slider</b> (marked by the "
-                        + "arrow), or press <b>→</b> and <b>←</b>, and watch whether the track's marker stays on the "
-                        + "neuron. It moves when the jellyfish contracts.",
+                        + "arrow), or press <b>→</b> and <b>←</b>, and watch the track's marker. The neuron is dim, "
+                        + "so in the middle of the clip the marker slips off it.",
                     "Next", () -> go(Step.CORRECT), "Exit tutorial", () -> close(false));
                 break;
             case CORRECT:
                 enterCorrect();
                 break;
             case COMPLETE:
-                show(6, "Mark it complete",
+                show(7, "Mark it complete",
                     "Click the round <b>check-mark button</b> on the track's card (marked by the arrow). RIPPLE "
                         + "asks how to finish the track: click <b>Mark complete</b>. (Trim and Mark occlusions are "
                         + "for cells that appear late, divide or are hidden.) Completed tracks are locked, and their "
@@ -281,7 +296,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
                     () -> close(false));
                 break;
             case SAVE:
-                show(7, "Save your work",
+                show(8, "Save your work",
                     "Click <b>Save</b> (marked by the arrow) or press <b>Ctrl+S</b>, and keep the suggested "
                         + "options. RIPPLE saves "
                         + "the tracks as a JSON file next to the video, and Import annotations opens it again later. "
@@ -291,7 +306,8 @@ public final class Tutorial implements AnnotationEvents.Listener {
             case DONE:
                 pulse.stop();
                 show(-1, "You're ready",
-                    "You started a track, checked it, corrected it where needed, marked it complete and saved it.<br><br>"
+                    "You made a dim neuron easier to see, started a track, checked it, corrected it with one click, "
+                        + "marked it complete and saved it.<br><br>"
                         + "Next steps: right-click a track to label, trim or divide it; Tools › Track statistics measures speed and "
                         + "path length; Tools › Check tracks finds jumps and swaps; File › Export tracks for Fiji "
                         + "or NumPy. The Help button explains everything else.",
@@ -332,7 +348,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
         accuracyBefore = accuracy(err);
         if (worst < 0 || err[worst] <= ON_TARGET_PX) {
             correctionFrame = -1;
-            show(5, "Correct the track",
+            show(6, "Correct the track",
                 "Your track is within " + (int) ON_TARGET_PX + " px of the neuron on every frame, so it needs no "
                     + "correction. When a track is off the object on a frame, you click the object on that frame, "
                     + "and RIPPLE recomputes the track through all your clicks. The amber triangle under the "
@@ -340,15 +356,27 @@ public final class Tutorial implements AnnotationEvents.Listener {
                 "Exit tutorial", () -> close(false));
             return;
         }
-        correctionFrame = worst;
         String earlier = feedback;
         feedback = "";
-        show(5, "Correct the track",
-            String.format(Locale.ROOT, "%sOn <b>frame %d</b> the track is %.0f px from the neuron. Click <b>Show me</b>, "
-                    + "then click the <b>bright neuron inside the yellow box</b>. RIPPLE then recomputes the track "
-                    + "through your clicks.",
-                earlier.isEmpty() ? "" : earlier + "<br><br>", worst + 1, err[worst]),
-            "Show me", () -> host.showFrame(correctionFrame), "Exit tutorial", () -> close(false));
+        int last = err.length - 1;
+        String text;
+        if (corrections == 0 && !Double.isNaN(err[last])) {
+            // The first correction goes on the last frame: one click there puts the whole track back on the neuron.
+            correctionFrame = last;
+            text = String.format(Locale.ROOT, "%sThe neuron is dim, and the track slipped off it: it is within %d px "
+                    + "of the neuron on only %.0f%% of the frames. One click fixes this. Click <b>Show me</b> to go to "
+                    + "the <b>last frame</b>, then click the <b>neuron inside the yellow box</b>. RIPPLE then recomputes "
+                    + "the whole track through your two clicks.",
+                earlier.isEmpty() ? "" : earlier + "<br><br>", (int) ON_TARGET_PX, 100 * accuracyBefore);
+        } else {
+            correctionFrame = worst;
+            text = String.format(Locale.ROOT, "%sOn <b>frame %d</b> the track is %.0f px from the neuron. Click "
+                    + "<b>Show me</b>, then click the <b>neuron inside the yellow box</b>. RIPPLE then recomputes the "
+                    + "track through your clicks.",
+                earlier.isEmpty() ? "" : earlier + "<br><br>", worst + 1, err[worst]);
+        }
+        show(6, "Correct the track", text, "Show me", () -> host.showFrame(correctionFrame),
+            "Exit tutorial", () -> close(false));
     }
 
     // ------------------------------------------------------------------
@@ -397,6 +425,11 @@ public final class Tutorial implements AnnotationEvents.Listener {
         switch (step) {
             case OPEN:
                 if (AnnotationEvents.Type.FLOW_READY.equals(type)) {
+                    go(Step.BRIGHTNESS);
+                }
+                break;
+            case BRIGHTNESS:
+                if (AnnotationEvents.Type.DISPLAY_CHANGED.equals(type) && e.data.optDouble("max", Double.NaN) <= WHITE_GOAL) {
                     go(Step.NEW_TRACK);
                 }
                 break;
@@ -426,13 +459,13 @@ public final class Tutorial implements AnnotationEvents.Listener {
                     corrections++;
                     double after = accuracy(errors(host.track(trackId)));
                     String result = String.format(Locale.ROOT,
-                        "Before your correction the track was on the neuron (within %d px of the expert annotation) "
-                            + "in %.0f%% of frames; now in %.0f%%.", (int) ON_TARGET_PX, 100 * accuracyBefore, 100 * after);
+                        "Before your correction the track was within %d px of the neuron in %.0f%% of frames; "
+                            + "now in %.0f%%.", (int) ON_TARGET_PX, 100 * accuracyBefore, 100 * after);
                     if (after < 0.85 && corrections < 3) {
                         feedback = result + " One more correction will help.";
                         enterCorrect();
                     } else {
-                        show(5, "Correct the track", result + "<br><br>Each click is an anchor: the track passes through it, and RIPPLE "
+                        show(6, "Correct the track", result + "<br><br>Each click is an anchor: the track passes through it, and RIPPLE "
                                 + "recomputes the frames between your clicks from the optical flow and the image.", "Next",
                             () -> go(Step.COMPLETE), "Exit tutorial", () -> close(false));
                         correctionFrame = -1;
@@ -518,7 +551,7 @@ public final class Tutorial implements AnnotationEvents.Listener {
         if (window == null) {
             return -1;
         }
-        if (step == Step.SEED) {
+        if (step == Step.SEED || step == Step.BRIGHTNESS) {
             return 0;
         }
         if (step == Step.CORRECT && correctionFrame >= 0) {
@@ -533,6 +566,8 @@ public final class Tutorial implements AnnotationEvents.Listener {
             return null;
         }
         switch (step) {
+            case BRIGHTNESS:
+                return "brightness";
             case NEW_TRACK:
                 return "new-track";
             case WATCH:
@@ -579,12 +614,15 @@ public final class Tutorial implements AnnotationEvents.Listener {
         Graphics2D g2 = (Graphics2D) g.create();
         Rectangle2D box = new Rectangle2D.Double(cx - half, cy - half, 2 * half, 2 * half);
         drawBox(g2, box);
-        // From the upper left, unless the object is too close to the top or left edge of the view.
-        double dir = cx - 110 > 0 && cy - 110 > 0 ? 1 : -1;
-        double ux = dir * 0.70710678;
-        double uy = dir * 0.70710678;
-        double tipX = dir > 0 ? box.getMinX() - 3 : box.getMaxX() + 3;
-        double tipY = dir > 0 ? box.getMinY() - 3 : box.getMaxY() + 3;
+        // From the upper left; from the right next to the left edge of the view, and from below next to its top
+        // edge. Each side is chosen on its own, so an object near the top right corner gets an arrow from the lower
+        // left that stays inside the view.
+        double sx = cx - 110 > 0 ? 1 : -1;
+        double sy = cy - 110 > 0 ? 1 : -1;
+        double ux = sx * 0.70710678;
+        double uy = sy * 0.70710678;
+        double tipX = sx > 0 ? box.getMinX() - 3 : box.getMaxX() + 3;
+        double tipY = sy > 0 ? box.getMinY() - 3 : box.getMaxY() + 3;
         drawArrow(g2, tipX, tipY, ux, uy);
         g2.dispose();
     }
