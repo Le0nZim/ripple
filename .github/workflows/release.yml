@@ -293,6 +293,13 @@ jobs:
             cat dist/*.sha256
             echo '```'
           } > notes.md
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "RIPPLE ${TAG#v}" --notes-file notes.md \
-            dist/RIPPLE-Windows-x64.exe dist/RIPPLE-macOS-AppleSilicon.dmg dist/RIPPLE-macOS-Intel.dmg \
-            dist/RIPPLE-Linux-x64.deb dist/*.sha256
+          assets=(dist/RIPPLE-Windows-x64.exe dist/RIPPLE-macOS-AppleSilicon.dmg dist/RIPPLE-macOS-Intel.dmg
+                  dist/RIPPLE-Linux-x64.deb dist/*.sha256)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # The tag of a published version was moved to a fix: replace its installers and notes.
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "RIPPLE ${TAG#v}" --notes-file notes.md \
+              "${assets[@]}"
+          fi

@@ -22,6 +22,8 @@ System Settings › Privacy & Security (or run
   the neuron in the middle of the clip. One click on the last frame puts the whole track back on
   the neuron. The arrow that marks where to click stays inside the view when the target is near
   an edge.
+- **Fixed: frames looked darker while you dragged the frame slider.** A Brightness change seemed
+  to be undone as soon as the slider moved. Frames now look the same however you reach them.
 - **Fixed: a clip switch failed with only "[Errno 5] Input/output error".** That error comes from
   the drive that holds the video (an external or network drive that disconnected, or a failing
   disk). RIPPLE now reads a frame the drive failed again, with the file opened anew, before it
