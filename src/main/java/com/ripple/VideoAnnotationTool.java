@@ -13004,42 +13004,28 @@ public class VideoAnnotationTool {
     }
     
     /**
-     * Fast slice loading - minimal work for responsive scrolling (like ImageJ).
-     * Uses ImageJ's cached image to avoid creating new BufferedImage objects.
+     * Fast slice loading while the frame slider is dragged: no copy of the frame, but the same image as
+     * loadSliceImage (ImageProcessor.getBufferedImage with the display range). ImageJ's cached image
+     * (ImagePlus.getImage) has an indexed colour model that shows 8- and 16-bit frames darker than that grey
+     * image, so frames shown while dragging looked darker than the same frames shown otherwise, and a
+     * Brightness change seemed to be undone as soon as the slider moved.
      */
     private void loadSliceImageFast() {
         if (imp == null) return;
-        
+
         ImagePlus sourceImage = showingFlowViz && flowVisualization != null ? flowVisualization : imp;
-        
+
         sourceImage.setSlice(currentSlice);
-        
+        ImageProcessor ip = sourceImage.getProcessor();
+
         // Apply view settings if set
         if (!showingFlowViz && viewMin != null && viewMax != null) {
-            sourceImage.getProcessor().setMinAndMax(viewMin, viewMax);
+            ip.setMinAndMax(viewMin, viewMax);
         }
-        
-        // Tell ImageJ to update its cached image after slice change
-        sourceImage.updateImage();
-        
-        // Use ImageJ's cached image - this reuses existing BufferedImage/raster
-        // Much faster than getBufferedImage() which creates new objects
-        Image img = sourceImage.getImage();
-        if (img instanceof BufferedImage) {
-            currentImage = (BufferedImage) img;
-        } else if (img != null) {
-            // Convert AWT Image to BufferedImage only if needed
-            if (currentImage == null || 
-                currentImage.getWidth() != img.getWidth(null) || 
-                currentImage.getHeight() != img.getHeight(null)) {
-                currentImage = new BufferedImage(img.getWidth(null), img.getHeight(null), BufferedImage.TYPE_INT_RGB);
-            }
-            Graphics2D g = currentImage.createGraphics();
-            g.drawImage(img, 0, 0, null);
-            g.dispose();
-        }
+
+        currentImage = ip.getBufferedImage();
         refreshOnionSkin();
-        
+
         imageLabel.repaint();
     }
     
