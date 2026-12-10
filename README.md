@@ -198,7 +198,7 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
 - **Optical Flow**: DIS (OpenCV) with a Downsample setting (1 = full resolution, most accurate), and the faster DIS Ultrafast preset
 - **Correction styles** (Settings › Track Refinement › Correction Style):
   - **RIPTIDE** (default): follows the optical flow from each of your clicks and, on every frame, moves the point to the spot that best matches what you clicked. It learns from your corrections how far to trust the flow, and it marks the frame most worth checking next (press **G**). It has no settings. See [RIPTIDE](#-riptide) below.
-  - **Full-Blend (legacy)**: follows the optical flow forward from one click and back from the next and blends the two paths; the default before version 1.3
+  - **Full-Blend**: follows the optical flow forward from one click and back from the next and blends the two paths
   - **Blob-Assisted**: Full-Blend that moves each point to the nearest detected bright spot, for particle-like objects
 - **Trajectory Editing**: every click is an anchor that the track passes through; RIPPLE recomputes the frames between anchors
 - **Finishing a track**: the check mark on a track's card offers **Trim start or end**, **Mark occlusions** and **Mark complete**; a trim stays with the track when it is corrected later
@@ -214,11 +214,11 @@ RIPPLE runs on the CPU on Windows, macOS (Apple Silicon and Intel) and Linux; no
 
 ## 🌊 RIPTIDE
 
-RIPTIDE (Robust Interpolation of Point Tracks via Image-Driven Evidence) is the correction style RIPPLE uses by default since version 1.3. It needs fewer corrections than Full-Blend, and an update takes about as long.
+RIPTIDE (Robust Interpolation of Point Tracks via Image-Driven Evidence) is the correction style RIPPLE uses by default since version 1.3.
 
 ### What it does
 
-Full-Blend moves a point along the optical flow from each click, forward and backward, and blends the two paths. It never looks at the image again, so the track drifts until the next click. RIPTIDE keeps the optical flow as its motion model and adds what the image and your clicks show:
+RIPTIDE uses the optical flow as its motion model and adds what the image and your clicks show:
 
 1. **Pattern lock.** Each click stores a small template of what you clicked. Its size comes from the scale of the structure under the click (the strongest response of the scale-normalised Laplacian of Gaussian), and the template is the average of the patch and its rotations, so small rotations do not break the match. From each click a chain runs forward and backward: on every frame it predicts the position with the flow and then moves to the best template match near that prediction (normalised cross-correlation with a penalty on the distance). When the match is poor, it searches further and accepts a distant match only if it is the only one of its kind in the window. When nothing matches, it follows the flow and records that it did.
 2. **Flow trust learned from your clicks.** How far the plain flow misses your next click sets, for each track, how far a chain may search. Fast or erratic objects get a wide search and slow ones a narrow one.
@@ -228,26 +228,9 @@ Full-Blend moves a point along the optical flow from each click, forward and bac
 
 Every chain is cached under the click it starts from, so a new click recomputes only the two chains that leave it. The expected error per frame that the splice gives also names the frame most worth checking next, which RIPPLE marks with an amber triangle under the timeline.
 
-### How much it helps
+### Limits
 
-We compared the styles on 20 datasets with 140 tracks: 4 of RIPPLE's own recordings (22 tracks, ground truth from manual segmentations), 12 sequences from the [Cell Tracking Challenge](https://celltrackingchallenge.net/) training data (86 tracks of 6 cell types, ground truth from the centroids of the cell masks), and 4 synthetic scenes with exact ground truth (32 tracks). Each track starts with one click on its first frame; a simulated annotator then clicks the true position on the frame where the track is worst, 30 times. Accuracy is the average position precision (APP): the share of frames within 1, 2, 4, 8 and 16 pixels of the truth, averaged over the five distances. All requests went through RIPPLE's tracking engine with DIS optical flow at Downsample 2.
-
-| Mean over the 20 datasets | Full-Blend | RIPTIDE |
-|---|---|---|
-| APP after the first click | 0.352 | **0.491** |
-| APP after 5 corrections | 0.623 | **0.711** |
-| APP after 10 corrections | 0.726 | **0.806** |
-| Mean APP over 0 to 30 corrections | 0.748 | **0.809** |
-| Tracks at APP 0.90 with no correction | 2% | **16%** |
-| Tracks at APP 0.90 within 2 corrections | 6% | **25%** |
-| Corrections to reach APP 0.90, mean per track (31 for a track that never reached it) | 17.1 | **12.8** |
-| Median time of one update (all tracks of a dataset) | **63 ms** | 69 ms |
-| First click of a track, per track | **about 6 ms** | about 35 ms |
-
-- **RIPPLE's own recordings gain the most.** The median number of corrections to reach APP 0.90 fell from 21 to 0 on the pinned jellyfish and from 4 to 0 on the jellyfish neurons, and the swimming jellyfish went from APP 0.30 to 0.63 after ten corrections. On these recordings a RIPTIDE update was also faster than a Full-Blend update (median 85 ms against 97 ms).
-- **Mean APP was higher on 13 datasets, the same (within 0.002) on 2 and lower on 5.** The five lower ones are large cells that change shape (U373, DIC HeLa) and one SIM+ sequence, by at most 0.010.
-- **Runtime.** At the median over the 20 datasets, an update took 1.13 times as long as with Full-Blend (from 0.57 to 2.09 times, depending on the dataset). The first click of a track is slower, because it builds the template and the first chains; the slowest single update was 2.1 s, on the largest video, when a correction changed the learned flow trust and every chain of the track was recomputed. RIPTIDE also replaces the AnchorTrack style of versions 1.1 and 1.2, a global path solver from the [AnchorTrack](https://github.com/dineth99-bit/AnchorTrack) project: on the same benchmark RIPTIDE's mean APP was higher (0.809 against 0.777), and AnchorTrack's median update took 1.6 s, about 23 times as long. The four synthetic scenes come from that project's generator.
-- **Limits.** Points on beating sperm flagella gain nothing (APP 0.29 after ten corrections with every style), because a point on a featureless moving curve needs a model of the curve. The frame RIPTIDE suggests checking is useful on small objects and close to a random frame on large cells. The benchmark tuned RIPTIDE on all of its datasets, so none of them is a clean hold-out.
+Points on beating sperm flagella remain hard, because a point on a featureless moving curve needs a model of the curve. The frame RIPTIDE suggests checking is useful on small objects and close to a random frame on large cells.
 
 ### Where the ideas come from
 

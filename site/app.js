@@ -151,8 +151,8 @@
 
   var TILE = 280, COLS = 10, FRAMES = 80;
   var COLORS = ["#3BE8D8", "#FFC23D", "#FF6B9A", "#8EA8FF", "#A7E05A", "#FF9447", "#C08BFF"];
-  var DRIFT = 3;  // the fourth track: with the legacy style, one click drifted about 6 px by frame 77
-  var LEGACY = "#E8EDF5";  // the legacy style's path and its dashed circle
+  var DRIFT = 3;  // the story follows the fourth track
+  var CHECK_FRAME = 76;  // step 3 shows frame 77 up close
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -452,19 +452,7 @@
     var scrubLabel = scrub && scrub.querySelector(".scrub-label b");
     var ticksBox = scrub && scrub.querySelector(".scrub-ticks");
     var drift = tracks[DRIFT], driftColor = COLORS[DRIFT];
-    var legacy = drift.legacy || drift.oneClick;
-    // The frame where the legacy style's one-click track was furthest from the expert's annotation.
-    var checkFrame = 0, worst = -1;
-    legacy.forEach(function (p, k) {
-      var q = drift.truth && drift.truth[k];
-      if (p && q) {
-        var e = Math.hypot(p[0] - q[0], p[1] - q[1]);
-        if (e > worst) {
-          worst = e;
-          checkFrame = k;
-        }
-      }
-    });
+    var checkFrame = CHECK_FRAME;
     var tickEls = [0].map(function (frame) {
       var el = document.createElement("i");
       el.style.left = (frame / (FRAMES - 1) * 100) + "%";
@@ -535,20 +523,14 @@
           story.ring(at(drift.oneClick, f), driftColor);
         }
       } else if (i === 2) {
-        // The frame where the legacy style drifted furthest: its position (dashed) against RIPTIDE's
-        // (solid), both from the same single click.
+        // Frame 77 up close: RIPTIDE's track from the single click.
         f = checkFrame;
-        var a = legacy[f], b = drift.final[f];
+        var b = drift.final[f];
         var zin = ease(clamp(t / 0.2, 0, 1)), zout = ease(clamp((t - 0.82) / 0.18, 0, 1));
         var z = zin * (1 - zout);
-        story.setView(TILE / 2 + ((a[0] + b[0]) / 2 + 0.5 - TILE / 2) * z,
-                      TILE / 2 + ((a[1] + b[1]) / 2 + 0.5 - TILE / 2) * z, 1 + 2.4 * z);
+        story.setView(TILE / 2 + (b[0] + 0.5 - TILE / 2) * z, TILE / 2 + (b[1] + 0.5 - TILE / 2) * z, 1 + 2.4 * z);
         story.image(f);
-        var legacyIn = clamp((t - 0.1) / 0.14, 0, 1), riptideIn = clamp((t - 0.38) / 0.14, 0, 1);
-        if (legacyIn > 0) {
-          story.path(legacy, f, LEGACY, 0, 0.5 * legacyIn);
-          story.ring(a, LEGACY, {dash: true, alpha: legacyIn});
-        }
+        var riptideIn = clamp((t - 0.1) / 0.14, 0, 1);
         if (riptideIn > 0) {
           story.path(drift.final, f, driftColor, 0, 0.85 * riptideIn);
           story.ring(b, driftColor, {alpha: riptideIn});
